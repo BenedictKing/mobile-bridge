@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def render_demo_index(source_web: Path) -> bytes:
-    index = (source_web / "index.html").read_text(encoding="utf-8")
+    index = (source_web / "index.html").read_bytes().decode("utf-8")
     index = re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>', "", index)
     csp = (
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -49,16 +49,15 @@ def render_demo_index(source_web: Path) -> bytes:
 
 
 def expected_snapshot(source_web: Path) -> dict[Path, bytes]:
-    files = {}
+    # Read both required entries before publishing any snapshot files.
+    index = Path("index.html")
+    files = {index: render_demo_index(source_web)}
     for source_path in sorted(source_web.rglob("*")):
         if not source_path.is_file():
             continue
         relative_path = source_path.relative_to(source_web)
-        files[relative_path] = (
-            render_demo_index(source_web)
-            if relative_path == Path("index.html")
-            else source_path.read_bytes()
-        )
+        if relative_path != index:
+            files[relative_path] = source_path.read_bytes()
     return files
 
 
@@ -106,10 +105,16 @@ def main() -> int:
     if output.parent.name != "demo-product":
         raise SystemExit("unexpected demo target: " + str(output))
 
-    expected = expected_snapshot(source_web)
+    try:
+        expected = expected_snapshot(source_web)
+    except (OSError, UnicodeError) as error:
+        parser.exit(1, f"Cannot read demo source {source_web}: {error}\n")
     if arguments.check:
         return 0 if check_snapshot(expected, output) else 1
 
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=source, text=True
+    ).strip()
     if output.exists():
         shutil.rmtree(output)
     for relative_path, content in expected.items():
@@ -117,11 +122,6 @@ def main() -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
 
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "--short", "HEAD"],
-        cwd=source,
-        text=True,
-    ).strip()
     print("Demo UI copied from", revision)
     return 0
 

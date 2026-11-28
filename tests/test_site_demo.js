@@ -1,7 +1,43 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {readFileSync} = require('node:fs');
+const {copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} = require('node:fs');
+const {tmpdir} = require('node:os');
+const {join} = require('node:path');
+const {spawnSync} = require('node:child_process');
+
+test('snapshot CLI preserves published files on bad input and accepts CRLF checkouts', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bridge-demo-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const script = join(root, 'scripts/build-site-demo.py');
+  const source = join(root, 'web');
+  const output = join(root, 'site/demo-product/web');
+  mkdirSync(join(root, 'scripts'));
+  mkdirSync(output, {recursive:true});
+  copyFileSync(require.resolve('../scripts/build-site-demo.py'), script);
+  writeFileSync(join(output, 'index.html'), 'published');
+  const generate = (...args) => spawnSync('python3', [script, ...args], {cwd:root, encoding:'utf8'});
+  const assertRejected = () => {
+    for (const args of [[], ['--check']]) {
+      const result = generate(...args);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Cannot read demo source/);
+      assert.equal(readFileSync(join(output, 'index.html'), 'utf8'), 'published');
+    }
+  };
+  assertRejected();
+  mkdirSync(source);
+  writeFileSync(join(source, 'index.html'), '<head></head>\r\n<body></body>\r\n');
+  assertRejected();
+  writeFileSync(join(source, 'lazy.js'), '');
+  assert.equal(spawnSync('git', ['init', '-q'], {cwd:root}).status, 0);
+  assert.equal(spawnSync('git', ['-c','user.name=Demo','-c','user.email=demo@example.invalid',
+    '-c','commit.gpgsign=false','commit','--allow-empty','-qm','fixture'], {cwd:root}).status, 0);
+  const result = generate();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(output, 'index.html'), 'utf8'), /<\/head>\r\n<body>/);
+  assert.equal(generate('--check').status, 0);
+});
 
 test('offline mobile preview keeps its browser-only layout adapter', () => {
   const adapter = readFileSync(require.resolve('../site/demo-data/mobile-ui.js'), 'utf8');
