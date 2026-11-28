@@ -751,16 +751,14 @@ if(currentTeam)chatTimeline?.setViewportLocked(true);
       if(request!==openChatRequest)return false;
       timeline.restore(saved.anchor,saved.following);
     }
-    // Codex history reads never reacquire a writer; ACP keeps its native load path.
-    if(state?.agent&&state.agent!=='codex')api(sessionUrl(id,'reconnect',host),{activate:true},timeline.abort.signal).catch(error=>{if(!timeline.abort.signal.aborted)toast(error.message);});
-    if(!timeline.abort.signal.aborted){teamCanvas?.afterHistoryRead();loadNotificationState(id,host);loadPermissionSettings(id,host);}
+    if(!timeline.abort.signal.aborted){teamCanvas?.afterHistoryRead();loadNotificationState(id,host);loadPermissionSettings(id,host,true);}
     return true;
   }finally{if(chatOpenPending?.request===request)chatOpenPending=null;}
 }
 let permissionState={supported:false,options:[],current:null},permissionRequest=0;
 function renderPermissionState(){
   const button=$('permission-button');
-  button.hidden=!permissionState.supported;
+  button.hidden=!permissionState.supported&&!permissionState.deferred;
   if(!permissionState.supported)return;
   const select=$('permission-select');select.replaceChildren();
   for(const option of permissionState.options||[])select.append(new Option(t(option.name||option.value),option.value));
@@ -774,12 +772,12 @@ function renderPermissionDescription(){
   $('permission-description').textContent=option?.description?t(option.description):'';
 }
 $('permission-select').onchange=renderPermissionDescription;
-async function loadPermissionSettings(id=currentId,host=currentHost){
+async function loadPermissionSettings(id=currentId,host=currentHost,preview=false){
   const target=id,targetHost=host;
   // 请求版本：迟到的旧响应不得覆盖新响应（权限面板可能在打开中被重复加载）。
   const request=++permissionRequest;
   try{
-    const result=await api(sessionUrl(target,'permissions',targetHost));
+    const result=await api(sessionUrl(target,'permissions',targetHost)+(preview?'&preview=1':''));
     if(request!==permissionRequest||target!==currentId||targetHost!==currentHost)return true;
     permissionState=result;renderPermissionState();
     return true;
@@ -797,6 +795,7 @@ $('permission-button').onclick=async()=>{
   $('permission-dialog').showModal();
   const loaded=await loadPermissionSettings();
   if(!$('permission-dialog').open||key!==chatKey()||!loaded)return;
+  if(!permissionState.supported){$('permission-error').textContent=t('当前 Agent 不支持移动端权限模式设置');return;}
   $('permission-select').disabled=false;$('permission-save').disabled=false;
   $('permission-select').value=permissionState.current||'';renderPermissionDescription();
 };
@@ -1076,6 +1075,10 @@ function selectCompactMethod(method){if(!['native','gateway'].includes(method))r
 function selectCompactScope(scope){if(!COMPACT_PROMPTS[scope]||!compactMethod)return;compactScope=scope;$('compact-error').textContent='';renderCompactState();}
 function renderCompactState(){
   const busy=compactChat.busy||migrateControl?.busy,nativeDisabled=busy||!compactAvailable(),gatewayDisabled=busy||!transcriptMaintenanceAvailable();
+  const offlineHistory=transcriptMaintenanceAvailable()&&!state.connected&&currentHost==='local';
+  $('notice-compact').hidden=!offlineHistory;
+  $('notice-migrate').hidden=!offlineHistory||!(state?.agents||[]).some(agent=>agent.kind!==state.agent);
+  $('notice-compact').disabled=$('notice-migrate').disabled=!!busy;
   $('compact-instructions-field').hidden=!compactScope;
   $('compact-confirm').hidden=!compactScope;
   $('compact-confirm').disabled=compactMethod==='gateway'?gatewayDisabled:nativeDisabled;
@@ -1870,6 +1873,15 @@ $('stop').onclick=async()=>{
   }catch(e){toast(e.message);}finally{button.disabled=false;}
 };
 document.querySelectorAll('[data-compact-method]').forEach(button=>button.onclick=()=>selectCompactMethod(button.dataset.compactMethod));
+$('notice-compact').onclick=()=>{
+  selectCompactMethod('gateway');
+  $('chat-details-button').click();
+  $('compact-gateway').scrollIntoView({block:'nearest'});
+};
+$('notice-migrate').onclick=()=>{
+  $('chat-details-button').click();
+  $('migrate-control').scrollIntoView({block:'nearest'});
+};
 document.querySelectorAll('[data-compact]').forEach(button=>button.onclick=()=>selectCompactScope(button.dataset.compact));
 document.querySelectorAll('[data-gateway-compact]').forEach(button=>button.onclick=()=>selectCompactScope(button.dataset.gatewayCompact));
 $('compact-confirm').onclick=()=>{if(!compactScope)return;if(compactMethod==='native')compactChat(compactScope);else if(compactMethod==='gateway')compactGateway(compactScope);};

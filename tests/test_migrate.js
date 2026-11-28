@@ -209,10 +209,10 @@ test('chat details allow transcript operations while only native compaction wait
   assert(source.includes("enabled:()=>transcriptMaintenanceAvailable()&&!compactChat.busy"));
   const start=source.indexOf('function transcriptMaintenanceAvailable'),end=source.indexOf('// leadContextAction',start);
   const node=()=>({hidden:false,disabled:false,dataset:{},classList:{toggle(){}}});
-  const nodes=Object.fromEntries(['compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
+  const nodes=Object.fromEntries(['notice-compact','notice-migrate','compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
   const methods=[node()],nativeScopes=[node()],gatewayScopes=[node()];
   const context={
-    currentId:'source',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',
+    currentId:'source',currentHost:'local',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',
     compactChat:{busy:false},migrateControl:{busy:false,render(){}},$:id=>nodes[id],
     document:{querySelectorAll:selector=>selector==='[data-compact-method]'?methods:selector==='[data-compact]'?nativeScopes:gatewayScopes},
   };
@@ -223,6 +223,16 @@ test('chat details allow transcript operations while only native compaction wait
   context.compactMethod='native';context.renderCompactState();
   assert.equal(nodes['compact-confirm'].disabled,true);
   assert.equal(nativeScopes[0].disabled,true);
+  assert.equal(nodes['notice-compact'].hidden,true);
+  context.state={agent:'codex',connected:false,agents:[{kind:'codex'},{kind:'kimi'}]};
+  context.renderCompactState();
+  assert.equal(nodes['notice-compact'].hidden,false);
+  assert.equal(nodes['notice-migrate'].hidden,false);
+  assert.equal(nodes['notice-migrate'].disabled,false);
+  context.state.loadingHistory=true;
+  context.renderCompactState();
+  assert.equal(nodes['notice-compact'].hidden,true);
+  assert.equal(nodes['notice-migrate'].hidden,true);
 });
 
 function loadMigrationCommands(view={}){

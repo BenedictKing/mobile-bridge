@@ -902,6 +902,16 @@ func runGateway(args []string) {
 			log.Printf("opencode native store: %v", err)
 		}
 	}
+	if !scriptedMode {
+		for _, kind := range []string{"acpagent", "acpagent-review"} {
+			if manager := server.ACPAgents[kind]; manager != nil {
+				if history := acpagents.NewAgentHistory(manager.Command); history != nil {
+					manager.NativeList, manager.NativeListExclusive = history.List, true
+					manager.NativeTranscript, manager.NativeReset = history.Load, history.Reset
+				}
+			}
+		}
+	}
 	if len(server.ACPAgents) > 0 {
 		// Per-agent ledgers shared by every manager of the same kind. Agents
 		// only report usage inside a live turn and only list a session after

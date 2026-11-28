@@ -117,10 +117,30 @@ func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
 		}
 		return s.openACPMode(kind, manager, threadID, history)
 	}
+	if history {
+		// On a cold cache, check disk-backed catalogs before asking any
+		// unrelated ACP executable to enumerate its sessions.
+		for _, kind := range kinds {
+			manager := agents[kind]
+			if manager != nil && manager.NativeListExclusive && manager.NativeList != nil && !manager.HasListCache() {
+				_, _ = manager.List(0)
+				if manager.Knows(threadID) {
+					return s.openACPMode(kind, manager, threadID, true)
+				}
+			}
+		}
+	}
+	checkedCodex := false
 	for _, kind := range kinds {
 		manager := agents[kind]
 		if manager == nil || manager.HasListCache() {
 			continue
+		}
+		if history && !checkedCodex && s.Store != nil {
+			if _, err := s.Store.SavedRollout(threadID); err == nil {
+				return acpResolution{}
+			}
+			checkedCodex = true
 		}
 		if _, err := manager.List(15 * time.Second); err != nil {
 			continue
@@ -210,6 +230,9 @@ func (s *Server) acpViewMetadata(kind string, manager *acpruntime.Manager, sessi
 	view.Set("host", "local")
 	view.Set("hostLabel", "此电脑")
 	view.Set("agent", kind)
+	if session.ReadOnly() {
+		view.Set("connected", false)
+	}
 	transport := s.acpGoalTransport(kind, manager)
 	// Effective capabilities: the profile is only the adapter prior — each
 	// entry must also carry runtime evidence for THIS session before the
@@ -387,33 +410,47 @@ func (s *Server) View(threadID string) any {
 		return s.acpViewState(resolution.kind, resolution.manager, resolution.session)
 	}
 	if s.Codex != nil {
-		if state, ok := s.liveViewForBridge(threadID); ok {
+		if state, ok := s.liveViewForBridge(threadID); ok && (state.MustGet("connected") == true || s.Store == nil) {
 			return state
 		}
 	}
 	if s.Store != nil {
 		if history, err := s.Store.HistoryFor(threadID, nil); err == nil {
-			state := jsoncompat.NewObject()
-			for _, key := range []string{"id", "title", "cwd", "latestModel", "modelProvider", "turns"} {
-				if value, exists := history.Get(key); exists {
-					state.Set(key, value)
-				}
-			}
-			if value, exists := history.Get("turnsPagination"); exists {
-				state.Set("turnsPagination", value)
-			}
-			view := model.NormalizeState(state, false)
-			view.Set("host", "local")
-			view.Set("hostLabel", "此电脑")
-			view.Set("agent", "codex")
-			view.Set("capabilities", s.codexCapabilitiesFor(threadID))
-			s.annotateCodexExecution(threadID, view)
-			s.codexSubagentView(threadID, view)
-			s.annotateSourceMaintenance(threadID, view)
-			return view
+			return s.savedCodexView(threadID, history)
 		}
 	}
 	return jsoncompat.NewObject()
+}
+
+func (s *Server) savedCodexView(threadID string, history *jsoncompat.Object) *jsoncompat.Object {
+	view := s.codexHistoryView(threadID, history)
+	view.Set("host", "local")
+	view.Set("hostLabel", "此电脑")
+	view.Set("agent", "codex")
+	view.Set("capabilities", s.codexCapabilitiesFor(threadID))
+	s.annotateCodexExecution(threadID, view)
+	s.codexSubagentView(threadID, view)
+	s.annotateSourceMaintenance(threadID, view)
+	return view
+}
+
+func (s *Server) codexHistoryView(id string, history *jsoncompat.Object) *jsoncompat.Object {
+	view := buildHistoryView(history)
+	turns, _ := history.MustGet("turns").(*jsoncompat.Array)
+	// Immediately after a writer handoff the rollout can still be empty.
+	// Keep the last known turns until the disk has its own history to show.
+	if s.Codex != nil && (turns == nil || len(turns.Items) == 0) {
+		if state, ok := s.Codex.View(id); ok && len(model.OrderedTurns(state).Items) != 0 {
+			view = model.NormalizeState(state, false)
+			annotateViewChanges(view, model.OrderedTurns(state))
+		}
+	}
+	if s.Codex != nil && s.Codex.IsCLI(id) {
+		if state, ok := s.Codex.View(id); ok {
+			view.Set("writerReleased", state.MustGet("writerReleased"))
+		}
+	}
+	return view
 }
 
 func (s *Server) TimelineRead(threadID, mode string) any {
@@ -477,12 +514,17 @@ func (s *Server) CloseStreams() {
 	})
 }
 
-func (s *Server) liveViewForBridge(threadID string) (any, bool) {
-	state, _, connected, connectionError := s.Codex.Snapshot(threadID)
+func (s *Server) liveViewForBridge(threadID string) (*jsoncompat.Object, bool) {
+	state, sequence, connected, connectionError := s.Codex.Snapshot(threadID)
 	if state == nil {
 		return nil, false
 	}
 	view := model.NormalizeState(state, connected)
+	annotateViewChanges(view, model.OrderedTurns(state))
+	s.applyGoalOverlay(threadID, view)
+	s.codexSubagentView(threadID, view)
+	view.Set("sequence", jsoncompat.Num(sequence))
+	view.Set("activeTurnId", activeViewTurn(view))
 	view.Set("connectionError", connectionError)
 	view.Set("connecting", false)
 	view.Set("activating", false)

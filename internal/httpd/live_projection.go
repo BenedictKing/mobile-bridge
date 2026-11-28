@@ -7,6 +7,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/model"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 	"github.com/BenedictKing/mobile-bridge/internal/subagents"
 )
 
@@ -20,6 +21,7 @@ type liveProjectionCache struct {
 	metadataKey    string
 	activity       subagents.Activity
 	checkedAt      time.Time
+	rollout        *store.SavedRollout
 }
 
 // Unknown/unavailable reads must not retain an empty projection per requested
@@ -36,11 +38,16 @@ func (s *Server) liveProjectionSlot(threadID string) *projectionSlot {
 			return nil
 		}
 	} else {
-		if s.Codex == nil {
+		if s.Codex != nil {
+			s.Codex.EnsureWatching(threadID)
+			if _, _, ready := s.Codex.Revision(threadID); ready {
+				return s.projectionSlotFor(threadID)
+			}
+		}
+		if s.Store == nil {
 			return nil
 		}
-		s.Codex.EnsureWatching(threadID)
-		if _, _, ready := s.Codex.Revision(threadID); !ready {
+		if _, err := s.Store.SavedRollout(threadID); err != nil {
 			return nil
 		}
 	}
@@ -78,23 +85,34 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 	kind := resolution.kind
 	var source any
 	var sequence int
+	var rollout *store.SavedRollout
+	var diskChanged bool
 	if resolution.manager != nil {
 		if resolution.session == nil {
 			return nil, kind, false
 		}
 		source = resolution.session
 		sequence, _ = resolution.session.Revision()
-	} else if s.Codex != nil {
-		source = s.Codex
-		s.Codex.EnsureWatching(threadID)
-		var ready bool
-		sequence, _, ready = s.Codex.Revision(threadID)
-		if !ready {
-			cache.source = source
+	} else {
+		var ready, connected bool
+		if s.Codex != nil {
+			s.Codex.EnsureWatching(threadID)
+			sequence, _, ready, connected = s.Codex.FollowerStatus(threadID)
+			source = s.Codex
+		}
+		if !connected && s.Store != nil {
+			rollout = cache.rollout
+			if rollout == nil || forceMetadata || time.Since(cache.checkedAt) >= time.Second {
+				rollout, _ = s.Store.SavedRollout(threadID)
+			}
+			if rollout != nil {
+				source = s.Store
+				diskChanged = !rollout.Unchanged(cache.rollout)
+			}
+		}
+		if !ready && rollout == nil {
 			return nil, "", false
 		}
-	} else {
-		return nil, "", false
 	}
 	if cache.source != source {
 		*cache = liveProjectionCache{source: source}
@@ -139,7 +157,7 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 		cache.metadata, cache.metadataKey, cache.activity = metadata, key, activity
 		cache.checkedAt = time.Now()
 	}
-	if cache.view != nil && cache.sourceSequence == sequence && !metadataChanged &&
+	if cache.view != nil && cache.sourceSequence == sequence && !diskChanged && !metadataChanged &&
 		slot.timeline.State().Sequence == jsoncompat.PyStr(cache.view.MustGet("sequence")) {
 		return cache.view, kind, true
 	}
@@ -147,6 +165,13 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 	if resolution.session != nil {
 		view, sequence = resolution.session.SnapshotWithSequence()
 		annotateACPForkability(view)
+	} else if rollout != nil {
+		history, err := rollout.History()
+		if err != nil {
+			return nil, "", false
+		}
+		view = s.codexHistoryView(threadID, history)
+		cache.rollout = rollout
 	} else {
 		state, revision, connected, connectionError := s.Codex.Snapshot(threadID)
 		if state == nil {

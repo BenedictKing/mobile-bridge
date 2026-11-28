@@ -118,6 +118,7 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 	turns := &jsoncompat.Array{}
 	var current *jsoncompat.Object
 	var items *jsoncompat.Array
+	var messages rolloutMessages
 	historyTurn := func() {
 		current = jsoncompat.NewObject()
 		current.Set("turnId", "history")
@@ -137,12 +138,35 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 		}
 		recordType, _ := record.MustGet("type").(string)
 		payload := obj(getDefault(record, "payload", &jsoncompat.Object{}))
-		payloadType := ""
-		if payload != nil {
-			payloadType, _ = payload.MustGet("type").(string)
+		if payload == nil {
+			continue
+		}
+		payloadType, _ := payload.MustGet("type").(string)
+		role, _ := payload.MustGet("role").(string)
+		var dialogue *jsoncompat.Object
+		native := recordType == "event_msg" && payloadType == "item_completed"
+		if native {
+			if item := obj(payload.MustGet("item")); item != nil {
+				switch item.MustGet("type") {
+				case "UserMessage", "userMessage":
+					role, dialogue = "user", item
+				case "AgentMessage", "agentMessage":
+					role, dialogue = "assistant", item
+				}
+			}
+		} else if recordType == "response_item" && payloadType == "message" && (role == "user" || role == "assistant") {
+			dialogue = payload
+		}
+		if dialogue != nil {
+			if current == nil {
+				historyTurn()
+			}
+			messages.add(items, role, dialogue, native)
+			continue
 		}
 		switch {
 		case recordType == "event_msg" && payloadType == "task_started":
+			messages = rolloutMessages{}
 			current = jsoncompat.NewObject()
 			current.Set("turnId", payload.MustGet("turn_id"))
 			current.Set("status", "inProgress")
@@ -194,30 +218,7 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			if current == nil {
 				historyTurn()
 			}
-			role, _ := payload.MustGet("role").(string)
 			switch {
-			case payloadType == "message" && (role == "user" || role == "assistant"):
-				row := jsoncompat.NewObject()
-				row.Set("id", strconv.Itoa(len(items.Items)))
-				if role == "user" {
-					row.Set("type", "userMessage")
-					row.Set("content", getDefault(payload, "content", &jsoncompat.Array{}))
-				} else {
-					texts := []string{}
-					for _, partValue := range orDefault(payload, "content").Items {
-						if part := obj(partValue); part != nil {
-							if text, ok := part.Get("text"); ok {
-								texts = append(texts, jsoncompat.PyStr(text))
-							} else {
-								texts = append(texts, "")
-							}
-						}
-					}
-					row.Set("type", "agentMessage")
-					row.Set("text", joinStrings(texts))
-					row.Set("phase", payload.MustGet("phase"))
-				}
-				items.Items = append(items.Items, row)
 			case payloadType == "agent_message" || payloadType == "agentMessage":
 				row := jsoncompat.NewObject()
 				id := any(strconv.Itoa(len(items.Items)))

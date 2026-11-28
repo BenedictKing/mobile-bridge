@@ -2,6 +2,8 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"网关压缩":"Gateway compaction",
+"当前 Agent 不支持移动端权限模式设置":"This agent has no permission modes available here.",
 "选择项目创建空聊天，默认在 Codex App 中打开；也可选择网关 CLI。发送消息后开始任务。":"Create an empty chat that opens in the Codex App by default, or choose the gateway CLI. Sending starts the task.",
 "聊天已创建，由网关 CLI 执行；发送消息后开始任务":"Chat created for the gateway CLI. Send a message to start the task.",
 "网关 Codex CLI":"Gateway Codex CLI",

@@ -181,13 +181,19 @@ func (b *Bridge) LiveSequence(id string) (int, bool) {
 // Revision observes a follower without cloning its state or performing IPC.
 // The channel also wakes on connection state changes.
 func (b *Bridge) Revision(id string) (int, <-chan struct{}, bool) {
+	sequence, changed, ready, _ := b.FollowerStatus(id)
+	return sequence, changed, ready
+}
+
+// FollowerStatus distinguishes a retained snapshot from a connected owner.
+func (b *Bridge) FollowerStatus(id string) (int, <-chan struct{}, bool, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	session := b.sessions[id]
 	if session == nil {
-		return 0, nil, false
+		return 0, nil, false, false
 	}
-	return session.Sequence, session.Changed, session.State != nil
+	return session.Sequence, session.Changed, session.State != nil, session.Connected
 }
 
 // EnsureWatching coalesces bounded reconnect attempts across SSE subscribers.
@@ -316,6 +322,18 @@ func (b *Bridge) Wait(id string, timeout time.Duration) *Session {
 }
 
 func (b *Bridge) handleEvent(message *jsoncompat.Object) {
+	if message.MustGet("method") == "client-status-changed" {
+		params, _ := message.MustGet("params").(*jsoncompat.Object)
+		if params != nil && params.MustGet("status") == "disconnected" {
+			owner, _ := params.MustGet("clientId").(string)
+			id, _ := params.MustGet("conversationId").(string)
+			host, _ := params.MustGet("hostId").(string)
+			if owner != "" && (host == b.Host || id == "" && host == "") {
+				b.disconnectDesktopSessions(owner, id)
+			}
+		}
+		return
+	}
 	if message.MustGet("method") != "thread-stream-state-changed" {
 		return
 	}
@@ -436,13 +454,20 @@ func (b *Bridge) autoApprovePending(id string) {
 }
 
 func (b *Bridge) handleDisconnect() {
+	b.disconnectDesktopSessions("", "")
+}
+
+func (b *Bridge) disconnectDesktopSessions(owner, id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, session := range b.sessions {
+		if owner != "" && session.Owner != owner || id != "" && session.ID != id {
+			continue
+		}
 		if _, cli := b.cliThreads[session.ID]; cli {
 			continue
 		}
-		session.Connected = false
+		session.Connected, session.Owner, session.Revision = false, "", nil
 		session.ReplyEpoch = ""
 		session.Error = "桌面会话连接已断开，正在等待重连"
 		session.Sequence++

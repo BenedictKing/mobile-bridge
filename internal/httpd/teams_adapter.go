@@ -57,12 +57,9 @@ func (t teamTranscriptSource) BoundedTranscript(sessionID, scope string) (string
 	if !valid {
 		return "", false, fmt.Errorf("未知的转录范围：%s", scope)
 	}
-	// migrationSourceView 只读源会话（不创建会话、不发消息）；handler 的
-	// writer/request 字段在该路径上不被触碰。
-	h := &handler{server: t.server}
-	view := h.migrationSourceView(sessionID, normalized)
-	if view == nil {
-		return "", false, errors.New("找不到这个会话，请稍后刷新列表")
+	view, err := t.server.migrationSourceView(sessionID)
+	if err != nil {
+		return "", false, err
 	}
 	return teamTranscriptText(view, normalized)
 }

@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -11,7 +12,6 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-	"github.com/BenedictKing/mobile-bridge/internal/model"
 	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 	"github.com/google/uuid"
 )
@@ -577,42 +577,37 @@ func migrationProjectWasCreated(entry *creationEntry, targetKind, cwd string) bo
 	return entry.Project == targetKind+":"+hashProject(cwd)
 }
 
-// migrationSourceView resolves the source chat's normalized view: ACP live
-// snapshot first, then the codex live follower, then saved history. Scope
-// "full" on a codex thread reloads the complete rollout, not the loaded tail.
-func (h *handler) migrationSourceView(threadID, scope string) *jsoncompat.Object {
-	resolution := h.server.resolveACP(threadID)
-	if resolution.manager != nil {
-		if resolution.session == nil {
-			return nil
-		}
-		return h.server.acpViewState(resolution.kind, resolution.manager, resolution.session)
+// Resolve the source independently of the target's execution connection. All
+// scopes start from the same transcript; filtering and budgets apply later.
+func (s *Server) migrationSourceView(threadID string) (*jsoncompat.Object, error) {
+	if s.hiddenSession(threadID) {
+		return nil, errors.New("找不到这个会话")
 	}
-	if scope == "full" && h.server.Store != nil {
-		if history, err := h.server.Store.HistoryFor(threadID, nil); err == nil {
-			state := jsoncompat.NewObject()
-			for _, key := range []string{"id", "title", "cwd", "latestModel", "modelProvider", "turns"} {
-				if value, ok := history.Get(key); ok {
-					state.Set(key, value)
-				}
-			}
-			if value, ok := history.Get("turnsPagination"); ok {
-				state.Set("turnsPagination", value)
-			}
-			view := model.NormalizeState(state, false)
-			view.Set("host", "local")
-			view.Set("hostLabel", "此电脑")
-			view.Set("agent", "codex")
-			h.server.codexSubagentView(threadID, view)
-			h.server.annotateSourceMaintenance(threadID, view)
-			return view
+	var historyErr error
+	if s.Store != nil {
+		history, err := s.Store.HistoryFor(threadID, nil)
+		if err == nil {
+			return s.savedCodexView(threadID, history), nil
+		}
+		historyErr = err
+	}
+	if source := s.resolveACPHistory(threadID); source.manager != nil {
+		if source.err != nil {
+			return nil, source.err
+		}
+		if source.session != nil {
+			return s.acpViewState(source.kind, source.manager, source.session), nil
 		}
 	}
-	view, _ := h.server.View(threadID).(*jsoncompat.Object)
-	if view == nil {
-		view = jsoncompat.NewObject()
+	if s.Codex != nil {
+		if view, ok := s.liveViewForBridge(threadID); ok && view.MustGet("connected") == true {
+			return view, nil
+		}
 	}
-	return view
+	if historyErr != nil {
+		return nil, historyErr
+	}
+	return nil, errors.New("找不到可读取的源会话历史")
 }
 
 // handleMigrate serves POST /api/sessions/<id>/migrate: create the target
@@ -711,17 +706,16 @@ func (h *handler) handleMigrate(threadID string) {
 		return
 	}
 
-	view := h.migrationSourceView(threadID, scope)
-	if view == nil {
-		h.fail(http.StatusConflict, errorBody("找不到这个会话，请稍后刷新列表"))
+	view, err := h.server.migrationSourceView(threadID)
+	if err != nil {
+		h.fail(http.StatusConflict, errorBody(err.Error()))
 		return
 	}
-	sourceKind, sourceLabel := "codex", "Codex"
-	if resolution := h.server.resolveACP(threadID); resolution.manager != nil {
-		sourceKind = resolution.kind
-		sourceLabel = resolution.manager.Label
+	sourceKind, sourceLabel := stringField(view, "agent"), "Codex"
+	if manager := h.server.acpAgentSet()[sourceKind]; manager != nil {
+		sourceLabel = manager.Label
 		if sourceLabel == "" {
-			sourceLabel = resolution.kind
+			sourceLabel = sourceKind
 		}
 	}
 	targetLabel := "Codex"

@@ -23,7 +23,6 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-	"github.com/BenedictKing/mobile-bridge/internal/model"
 	"github.com/BenedictKing/mobile-bridge/internal/notifications"
 	"github.com/BenedictKing/mobile-bridge/internal/planstore"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
@@ -692,12 +691,9 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		}
 	}
 	if !write && action == "" {
-		view, _, ok := h.liveView(threadID)
-		if !ok && h.server.Store != nil {
-			view, _ = h.server.View(threadID).(*jsoncompat.Object)
-			ok = view != nil && view.MustGet("id") == threadID
-		}
-		if ok {
+		view, _ := h.server.View(threadID).(*jsoncompat.Object)
+		if view != nil && (view.MustGet("id") == threadID || acpManager != nil && view.MustGet("agent") == acpKind) {
+			view.Set("activeTurnId", activeViewTurn(view))
 			if len(h.server.acpAgentSet()) > 0 {
 				view.Set("agents", h.server.agentRoster())
 			}
@@ -826,7 +822,8 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 	}
 	var session *acpruntime.Session
 	var err error
-	if !write && manager.NativeTranscript != nil && action != "permissions" {
+	passive := action != "permissions" || queryValue(query, "preview", "") == "1"
+	if !write && manager.NativeTranscript != nil && passive {
 		session, err = manager.OpenHistory(threadID, cwd)
 	} else {
 		// Mutations attach in place: a pure-history view upgrades to a live
@@ -864,7 +861,11 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			return true
 		}
 		if action == "permissions" {
-			h.output(http.StatusOK, session.Permissions(), contentTypeJSON, "")
+			result := session.Permissions()
+			if passive && session.ReadOnly() && !session.DesktopOwned() {
+				result.Set("deferred", true)
+			}
+			h.output(http.StatusOK, result, contentTypeJSON, "")
 			return true
 		}
 		return false
@@ -1377,29 +1378,8 @@ func (h *handler) liveView(threadID string) (*jsoncompat.Object, string, bool) {
 		return nil, "", false
 	}
 	_, _ = h.server.Codex.Watch(threadID, 1500*time.Millisecond)
-	state, sequence, connected, connectionError := h.server.Codex.Snapshot(threadID)
-	if state == nil {
-		return nil, "", false
-	}
-	view := model.NormalizeState(state, connected)
-	// Structured file/command results ride on the view (see changes.go):
-	// normalization folds them into text, the timeline whitelist needs the
-	// structured form, and every projection fold must agree on row bytes.
-	annotateViewChanges(view, model.OrderedTurns(state))
-	h.server.applyGoalOverlay(threadID, view)
-	view.Set("sequence", jsoncompat.Num(sequence))
-	view.Set("connectionError", connectionError)
-	view.Set("connecting", false)
-	view.Set("activating", false)
-	view.Set("loadingHistory", false)
-	view.Set("host", "local")
-	view.Set("hostLabel", "此电脑")
-	view.Set("agent", "codex")
-	view.Set("capabilities", h.server.codexCapabilitiesFor(threadID))
-	h.server.annotateCodexExecution(threadID, view)
-	h.server.codexSubagentView(threadID, view)
-	view.Set("activeTurnId", activeViewTurn(view))
-	return view, "", true
+	view, ok := h.server.liveViewForBridge(threadID)
+	return view, "", ok
 }
 
 // liveTimeline projects a live view (codex follower or ACP snapshot) through
