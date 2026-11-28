@@ -1,3 +1,4 @@
+// Browser-only layout shim for the offline product preview.
 (() => {
   if (document.documentElement.classList.contains('bridge-mobile')) return;
   const sheet = Array.from(document.styleSheets).find(s => s.href && new URL(s.href).origin === location.origin);
