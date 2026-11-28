@@ -52,6 +52,17 @@ test('markdown dependencies finish before the renderer and styles load in parall
   assert.deepEqual(requests.slice(4),['/diff.js','/markdown.js']);
 });
 
+test('first team canvas load waits for Dagre before requesting the canvas',async()=>{
+  const dagre='/vendor/dagre.min.js';
+  const {loader,requests}=harness();
+  await loader.load('teamCanvas');
+  assert.deepEqual(requests,[dagre,'/team-canvas.js']);
+
+  const failed=harness({},[dagre]);
+  await assert.rejects(failed.loader.load('teamCanvas'),/dagre\.min\.js/);
+  assert.deepEqual(failed.requests,[dagre]);
+});
+
 test('team canvas reuses graph layout and swarm stays independent',async()=>{
   const {loader,requests}=harness();
   await loader.load('graph');
