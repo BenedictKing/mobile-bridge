@@ -81,12 +81,8 @@ func (g *goalLedger) saveLocked() error {
 			object.Set(key, entry)
 		}
 	}
-	tmp := g.path + ".tmp"
-	if err := os.WriteFile(tmp, jsoncompat.EncodePythonIndent2(object), 0o600); err != nil {
-		return fmt.Errorf("目标命令账本写入失败: %w", err)
-	}
-	if err := os.Rename(tmp, g.path); err != nil {
-		return fmt.Errorf("目标命令账本替换失败: %w", err)
+	if op, err := writeLedgerFile(g.path, jsoncompat.EncodePythonIndent2(object)); err != nil {
+		return fmt.Errorf("目标命令账本%s失败: %w", op, err)
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -73,17 +74,7 @@ func persistImage(block *jsoncompat.Object, dir, sessionID string) {
 		block.Set("path", path)
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".image-*")
-	if err != nil {
-		return
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.Write(decoded)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil || os.Rename(file.Name(), path) != nil {
+	if err := atomicfile.WriteWithParents(path, decoded); err != nil {
 		return
 	}
 	block.Set("path", path)

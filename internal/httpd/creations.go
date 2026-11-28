@@ -360,12 +360,8 @@ func (c *creations) saveLocked() error {
 	if err != nil {
 		return fmt.Errorf("创建账本编码失败: %w", err)
 	}
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("创建账本写入失败: %w", err)
-	}
-	if err := os.Rename(tmp, c.path); err != nil {
-		return fmt.Errorf("创建账本替换失败: %w", err)
+	if op, err := writeLedgerFile(c.path, append(raw, '\n')); err != nil {
+		return fmt.Errorf("创建账本%s失败: %w", op, err)
 	}
 	return nil
 }

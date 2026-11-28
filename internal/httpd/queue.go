@@ -193,12 +193,8 @@ func (q *submissions) saveLocked() error {
 		raw = append(raw, '\n', '}')
 	}
 	raw = append(raw, '\n')
-	tmp := q.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return &queueStoreError{op: "写入", err: err}
-	}
-	if err := os.Rename(tmp, q.path); err != nil {
-		return &queueStoreError{op: "替换", err: err}
+	if op, err := writeLedgerFile(q.path, raw); err != nil {
+		return &queueStoreError{op: op, err: err}
 	}
 	return nil
 }
