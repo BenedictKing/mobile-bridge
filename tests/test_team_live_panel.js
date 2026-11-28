@@ -2,6 +2,7 @@
 
 const test=require('node:test');
 const assert=require('node:assert/strict');
+global.TEAM_TERMINAL_RUN_STATUSES=new Set(require('./helpers/team-terminal-statuses'));
 const {TeamLivePanelController,teamMemberRunState,teamGraphRelations,teamSelectionAfterRefresh,teamLiveLayers,teamLiveNodeTasks}=require('../web/team-live-panel.js');
 
 // DOM 测试保留焦点事件与节点身份，覆盖轮询重绘和真实按钮的生命周期。

@@ -3,6 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
+const terminalRunStatuses=require('./helpers/team-terminal-statuses');
 
 // 从 app.js 抽出命令面板的纯函数段（与 test_queue.js 的抽取惯例一致）。
 // defaultCompact 模拟设置里的默认压缩档（BridgePresentation.defaultCompact）。
@@ -192,7 +193,7 @@ function extractNewContext({runs=[],confirm=true,cancelError}={}){
   assert.ok(start>=0&&end>start,'team /new flow not found in app.js');
   const calls=[];
   const context={
-    t:value=>value,encodeURIComponent,TEAM_TERMINAL_RUN_STATUSES:new Set(['completed','failed','cancelled','stopped','outcome_unknown']),
+    t:value=>value,encodeURIComponent,TEAM_TERMINAL_RUN_STATUSES:new Set(terminalRunStatuses),
     window:{confirm:message=>{calls.push(['confirm',message]);return confirm;}},
     teamChat:{
       refreshRun:()=>calls.push(['refresh']),
@@ -236,7 +237,7 @@ test('team /new cannot cancel a parked run while TeamInputs are pending',async()
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('async function teamContextState('),end=source.indexOf('// 命令面板只服务普通会话',start),calls=[];
   const context={
-    t:value=>value,encodeURIComponent,TEAM_TERMINAL_RUN_STATUSES:new Set(['completed','failed','cancelled','stopped','outcome_unknown']),
+    t:value=>value,encodeURIComponent,TEAM_TERMINAL_RUN_STATUSES:new Set(terminalRunStatuses),
     window:{confirm:()=>{calls.push(['confirm']);return true;}},
     teamRequest:async path=>{calls.push(['request',path]);return path.endsWith('/runs')?{runs:[{id:'run-1',status:'paused',version:2}]}:{pendingCount:1};},
     teamChat:{refreshRun(){calls.push(['refresh']);}},leadContextAction:async()=>{calls.push(['new']);},

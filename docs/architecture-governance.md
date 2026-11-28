@@ -112,6 +112,10 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 状态为已接受。七个 provider 的原生存储布局独立演进，`cmd/gateway` 是唯一装配者。适配器仅依赖 `acpview`、`agentmedia`、`jsoncompat` 和 `textutil`，不得相互依赖或反向依赖业务层。`cmd/gateway/architecture_test.go` 在 `go test ./...` 中自动检查此边界。
 
+### ADR-005 Web Run 终态集合由团队主模块持有
+
+状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合；独立 Node 单测显式注入所需的 fixture。
+
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
@@ -120,7 +124,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 | 已完成一部分 | Resolver 不再泄漏 ACP Manager；Team 仍使用 ACP Session 的同步、取消、快照和回应能力。仅在成员执行方扩展后再评估通用会话端口。 |
 | 已完成 | Go 测试约束 ACP 原生历史适配器的唯一装配入口与共享依赖白名单，阻止跨 provider 和向其他业务包反向依赖。 |
 | 高 | 继续为经核实的 HTTP、Team、运行时和前端依赖方向增加自动化边界检查。 |
-| 中 | 比对 Web 画布的状态集、API 已有字段与独立加载契约。 |
+| 已完成 | Web 团队画布直接使用 `team.js` 的 Run 终态集合；Node 画布测试显式注入 fixture，生成副本已同步。 |
 | 中 | 按实际调用检查 ACP 历史解析、配置和存储公共设施中可安全合并的实现。 |
 
 ## 批次记录
@@ -136,3 +140,5 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 第三批的浏览器回归在重生成的官网副本中切换到 Android 团队场景。内嵌工作台打开 `scene=team`，显示 Team 阶段和示例内容；页面加载浏览器专用 shim，未出现原生桥接对话框。
 
 第四批在 Go 测试中固定 ACP 原生历史适配器的唯一组合入口和共享依赖白名单，定向测试通过。
+
+第五批删除 Web 画布中的终态 fallback 集合，所有生产调用由 `team.js` 的集合驱动。483 项 Web 测试、TypeScript 检查和快照核验通过，浏览器确认 Android 团队演示继续工作。

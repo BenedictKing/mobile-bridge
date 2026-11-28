@@ -2,7 +2,21 @@
 
 const test=require('node:test');
 const assert=require('node:assert/strict');
+global.TEAM_TERMINAL_RUN_STATUSES=new Set(require('./helpers/team-terminal-statuses'));
 const {TeamCanvasController,teamCanvasAssociations,teamCanvasLinkedRecords,teamCanvasInputRunID,teamCanvasFitTransform,teamCanvasIssueTone,teamCanvasPulse,teamCanvasGroups,teamCanvasLayout,teamCanvasOwnerLine,teamCanvasDeliveryRows}=require('../web/team-canvas.js');
+
+test('canvas uses the terminal status contract supplied by the team shell',()=>{
+  const previous=global.TEAM_TERMINAL_RUN_STATUSES;
+  global.TEAM_TERMINAL_RUN_STATUSES=new Set(['custom_terminal']);
+  try{
+    const controller=Object.create(TeamCanvasController.prototype);
+    const runs=controller.activeRuns({runs:[
+      {id:'closed',status:'custom_terminal'},
+      {id:'active',status:'running'},
+    ]});
+    assert.deepEqual(runs.map(run=>run.id),['active']);
+  }finally{global.TEAM_TERMINAL_RUN_STATUSES=previous;}
+});
 
 test('issue labels distinguish unconfirmed goals, resolution and execution problems',()=>{
   const c=Object.assign(Object.create(TeamCanvasController.prototype),{t:value=>value});

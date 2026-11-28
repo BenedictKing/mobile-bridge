@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 global.t_safe=text=>text;
 global.teamRunStatusLabel=status=>status;
 global.teamTaskStatusLabel=status=>status;
-global.TEAM_TERMINAL_RUN_STATUSES=new Set(['completed','failed','cancelled','stopped','outcome_unknown']);
+global.TEAM_TERMINAL_RUN_STATUSES=new Set(require('./helpers/team-terminal-statuses'));
 global.BridgeI18n={agentLabel:kind=>kind};
 global.teamMemberAgentLabel=require('../web/team.js').teamMemberAgentLabel;
 const {splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamWorkflowStages}=require('../web/team-chat.js');

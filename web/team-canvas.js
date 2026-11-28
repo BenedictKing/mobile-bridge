@@ -614,8 +614,7 @@ class TeamCanvasController{
   }
   shortID(id){return String(id||'').replace(/-/g,'').slice(0,8).toUpperCase();}
   activeRuns(issue){
-    const terminal=typeof TEAM_TERMINAL_RUN_STATUSES!=='undefined'?TEAM_TERMINAL_RUN_STATUSES:new Set(['completed','failed','cancelled','stopped','outcome_unknown']);
-    return [...new Map((issue.runs||[]).filter(run=>run.id&&!terminal.has(run.status)).map(run=>[run.id,run])).values()];
+    return [...new Map((issue.runs||[]).filter(run=>run.id&&!TEAM_TERMINAL_RUN_STATUSES.has(run.status)).map(run=>[run.id,run])).values()];
   }
   applyFocus(){
     const id=this.focusedIssueID;
