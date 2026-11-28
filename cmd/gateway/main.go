@@ -225,6 +225,62 @@ func directOrigin(value string) (string, int, error) {
 	return "https://" + parsed.Host, port, nil
 }
 
+// 注册入口时一并选出通知可用的固定公网地址，保留配置顺序。
+func registerGatewayOrigins(server *httpd.Server, origins []string) string {
+	var fixed string
+	for _, origin := range origins {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			log.Printf("忽略无效外网地址 %q: %v", origin, err)
+			continue
+		}
+		if parsed.Scheme == "https" {
+			server.SecureHosts[parsed.Host] = true
+			if base, _, err := directOrigin(origin); err == nil {
+				origin = base
+				if fixed == "" && !isQuickTunnelHost(parsed.Hostname()) && server.PublicByDirect[parsed.Host] == "" {
+					fixed = base
+				}
+			}
+		}
+		server.Origins[origin] = true
+		server.Hosts[parsed.Host] = true
+	}
+	// AddDirect 成功后才会登记这对地址；仅公网一端可用于通知。
+	if fixed == "" {
+		for host := range server.DirectByPublic {
+			public := &url.URL{Scheme: "https", Host: host}
+			if !isQuickTunnelHost(public.Hostname()) {
+				return public.String()
+			}
+		}
+	}
+	return fixed
+}
+
+func isQuickTunnelHost(host string) bool {
+	return strings.HasSuffix(strings.ToLower(host), ".trycloudflare.com")
+}
+
+func notificationFallbackBase(fixed string, quick *tunnel.Quick, server *httpd.Server) func() string {
+	return func() string {
+		if fixed != "" {
+			return fixed
+		}
+		if quick != nil {
+			if base := quick.CurrentURL(); base != "" && server.Origins[base] {
+				return base
+			}
+		}
+		for _, base := range server.NativeCandidates() {
+			if server.Origins[base] || (server.AllowOrigin != nil && server.AllowOrigin(base)) {
+				return base
+			}
+		}
+		return ""
+	}
+}
+
 func loadDirectSettings(dataDir string, preferences *jsoncompat.Object) (*directSettings, error) {
 	value, exists := preferences.Get("direct")
 	if !exists || value == nil {
@@ -534,18 +590,7 @@ func runGateway(args []string) {
 	server.Conventions = conventions.New(filepath.Join(dataDir, "conventions.json"))
 	var quickTunnel *tunnel.Quick
 	sshForwards := []*tunnel.SSHForward{}
-	for _, origin := range trustedOrigins(dataDir, preferences) {
-		parsed, parseErr := url.Parse(origin)
-		if parseErr != nil || parsed.Scheme == "" || parsed.Host == "" {
-			log.Printf("忽略无效外网地址 %q: %v", origin, parseErr)
-			continue
-		}
-		server.Origins[origin] = true
-		server.Hosts[parsed.Host] = true
-		if parsed.Scheme == "https" {
-			server.SecureHosts[parsed.Host] = true
-		}
-	}
+	fixedBase := registerGatewayOrigins(server, trustedOrigins(dataDir, preferences))
 	if enabled, _ := preferences.MustGet("tunnel").(bool); enabled {
 		cloudflared, _ := preferences.MustGet("cloudflared").(string)
 		quickTunnel = &tunnel.Quick{Executable: cloudflared, DataDir: dataDir, Port: port}
@@ -572,9 +617,6 @@ func runGateway(args []string) {
 			}
 			sshForwards = append(sshForwards, forward)
 		}
-	}
-	if ledger := notifications.NewOutcomeLedger(dataDir); ledger != nil {
-		_ = ledger.Reconcile(time.Now(), nil, nil)
 	}
 	codexHome := os.Getenv("CODEX_HOME")
 	if codexHome == "" {
@@ -1151,7 +1193,24 @@ func runGateway(args []string) {
 	if controlErr != nil {
 		log.Fatalf("control file: %v", controlErr)
 	}
-	outcomeWorker := notifications.NewOutcomeLedger(dataDir).StartPublisher(time.Minute, notifications.NewPublisher(nil), nil)
+	outcomeLedger := notifications.NewOutcomeLedger(dataDir)
+	outcomeLedger.FallbackBase = notificationFallbackBase(fixedBase, quickTunnel, server)
+	outcomeLedger.AgentLabel = func(host, id string) string {
+		provider := mobileFeed.ProviderOf(&notifications.MobileEvent{Host: host, ThreadID: id})
+		if manager := server.ACPAgents[provider]; manager != nil {
+			return manager.Label
+		}
+		if host == "local" {
+			for _, manager := range server.ACPAgents {
+				if manager != nil && manager.Knows(id) {
+					return manager.Label
+				}
+			}
+		}
+		return "Codex"
+	}
+	outcomeCtx, stopOutcomes := context.WithCancel(context.Background())
+	outcomeDone := outcomeLedger.StartPublisher(outcomeCtx, time.Minute, notifications.NewPublisher(nil))
 	// 推送 drain：每设备独立游标与退避；慢/离线设备只推迟自己（每设备
 	// next/attempts 记账，互不持有锁等待）。收件箱开关关闭时整轮跳过。
 	pushStop, pushDone := server.MobilePush.StartWorker(time.Minute,
@@ -1169,10 +1228,12 @@ func runGateway(args []string) {
 			select {
 			case <-ticker.C:
 				if controller.StopRequested() {
+					stopOutcomes()
 					_ = httpServer.Shutdown(context.Background())
 					return
 				}
 			case <-shutdown:
+				stopOutcomes()
 				_ = httpServer.Shutdown(context.Background())
 				return
 			}
@@ -1186,6 +1247,7 @@ func runGateway(args []string) {
 	}
 	log.Printf("gateway listening on %s", strings.Join(addresses, ","))
 	err := <-serveErrors
+	stopOutcomes()
 	if err != nil && err != http.ErrServerClosed {
 		_ = httpServer.Shutdown(context.Background())
 	}
@@ -1203,7 +1265,7 @@ func runGateway(args []string) {
 	close(advertiserStop)
 	<-advertiserDone
 	server.StopDiscovery()
-	outcomeWorker.Close()
+	<-outcomeDone
 	// Run 通知收尾：等待在途投递结束，再把未入账事实与关停水位一同保存。
 	// 保存失败沿用旧水位，重启扫描按已落盘的送达痕迹去重。
 	runNotifyWorker.Close()

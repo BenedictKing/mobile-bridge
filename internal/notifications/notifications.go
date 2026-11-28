@@ -296,7 +296,7 @@ func Destination(config *jsoncompat.Object, channel string) (string, error) {
 	default:
 		return "", errors.New("未知通知通道")
 	}
-	sum := sha256.Sum256(jsoncompat.EncodePythonDefault(&jsoncompat.Array{Items: values}))
+	sum := sha256.Sum256(jsoncompat.EncodePythonDefaultASCII(&jsoncompat.Array{Items: values}))
 	return channel + ":" + hex.EncodeToString(sum[:]), nil
 }
 
