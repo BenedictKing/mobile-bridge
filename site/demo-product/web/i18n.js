@@ -2361,8 +2361,8 @@ const en={
   "没有下游任务": "No downstream tasks",
   "定位任务": "Locate task"
 };
-let lang='zh';
-try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}
+let lang='en';
+try{lang=localStorage.getItem('bridge-language')==='zh'?'zh':'en';}catch{}
 const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').map(([key,value])=>[value,key]));
 function t(source){return lang==='en'?(en[source]??source):(zh[source]??source);}
 function apply(root=document){
