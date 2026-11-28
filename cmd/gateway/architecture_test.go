@@ -39,13 +39,8 @@ func TestACPHistoryAdaptersStayBehindGatewayComposition(t *testing.T) {
 		internalPrefix + "jsoncompat": {},
 		internalPrefix + "textutil":   {},
 	}
-	files := rootGoFiles(t, root)
-	for _, directory := range []string{"cmd", "internal"} {
-		files = append(files, sourceGoFiles(t, filepath.Join(root, directory))...)
-	}
-
 	violations := []string{}
-	for _, path := range files {
+	for _, path := range sourceGoFiles(t, root) {
 		relativeDirectory, err := filepath.Rel(root, filepath.Dir(path))
 		if err != nil {
 			t.Fatalf("解析源文件目录失败: %v", err)
@@ -69,8 +64,8 @@ func TestACPHistoryAdaptersStayBehindGatewayComposition(t *testing.T) {
 				violations = append(violations,
 					importer+" imports "+dependency+" outside cmd/gateway")
 			}
-			if _, isAdapter := adapterPaths[importer]; isAdapter &&
-				strings.HasPrefix(dependency, internalPrefix) {
+			inModule := dependency == modulePath || strings.HasPrefix(dependency, modulePath+"/")
+			if _, isAdapter := adapterPaths[importer]; isAdapter && inModule {
 				if _, isShared := sharedPackages[dependency]; !isShared {
 					violations = append(violations,
 						importer+" imports non-shared package "+dependency)
@@ -105,15 +100,6 @@ func readModulePath(t *testing.T, root string) string {
 	return ""
 }
 
-func rootGoFiles(t *testing.T, root string) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(root, "*.go"))
-	if err != nil {
-		t.Fatalf("查找根 Go 文件失败: %v", err)
-	}
-	return files
-}
-
 func sourceGoFiles(t *testing.T, root string) []string {
 	t.Helper()
 	files := []string{}
@@ -121,11 +107,29 @@ func sourceGoFiles(t *testing.T, root string) []string {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() && path != root &&
-			(entry.Name() == "testdata" || entry.Name() == "vendor") {
-			return filepath.SkipDir
+		name := entry.Name()
+		if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if entry.IsDir() {
+			if path == root {
+				return nil
+			}
+			switch name {
+			case "vendor", "testdata", "node_modules":
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
 		files = append(files, path)
