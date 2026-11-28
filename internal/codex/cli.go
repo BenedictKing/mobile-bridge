@@ -84,7 +84,7 @@ func (b *Bridge) watchCLILocked(id string, c *cliRuntime, cwd string) (*Session,
 	if ready {
 		return session, nil
 	}
-	loaded, resumed, err := c.resumeThread(id, cwd, false)
+	loaded, resumed, err := c.resumeForWrite(id, cwd, false)
 	if err != nil {
 		return session, err
 	}
@@ -98,6 +98,25 @@ func (b *Bridge) watchCLILocked(id string, c *cliRuntime, cwd string) (*Session,
 	c.lastUsed[id] = time.Now()
 	b.mu.Unlock()
 	return session, nil
+}
+
+// resumeForWrite briefly retries native writer conflicts while the App unloads
+// the thread. The original write is still held behind attachMu and is sent once.
+func (c *cliRuntime) resumeForWrite(id, cwd string, handoff bool) (*jsoncompat.Object, *jsoncompat.Object, error) {
+	const attempts = 4
+	for attempt := 0; ; attempt++ {
+		loaded, resumed, err := c.resumeThread(id, cwd, handoff)
+		if err == nil || !strings.Contains(err.Error(), "原生写入锁尚未释放") || attempt == attempts-1 {
+			return loaded, resumed, err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
+		select {
+		case <-c.stop:
+			timer.Stop()
+			return nil, nil, errors.New("网关正在关闭")
+		case <-timer.C:
+		}
+	}
 }
 
 // resumeThread validates identity and unfinished history before acquiring a writer.
@@ -143,7 +162,7 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 	resumed, err := c.request("thread/resume", object(map[string]any{"threadId": id, "excludeTurns": false}), 60*time.Second)
 	if err != nil {
 		if strings.Contains(err.Error(), "already has an active writer") {
-			err = errors.New("此聊天仍由另一个 Codex 应用占用；请在原应用关闭会话，等待写入锁释放后重试")
+			err = errors.New("此聊天仍由另一个 Codex 应用占用；已短暂等待，原生写入锁尚未释放。请稍后重试或在原应用关闭此聊天")
 		}
 		return nil, nil, err
 	}

@@ -28,10 +28,10 @@ function loadNewChat(data){
   for(const id of [
     'new-chat-error','new-chat-submit','new-chat-worktree-row','new-chat-worktree-base-row',
     'new-chat-project','new-chat-path','new-chat-dialog','new-chat-filter','new-chat-pin','new-chat-remove',
-    'new-chat-title','new-chat-agent-row','new-chat-agent','new-chat-worktree',
+    'new-chat-title','new-chat-agent-row','new-chat-agent','new-chat-execution-row','new-chat-execution','new-chat-worktree',
     'new-chat-worktree-base','new-chat-custom-row','new-chat-custom-path','new-chat-desc',
     'new-chat-form','search','archived','new-chat','welcome-new-chat',
-  ])nodes[id]=new FakeNode(id==='new-chat-project'||id==='new-chat-agent'?'select':'div');
+  ])nodes[id]=new FakeNode(id==='new-chat-project'||id==='new-chat-agent'||id==='new-chat-execution'?'select':'div');
   const closeButton=new FakeNode('button'),storage=new Map();
   let nextId=0;
   const context={
@@ -139,6 +139,17 @@ test('saved project creation keeps its existing request shape',async()=>{
   const created=calls.find(call=>call.path==='/api/sessions');
   assert.equal(created.body.project,'codex:abc');
   assert.equal(Object.hasOwn(created.body,'cwd'),false);
+});
+
+test('Codex chat offers explicit App and CLI execution choices',async()=>{
+  const {nodes,calls,open}=loadNewChat({...savedData,codexCLISupported:true});
+  await open();
+  assert.equal(nodes['new-chat-execution-row'].hidden,false);
+  assert.equal(nodes['new-chat-execution'].value,'desktop');
+  nodes['new-chat-execution'].value='cli';
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  const created=calls.find(call=>call.path==='/api/sessions');
+  assert.equal(created.body.execution,'cli');
 });
 
 test('remove project calls the gateway and clears its pin',async()=>{

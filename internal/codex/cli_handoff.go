@@ -23,7 +23,7 @@ func (b *Bridge) ClaimCLI(id, cwd string, persist func() error) error {
 	b.mu.Unlock()
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
-	loaded, resumed, err := c.resumeThread(id, cwd, true)
+	loaded, resumed, err := c.resumeForWrite(id, cwd, true)
 	if err != nil {
 		return err
 	}

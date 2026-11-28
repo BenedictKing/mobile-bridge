@@ -11,7 +11,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/model"
 )
 
-const cliIdleDelay = 30 * time.Second
+const cliIdleDelay = 10 * time.Second
 const cliLifecycleTimeout = 5 * time.Second
 
 func cliStatus(value any) string {

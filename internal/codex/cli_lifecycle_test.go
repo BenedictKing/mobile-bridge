@@ -4,6 +4,7 @@ package codex
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +133,29 @@ func TestCLIIdleReleaseKeepsHistoryAndResumesOnlyForNewWrite(t *testing.T) {
 	params := f.operations("turn/start")[1].MustGet("params").(*jsoncompat.Object)
 	if params.MustGet("threadId") != "cli-thread" || params.MustGet("clientUserMessageId") != "second-message" {
 		t.Fatal("handoff changed the thread or submission identity")
+	}
+}
+
+func TestCLIWriterConflictRetriesUntilAppReleases(t *testing.T) {
+	b, f := newCLIFixture(t)
+	var resumes atomic.Int32
+	f.intercept(func(call *jsoncompat.Object) *jsoncompat.Object {
+		if call.MustGet("method") != "thread/resume" {
+			return nil
+		}
+		if resumes.Add(1) < 3 {
+			return object(map[string]any{"id": call.MustGet("id"), "error": object(map[string]any{
+				"code": jsoncompat.Num(-32000), "message": "already has an active writer",
+			})})
+		}
+		return nil
+	})
+	b.RegisterCLI("cli-thread", f.thread.MustGet("cwd").(string))
+	if _, err := b.WatchForWrite("cli-thread", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if resumes.Load() != 3 {
+		t.Fatalf("expected two conflict retries and one successful resume, got %d", resumes.Load())
 	}
 }
 

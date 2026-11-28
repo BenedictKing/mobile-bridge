@@ -1378,7 +1378,7 @@ func (h *handler) createResponse(id, kind, title, cwd string) *jsoncompat.Object
 		h.server.annotateCodexExecution(id, result)
 		if h.server.codexExecutionTarget(id) == "cli" {
 			result.Set("opened", false)
-			result.Set("message", "聊天已创建，由网关 CLI 执行；发送消息后开始任务")
+			result.Set("message", "聊天已创建，由网关 Codex CLI 执行；发送消息后开始任务")
 			return result
 		}
 		if codex.OpenInDesktop(id) == nil {
@@ -1577,6 +1577,7 @@ func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.O
 	// configured the roster stays empty (single-agent codex UX); otherwise it
 	// mirrors Python's registry.kinds() — every enabled agent plus codex.
 	result.Set("agents", h.server.agentRoster())
+	result.Set("codexCLISupported", codex.CLISupported() && h.server.Codex != nil)
 	return result
 }
 

@@ -2,10 +2,11 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
-"选择项目创建空聊天，由网关 Codex CLI 执行。发送消息后开始任务；Windows 使用桌面 App。":"Create an empty chat for the gateway Codex CLI. Sending starts the task; Windows uses the desktop App.",
+"选择项目创建空聊天，默认在 Codex App 中打开；也可选择网关 CLI。发送消息后开始任务。":"Create an empty chat that opens in the Codex App by default, or choose the gateway CLI. Sending starts the task.",
 "聊天已创建，由网关 CLI 执行；发送消息后开始任务":"Chat created for the gateway CLI. Send a message to start the task.",
 "网关 Codex CLI":"Gateway Codex CLI",
 "桌面 Codex App":"Desktop Codex App",
+"Codex 执行方":"Codex runtime",
 "执行方：":"Execution: ",
 "当前网关不支持 Codex 执行交接":"This gateway does not support Codex execution handoff.",
 "当前 Agent 不支持 Codex 执行交接":"This agent does not support Codex execution handoff.",

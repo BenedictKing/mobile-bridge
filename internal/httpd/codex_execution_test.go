@@ -12,7 +12,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 )
 
-func TestNewCodexChatDefaultsToCLIWithoutOpeningDesktop(t *testing.T) {
+func TestNewCodexChatDefaultsToDesktopAndOpensApp(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	id := "9aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	f.env.bridge.Executable = codexMigrationAppServer(t, id)
@@ -25,20 +25,33 @@ func TestNewCodexChatDefaultsToCLIWithoutOpeningDesktop(t *testing.T) {
 	body := `{"agent":"codex","cwd":` + jsonText(f.cwd) + `,"title":"空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
 	for range 2 {
 		response := f.env.request("POST", "/api/sessions", body)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "cli"`) || !strings.Contains(response.Body.String(), `"opened": false`) {
-			t.Fatalf("new CLI chat failed: %d %s", response.Code, response.Body.String())
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "desktop"`) || !strings.Contains(response.Body.String(), `"opened": true`) {
+			t.Fatalf("new desktop chat failed: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if _, err := os.Stat(trace); !os.IsNotExist(err) {
-		t.Fatal("CLI creation opened the desktop App")
+	if _, err := os.Stat(trace); err != nil {
+		t.Fatal("desktop creation did not open the App")
 	}
 	entry := f.env.server.Creations.lookup("8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
-	if entry.Execution != "cli" || entry.ProjectCwd != f.cwd || !f.env.bridge.IsCLI(id) || f.resumes.Load() != 0 || f.sends.Load() != 0 {
+	if entry.Execution != "desktop" || entry.ProjectCwd != f.cwd || f.env.bridge.IsCLI(id) || f.resumes.Load() != 0 || f.sends.Load() != 0 {
 		t.Fatalf("creation acquired a writer or lost execution routing: %+v", entry)
 	}
-	conflict := strings.Replace(body, `"title":"空聊天"`, `"title":"空聊天","execution":"desktop"`, 1)
+	conflict := strings.Replace(body, `"title":"空聊天"`, `"title":"空聊天","execution":"cli"`, 1)
 	if response := f.env.request("POST", "/api/sessions", conflict); response.Code != http.StatusBadRequest {
 		t.Fatalf("creation retry changed execution: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestNewCodexChatCanExplicitlySelectCLI(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	body := `{"agent":"codex","execution":"cli","cwd":` + jsonText(f.cwd) + `,"title":"CLI 空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
+	response := f.env.request("POST", "/api/sessions", body)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "cli"`) || !strings.Contains(response.Body.String(), `"opened": false`) {
+		t.Fatalf("explicit CLI chat failed: %d %s", response.Code, response.Body.String())
+	}
+	entry := f.env.server.Creations.lookup("8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+	if entry.Execution != "cli" || !f.env.bridge.IsCLI(entry.ID) || f.resumes.Load() != 0 || f.sends.Load() != 0 {
+		t.Fatalf("explicit CLI creation lost its route or acquired a writer: %+v", entry)
 	}
 }
 

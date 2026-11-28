@@ -425,7 +425,7 @@ function loadListOnScroll(){
 $('sessions').onscroll=loadListOnScroll;
 $('search').oninput=()=>{clearTimeout(loadList.timer);loadList.timer=setTimeout(()=>loadList(true).catch(e=>toast(e.message)),300);};$('refresh').onclick=()=>loadList(true).then(()=>toast(t('会话列表已刷新'))).catch(e=>toast(e.message));
 $('archived').onchange=()=>loadList(true).catch(e=>toast(e.message));
-let newChatProjects=[],newChatAgents=[],hiddenProjectCwds=new Set(),creatingChat=false,approvalBusy=0;
+let newChatProjects=[],newChatAgents=[],hiddenProjectCwds=new Set(),creatingChat=false,approvalBusy=0,newChatCLISupported=false;
 function projectCwdKey(project){return String(project?.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/';}
 function projectLabel(project){const kind=project.agent||(project.key||'').split(':')[0];const tag=BridgeI18n.agentTag(kind);return (tag?tag+' · ':'')+project.name+' · '+(project.host==='local'?t('此电脑'):project.hostLabel);}
 function dirLabel(project){const base=(project.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'').split('/').pop()||project.name;return base+' · '+(project.host==='local'?t('此电脑'):project.hostLabel);}
@@ -483,8 +483,8 @@ $('new-chat-remove').onclick=async()=>{
   }catch(error){toast(error.message);}
   finally{button.disabled=false;}
 };
-// New Codex chats use the gateway runtime without taking over the desktop App.
-function updateNewChatDesc(){const kind=(newChatAgents.length>1?$('new-chat-agent').value:newChatAgents[0]?.kind)||'codex';$('new-chat-desc').textContent=t(kind==='codex'?'选择项目创建空聊天，由网关 Codex CLI 执行。发送消息后开始任务；Windows 使用桌面 App。':'选择已保存项目或输入自定义目录来创建空聊天，之后可在手机发送消息。网关会直接启动该 Agent 的会话。');}
+// New Codex chats default to the desktop App; the gateway CLI is an explicit choice.
+function updateNewChatDesc(){const kind=(newChatAgents.length>1?$('new-chat-agent').value:newChatAgents[0]?.kind)||'codex',runtimeRow=$('new-chat-execution-row');if(runtimeRow)runtimeRow.hidden=!newChatCLISupported||kind!=='codex';$('new-chat-desc').textContent=t(kind==='codex'?'选择项目创建空聊天，默认在 Codex App 中打开；也可选择网关 CLI。发送消息后开始任务。':'选择已保存项目或输入自定义目录来创建空聊天，之后可在手机发送消息。网关会直接启动该 Agent 的会话。');}
 $('new-chat-title').value=t('新聊天');
 $('new-chat-title').oninput=()=>{$('new-chat-title').dataset.edited='true';};
 $('new-chat').onclick=()=>openNewChat();
@@ -499,9 +499,11 @@ async function openNewChat(preferred){
   try{
     const data=await api('/api/projects');
     hiddenProjectCwds=new Set(data.hiddenCwds||[]);
-    newChatProjects=(data.projects||[]).filter(project=>!hiddenProjectCwds.has(projectCwdKey(project)));newChatAgents=(data.agents||[]).filter(a=>a&&a.kind);
+    newChatProjects=(data.projects||[]).filter(project=>!hiddenProjectCwds.has(projectCwdKey(project)));newChatAgents=(data.agents||[]).filter(a=>a&&a.kind);newChatCLISupported=data.codexCLISupported===true;
     const multi=newChatAgents.length>1;
     $('new-chat-agent-row').hidden=!multi;
+    const executionRow=$('new-chat-execution-row');if(executionRow)executionRow.hidden=!newChatCLISupported||!(newChatAgents.length===0||newChatAgents.some(a=>a.kind==='codex'));
+    if($('new-chat-execution'))$('new-chat-execution').value='desktop';
     const agentSelect=$('new-chat-agent');agentSelect.replaceChildren();
     if(multi)for(const agent of newChatAgents)agentSelect.append(new Option(agent.label,agent.kind));
     // 多 Agent 时项目按目录去重：同目录跨 Agent 只显示一条，Agent 由上级选择器表达。
@@ -556,13 +558,13 @@ $('new-chat-dialog').addEventListener('cancel',event=>{if(creatingChat)event.pre
 $('new-chat-form').onsubmit=async event=>{
   event.preventDefault();if(creatingChat)return;
   const custom=newChatCustomSelected(),cwd=custom?$('new-chat-custom-path').value.trim():'';
-  const project=custom?cwd:$('new-chat-project').value,title=$('new-chat-title').value.trim(),agent=newChatAgents.length>1?$('new-chat-agent').value:null;
+  const project=custom?cwd:$('new-chat-project').value,title=$('new-chat-title').value.trim(),agent=newChatAgents.length>1?$('new-chat-agent').value:null,execution=$('new-chat-execution-row')&&!$('new-chat-execution-row').hidden?$('new-chat-execution').value:null;
   const worktree=$('new-chat-worktree').checked&&!$('new-chat-worktree-row').hidden?{base:$('new-chat-worktree-base').value}:null;
   if(!project||!title){$('new-chat-error').textContent=t(custom?'请输入项目目录和聊天名称。':'请选择项目并填写聊天名称。');return;}
   if(custom&&!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(cwd)){$('new-chat-error').textContent=t('请输入电脑上已存在的目录绝对路径。');return;}
   let attempt;
   try{attempt=JSON.parse(sessionStorage.getItem('new-chat-attempt')||'null');}catch{}
-  if(!attempt||attempt.project!==project||(attempt.cwd||'')!==cwd||attempt.title!==title||attempt.agent!==agent||JSON.stringify(attempt.worktree||null)!==JSON.stringify(worktree))attempt={id:uuid(),project,title,...(custom?{cwd}:{}),...(agent?{agent}:{}),...(worktree?{worktree}:{})};
+  if(!attempt||attempt.project!==project||(attempt.cwd||'')!==cwd||attempt.title!==title||attempt.agent!==agent||attempt.execution!==execution||JSON.stringify(attempt.worktree||null)!==JSON.stringify(worktree))attempt={id:uuid(),project,title,...(custom?{cwd}:{}),...(agent?{agent}:{}),...(execution?{execution}:{}),...(worktree?{worktree}:{})};
   sessionStorage.setItem('new-chat-attempt',JSON.stringify(attempt));
   creatingChat=true;setLanguageBusy();$('new-chat-error').textContent='';$('new-chat-submit').textContent=t('正在创建…');
   $('new-chat-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=true);
