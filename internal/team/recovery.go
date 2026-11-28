@@ -104,17 +104,9 @@ type journalDispatch struct {
 // 不重发由账本对账（有条目不回 ready）+ submissionID 确定性幂等保证，paused
 // 不是重发许可。
 //
-// 已终态的 Run（completed/failed/cancelled/stopped/outcome_unknown）无需对账，
-// 返回 nil。
+// 执行终态由 RunTerminal 判定，这类 Run 跳过任务对账。
 func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
-	if run == nil {
-		return nil
-	}
-	switch run.Status {
-	case RunCompleted, RunFailed, RunCancelled, RunStopped, RunOutcomeUnknown:
-		return nil
-	}
-	if probe == nil {
+	if run == nil || RunTerminal(run.Status) || probe == nil {
 		return nil
 	}
 	known := map[string]bool{}

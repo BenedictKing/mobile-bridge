@@ -312,12 +312,25 @@ func TestTaskStoppedCancellationSurvivesJournalReplay(t *testing.T) {
 }
 
 func TestReconcileRunDefensiveBranches(t *testing.T) {
-	t.Run("终态 run 无需对账", func(t *testing.T) {
-		run := inflightRun(Task{ID: "a", MemberID: "dev", Status: TaskRunning, SubmissionID: "sub-1"})
-		run.Status = RunCompleted
-		if transitions := ReconcileRun(run, nil, newFakeProbe()); transitions != nil {
-			t.Fatalf("终态 run 应返回 nil，实际 %v", transitions)
+	t.Run("执行终态跳过对账，暂停和等待输入继续对账", func(t *testing.T) {
+		for _, status := range []string{RunCompleted, RunFailed, RunCancelled, RunStopped, RunOutcomeUnknown, RunPaused, RunWaitingInput} {
+			t.Run(status, func(t *testing.T) {
+				run := inflightRun(Task{ID: "a", MemberID: "dev", Status: TaskRunning, SubmissionID: "sub-1"})
+				run.Status = status
+				events := []*Event{journalEvent(run.ID, EventTaskCompleted, 1, map[string]any{"taskId": "a"})}
+				transitions := ReconcileRun(run, events, forbidProbe{t})
+				if status == RunPaused || status == RunWaitingInput {
+					transition, ok := findTransition(transitions, TransitionTaskStatus, "a")
+					if !ok || transition.Status != TaskCompleted {
+						t.Fatalf("应根据 journal 结算任务，实际 %v", transitions)
+					}
+				} else if transitions != nil {
+					t.Fatalf("终态 run 应返回 nil，实际 %v", transitions)
+				}
+			})
 		}
+	})
+	t.Run("缺少 run 或 probe", func(t *testing.T) {
 		if transitions := ReconcileRun(nil, nil, newFakeProbe()); transitions != nil {
 			t.Fatalf("nil run 应返回 nil，实际 %v", transitions)
 		}

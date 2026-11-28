@@ -102,7 +102,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 ### ADR-002 Run 终态规则由 Team 持有
 
-状态为已接受。HTTP、输入队列和 Lead 上下文需要判断 Run 执行终态，因此共用 `internal/team.RunTerminal`。恢复资格、事件映射和目标完成分别保留自身规则。
+状态为已接受。HTTP、输入队列、Lead 上下文和恢复对账共用 `internal/team.RunTerminal` 的执行终态规则。事件映射和目标完成分别保留自身规则。
 
 ### ADR-003 Team resolver 只暴露归属事实
 
@@ -144,3 +144,5 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 第五批删除 Web 画布中的终态 fallback 集合，所有生产调用由 `team.js` 的集合驱动。484 项 Web 测试、TypeScript 检查和快照核验通过，浏览器确认 Android 团队演示继续工作。
 
 第六批在 `test_lazy_assets.js` 固定 `team.js → app.js → lazy teamCanvas` 加载顺序，验证直接依赖不再需要终态回退副本。
+
+恢复对账已删除独立的五项 Run 终态列表。七组用例以同一条完成事件验证终态跳过、暂停及等待输入结算任务，覆盖恢复与终态的定向单测和 race 均通过。
