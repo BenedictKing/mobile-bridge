@@ -76,7 +76,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 | 治理面 | 基线证据与核查方向 |
 | --- | --- |
-| UI、构建 | 演示 Web 目录包含 121 个文件，除转换的首页外有 5 个脚本偏离源码。移动演示脚本仍从已迁走的路径生成。 |
+| UI、构建 | 基线演示快照有 5 个过期脚本，生成器还尝试读取已迁走的原生资源路径。快照现已刷新，`check:web` 会检测缺失、多余及过期文件；手机预览保留独立浏览器 shim。 |
 | 领域模型、接口、状态、命名 | 基线中的 HTTP 终态镜像已删除，改由 `team.RunTerminal` 提供。Run/Task 主流程与 HTTP 团队接口仍是高复杂度区域。 |
 | 数据、缓存、重试 | 原生历史与投影、可重建缓存与幂等账本分别核查。特别保留“结果未知”与“明确未送达”的区别。 |
 | 配置、权限、日志 | 启动装配、持久配置和客户端投影分别有不同读者。核实优先级、脱敏和错误归属后才合并规则。 |
@@ -96,16 +96,30 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 ## 决策记录
 
-1. 保留独立的官网离线预览契约。考虑过发布时临时生成和保留静态快照并验证两种方式。现有本地预览、Pages 和测试都直接读取 `site/`，由同一个生成器负责写入和只读核对。
-2. Run 状态分类属于 `internal/team`。已有公开谓词足以服务 HTTP、调度与恢复；恢复资格、事件类型和目标完成状态各有独立语义。
-3. `team.SessionResolver` 暴露归属事实和 ACP Session，不暴露运行时 Manager。Team 当前只接受 ACP 成员，会话生命周期调用仍归 ACP runtime。
+### ADR-001 官网预览保留静态快照
+
+状态为已接受。Pages 与本地预览直接发布 `site/`，内嵌工作台必须适配子路径、CSP 和隔离 fixtures，因此产品 `web/` 继续作为唯一源码，`site/demo-product/web` 作为可再生输出。生成器提供只读 `--check`，并由 `check:web` 自动执行。手机首页使用 `site/demo-data/mobile-ui.js` 浏览器 shim，不注入原生 WebView 脚本。
+
+### ADR-002 Run 终态规则由 Team 持有
+
+状态为已接受。HTTP、输入队列和 Lead 上下文需要判断 Run 执行终态，因此共用 `internal/team.RunTerminal`。恢复资格、事件映射和目标完成分别保留自身规则。
+
+### ADR-003 Team resolver 只暴露归属事实
+
+状态为已接受。Team 需要区分未知会话和归属明确但当前不可用，因此端口返回 `known`、ACP Session 和错误。Manager 选择与开启归 HTTP adapter 所有。Team 当前只接收 ACP 成员，Session 生命周期仍由 ACP runtime 提供。
+
+### ADR-004 ACP 原生历史适配器保持叶子边界
+
+状态为已接受。七个 provider 的原生存储布局独立演进，`cmd/gateway` 是唯一装配者。适配器仅依赖 `acpview`、`agentmedia`、`jsoncompat` 和 `textutil`，不得相互依赖或反向依赖业务层。`cmd/gateway/architecture_test.go` 在 `go test ./...` 中自动检查此边界。
 
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
 | --- | --- |
-| 高，待确认 | 官网快照可重现，CI 对缺失、多余或过期资源报错，离线移动端无真实桥接；同步涉及多个受版本控制的生成文件。 |
+| 已完成 | 官网快照已刷新，`check:web` 对缺失、多余或过期资源报错；ego-browser 确认 Android 演示可切换到团队场景，浏览器 shim 已加载且没有打开原生对话框。 |
 | 已完成一部分 | Resolver 不再泄漏 ACP Manager；Team 仍使用 ACP Session 的同步、取消、快照和回应能力。仅在成员执行方扩展后再评估通用会话端口。 |
+| 已完成 | Go 测试约束 ACP 原生历史适配器的唯一装配入口与共享依赖白名单，阻止跨 provider 和向其他业务包反向依赖。 |
+| 高 | 继续为经核实的 HTTP、Team、运行时和前端依赖方向增加自动化边界检查。 |
 | 中 | 比对 Web 画布的状态集、API 已有字段与独立加载契约。 |
 | 中 | 按实际调用检查 ACP 历史解析、配置和存储公共设施中可安全合并的实现。 |
 
@@ -116,3 +130,9 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 首个代码批次把 HTTP Run 终态判断迁移到 `team.RunTerminal` 并删除重复枚举，测试逐项覆盖所有已定义状态和未知状态。Go 全量编译、vet、单测及 race 门禁通过。
 
 第二批把 `SessionResolver` 的 Manager 泄漏替换为归属事实 `known`，保留已知会话暂不可用时的重试语义。完整 Go 门禁再次通过。ACP Session 能力仍留在现有端口，未引入通用会话层。
+
+第三批修复官网生成快照，并将只读漂移核验和浏览器 shim 约束接入 `check:web`。TypeScript 检查、482 项 Web 测试和快照核验全部通过。
+
+第三批的浏览器回归在重生成的官网副本中切换到 Android 团队场景。内嵌工作台打开 `scene=team`，显示 Team 阶段和示例内容；页面加载浏览器专用 shim，未出现原生桥接对话框。
+
+第四批在 Go 测试中固定 ACP 原生历史适配器的唯一组合入口和共享依赖白名单，定向测试通过。

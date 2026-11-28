@@ -166,6 +166,8 @@ Windows 自动发现用户目录中的 App 运行时、常见安装目录、MSIX
 
 `team.SessionResolver` 返回会话归属是否已知、当前 ACP Session 和打开错误。HTTP 适配器拥有 Agent Manager 的选择与开启流程；Team 不需要 Manager 类型来区分未知归属和暂时不可用。
 
+ACP 原生历史读取器（`internal/claude`、`codebuddy`、`dsh`、`kimi`、`mcode`、`opencode`、`zcode`）由 `cmd/gateway` 装配。它们只依赖共享投影、媒体、JSON 和展示文本包，不互相依赖，也不反向依赖 HTTP、Team 或 ACP runtime。
+
 ## 多 Agent 适配
 
 本节先说明当前 Go 控制面；随后保留的 Python Adapter 方言记录仅作迁移背景，已不是运行入口。当前代码定位以 [项目级运行图册](docs/system-runtime-diagrams.md)、`cmd/gateway/main.go`、`internal/httpd`、`internal/codex` 和 `internal/acpruntime` 为准。
