@@ -9,6 +9,23 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestGoalOutcomeLabel(t *testing.T) {
+	for _, test := range []struct{ status, want string }{
+		{"unassessed", "尚未评估"},
+		{"pending_verification", "待验证"},
+		{"pending_confirmation", "结果待确认"},
+		{"partial", "部分达成"},
+		{"unsatisfied", "未达成"},
+		{"satisfied", "目标已达成"},
+		{"cancelled", "已取消"},
+		{"unknown", ""},
+	} {
+		if got := GoalOutcomeLabel(test.status); got != test.want {
+			t.Errorf("GoalOutcomeLabel(%q) = %q, want %q", test.status, got, test.want)
+		}
+	}
+}
+
 func goalRun() *Run {
 	return &Run{ID: "goal-run", TeamID: "team-1", Goal: "说明现有过滤能力与限制", Status: RunCompleted,
 		Tasks: []Task{{ID: "answer", MemberID: "dev", Status: TaskCompleted, Attempt: 1,
