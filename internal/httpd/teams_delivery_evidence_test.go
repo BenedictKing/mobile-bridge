@@ -180,14 +180,19 @@ func TestRunListAndDetailAgreeOnVerificationExitStatus(t *testing.T) {
 			teamID, _ := env.createTeam(t)
 			run := &team.Run{ID: "run-exit", TeamID: teamID, Goal: "交付验证", Status: team.RunCompleted,
 				VerifyCommand: []string{"make", "test"}, Verify: &team.VerifyResult{ExitCode: tc.code}}
+			if tc.code != 0 {
+				run.Status = team.RunWaitingInput
+				run.StopReason = team.StopReasonVerifyFailed
+			}
 			if err := env.store.SaveRun(run); err != nil {
 				t.Fatal(err)
 			}
 			response := env.request(http.MethodGet, "/api/teams/"+teamID+"/runs", "")
 			var list struct {
 				Runs []struct {
-					ID       string
-					Delivery deliveryEvidenceView
+					ID         string
+					Delivery   deliveryEvidenceView
+					NextAction team.WaitingAction
 				}
 			}
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &list) != nil ||
@@ -195,6 +200,9 @@ func TestRunListAndDetailAgreeOnVerificationExitStatus(t *testing.T) {
 				t.Fatalf("读取验证记录列表失败: %d %s", response.Code, response.Body.String())
 			}
 			detail := fetchDeliveryEvidence(t, env, teamID, run.ID)
+			if tc.code == -1 && list.Runs[0].NextAction.ReasonCode != "verification_unknown" {
+				t.Errorf("验证未取得退出码时应引导检查环境: %+v", list.Runs[0].NextAction)
+			}
 			for _, evidence := range []deliveryEvidenceView{list.Runs[0].Delivery, detail} {
 				if evidence.Verify.Status != tc.want || evidence.Verify.ExitCode != tc.code {
 					t.Errorf("退出码 %d 的验证状态应为 %s: %+v", tc.code, tc.want, evidence.Verify)

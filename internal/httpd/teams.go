@@ -3258,6 +3258,7 @@ func teamRunMeta(run *team.Run) *jsoncompat.Object {
 		verify := jsoncompat.NewObject()
 		if run.Verify != nil {
 			verify.Set("exitCode", jsoncompat.Num(run.Verify.ExitCode))
+			verify.Set("status", run.Verify.ExitStatus())
 		}
 		verify.Set("verifying", run.Verify == nil && run.Status == team.RunReducing)
 		meta.Set("verify", verify)

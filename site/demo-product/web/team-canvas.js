@@ -138,8 +138,9 @@ function teamCanvasDeliveryRows(run,t=value=>value){
   if(result.text)rows.push(result.text+(result.truncated?' · '+t('内容已截断'):''));
   if(delivery.review)rows.push(t('评审结果')+' · '+t(delivery.review.verdict||'状态待同步')+(delivery.review.stale?' · '+t('评审结果已过期'):'')+(delivery.review.reviewIndependence===false?' · '+t('非独立审查'):''));
   if(delivery.verify){
-    const label=delivery.verify.configured===false?t('未配置'):t(delivery.verify.status||'待验证');
-    rows.push(t('验证结果')+' · '+label+(delivery.verify.exitCode!==undefined?' · '+t('退出码')+' '+delivery.verify.exitCode:''));
+    const unknown=delivery.verify.status==='unknown'||delivery.verify.exitCode===-1;
+    const label=delivery.verify.configured===false?t('未配置'):unknown?t('结果未知'):t(delivery.verify.status||'待验证');
+    rows.push(t('验证结果')+' · '+label+(!unknown&&delivery.verify.exitCode!==undefined?' · '+t('退出码')+' '+delivery.verify.exitCode:''));
   }
   if(Number(delivery.pendingQuestions)>0)rows.push(t('待回答问题')+' · '+delivery.pendingQuestions);
   for(const workspace of delivery.workspaces||[])rows.push(t('工作区')+' · '+(workspace.workspaceId||workspace.taskId||''));

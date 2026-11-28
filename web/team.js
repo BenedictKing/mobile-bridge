@@ -31,6 +31,7 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
 function teamRunStopReasonText(run){
   const t=BridgeI18n.t,reason=String(run&&run.stopReason||'');
+  if(reason.startsWith('verify_failed')&&run?.delivery?.verify?.status==='unknown')return t('检查验证环境并重新验证');
   if(!BridgeI18n.language||BridgeI18n.language()==='zh')return reason;
   const task=(run&&run.tasks||[]).find(x=>x.status==='stopped'&&TEAM_BLOCKED_OUTCOMES.has(x.outcome)&&reason.startsWith('任务 '+x.id+' 停靠：'));
   if(task)return t('任务 ')+task.id+t(' 停靠：')+t(TEAM_TASK_OUTCOME_LABELS[task.outcome])+t('（处理账号或配置后可继续）');
@@ -2076,13 +2077,14 @@ class TeamRunScreen{
     return {
       command,
       exitCode,
+      status:typeof metaVerify?.exitCode==='number'?metaVerify.status:detail?.delivery?.verify?.status,
       verifying:!!metaVerify?.verifying,
       outputHead:detailVerify?.outputHead||'',
       truncated:!!detailVerify?.truncated,
     };
   }
   /* 验证闸门徽标（§6.4.1）：未跑显示命令（等宽）；verifying 复用 .working 脉冲点；
-   * 完成显示退出码徽标（0 绿/非 0 红）+ outputHead 折叠展开。 */
+   * 完成显示结果徽标，未取得退出码时标示结果未知，outputHead 可展开。 */
   renderVerifyBadge(){
     const t=BridgeI18n.t;
     const verify=this.verifyInfo();
@@ -2096,8 +2098,10 @@ class TeamRunScreen{
       return box;
     }
     if(typeof verify.exitCode==='number'){
-      const badge=this.node('span',undefined,'team-badge '+(verify.exitCode===0?'b-completed':'b-failed'));
-      badge.textContent=t('验证退出码')+' '+verify.exitCode;
+      const status=verify.status||(verify.exitCode===-1?'unknown':verify.exitCode===0?'passed':'failed');
+      const tone={passed:'b-completed',failed:'b-failed',unknown:'b-waiting_input'};
+      const badge=this.node('span',undefined,'team-badge '+tone[status]);
+      badge.textContent=status==='unknown'?t('结果未知'):t('验证退出码')+' '+verify.exitCode;
       box.append(badge);
       if(verify.outputHead){
         const details=document.createElement('details');

@@ -128,7 +128,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 | 已完成 | Web 团队画布直接使用 `team.js` 的 Run 终态集合；Node 画布测试显式注入 fixture，生成副本已同步。 |
 | 已完成 | Team 验证命令的退出码由 `VerifyResult.ExitStatus` 解释。Run 列表、详情和目标证据复用它；目标验收继续单独检查工作区版本绑定。 |
 | 已完成 | 七个原生历史读取器共用 `acpview.NativeSnapshot.LastTurnInProgress`。Claude 后台任务、ZCode 静默超时、各 provider 的读取缓存继续由原适配器负责。 |
-| 中 | 核对配置和存储公共设施的调用方、失败语义与可合并的实现。 |
+| 中 | Team 快照的 `atomicWriteFile` 和通知账本的 `atomicWriteRunLedger` 当前都以同目录临时文件、0600 和 rename 写入。下一轮检查写入失败的临时文件清理、并发替换和旧文件保留。命令账本另有文件及目录 fsync 契约，需单独验证。 |
 
 ## 批次记录
 
@@ -161,3 +161,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 首页加载顺序改由标准 HTML 解析器核验，同时覆盖官网子路径。给 team.js 增加 async、移除 app.js 的 defer、改成 module 或只保留 data-defer 的四个样本均被门禁拒绝。画布消费状态和延迟加载行为继续由 Node 测试执行。
 
 HTTP 对拍的 SSE 读取器改为收齐一帧后解码 UTF-8。逐字节读取时，原测试把“脚本会话”固化成了十二个替换字符。修复后只调整 sse-state 的标题，27 条响应全部匹配。
+
+独立复审补测了从空缓存直接加载团队画布，以及 MCode、OpenCode 在 SQLite 内容未变时跨过静默阈值的重读。官网自定义目录连续创建两条聊天后保留同一项目。验证未取得退出码的停靠 Run 现提供环境检查和重试提示；浏览器用模拟超时记录核实了未知徽标和可查看的命令输出。
+
+`internal/service` 的三个模型文件已改为仅测试编译。Go 枚举得到 0 个生产文件和 8 个测试文件，直接生产构建该包被编译器拒绝，历史场景回放和 race 均通过。

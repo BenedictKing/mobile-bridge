@@ -522,7 +522,8 @@ class TeamChatController{
     scroller.append(stations);card.append(scroller);
     if(run.verify){
       const artifacts=this.node('div',undefined,'team-workflow-artifacts');
-      artifacts.append(this.node('span',t_safe('验证退出码')+' '+run.verify.exitCode,'team-workflow-artifact'));
+      const label=run.verify.exitCode===-1?t_safe('结果未知'):t_safe('验证退出码')+' '+run.verify.exitCode;
+      artifacts.append(this.node('span',label,'team-workflow-artifact'));
       card.append(artifacts);
     }
     // 完成的 Run 只展示证据，不设验收：成果已在工作区，有问题直接在团队聊天继续反馈。
