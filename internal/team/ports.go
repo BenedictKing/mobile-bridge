@@ -55,10 +55,10 @@ type QueueAdapter interface {
 }
 
 // SessionResolver 解析成员会话归属（httpd 侧 resolveACP 的映射：live session
-// > manager.Knows > 冷 List 探测）。Resolve 返回的 session 可能为 nil（归属
-// 明确但当前打不开）；err 携带打开失败原因。
+// > Manager.Knows > 冷 List 探测）。known=false 表示没有 Agent 归属；known=true
+// 且 session=nil 表示归属明确但当前打不开。err 携带打开失败原因。
 type SessionResolver interface {
-	Resolve(threadID string) (*acpruntime.Manager, *acpruntime.Session, error)
+	Resolve(threadID string) (known bool, session *acpruntime.Session, err error)
 	// Cwd 返回成员会话的工作目录；解析不到返回空串（exclusive 写任务缺
 	// cwd 时调度会跳过该轮，绝不无锁派发）。
 	Cwd(threadID string) string

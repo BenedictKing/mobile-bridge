@@ -147,32 +147,30 @@ func (q *fakeQueue) callCount(submissionID string) int {
 // ——acpruntime.Session 的 changed 通道未导出，Cancel 不可用，取消路径经
 // service.cancelAgentTurn 钩子观测。unopenable 登记「归属明确但当前打不开」
 // 的会话（生产 resolveACP 的 openACP 失败形态：manager 非 nil、session 为
-// nil、err 携带原因）——manager 用零值 Manager 哨兵占位（仅判非 nil，绝不
-// 调用其方法）。
+// nil、err 携带原因）——known 仍为 true。
 type fakeResolver struct {
-	mu                sync.Mutex
-	sessions          map[string]*acpruntime.Session
-	cwds              map[string]string
-	unopenable        map[string]error
-	unopenableManager *acpruntime.Manager
+	mu         sync.Mutex
+	sessions   map[string]*acpruntime.Session
+	cwds       map[string]string
+	unopenable map[string]error
 }
 
 func newFakeResolver() *fakeResolver {
 	return &fakeResolver{
-		sessions:          map[string]*acpruntime.Session{},
-		cwds:              map[string]string{},
-		unopenable:        map[string]error{},
-		unopenableManager: &acpruntime.Manager{},
+		sessions:   map[string]*acpruntime.Session{},
+		cwds:       map[string]string{},
+		unopenable: map[string]error{},
 	}
 }
 
-func (r *fakeResolver) Resolve(threadID string) (*acpruntime.Manager, *acpruntime.Session, error) {
+func (r *fakeResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err, known := r.unopenable[threadID]; known {
-		return r.unopenableManager, nil, err
+		return true, nil, err
 	}
-	return nil, r.sessions[threadID], nil
+	session := r.sessions[threadID]
+	return session != nil, session, nil
 }
 
 func (r *fakeResolver) Cwd(threadID string) string {

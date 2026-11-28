@@ -219,17 +219,16 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 	return session.ID, nil
 }
 
-// Resolve 返回成员会话的归属（manager 为 nil 表示不属于任何 ACP Agent）；
-// session 可能为 nil（归属明确但当前打不开），err 携带打开失败原因。只读
-// 历史必须在这里接入控制句柄，让不可恢复错误进入团队会话重建路径，而不是
-// 延迟到队列 watcher 中变成普通任务失败。
-func (r teamSessionResolver) Resolve(threadID string) (*acpruntime.Manager, *acpruntime.Session, error) {
+// Resolve 返回成员会话归属事实、当前 ACP Session 和打开错误。只读历史必须
+// 在这里接入控制句柄，让不可恢复错误进入团队会话重建路径，而不是延迟到队列
+// watcher 中变成普通任务失败。
+func (r teamSessionResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
 	resolution := r.server.resolveACP(threadID)
 	if resolution.err == nil && resolution.manager != nil && resolution.session != nil && resolution.session.ReadOnly() {
 		session, err := resolution.manager.Attach(threadID, resolution.session.Cwd, resolution.manager.InitializeTimeout)
-		return resolution.manager, session, err
+		return true, session, err
 	}
-	return resolution.manager, resolution.session, resolution.err
+	return resolution.manager != nil, resolution.session, resolution.err
 }
 
 // Recreate 用成员绑定的 Agent 类型创建替代会话；旧 sessionId 已不在任何

@@ -98,13 +98,14 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 1. 保留独立的官网离线预览契约。考虑过发布时临时生成和保留静态快照并验证两种方式。现有本地预览、Pages 和测试都直接读取 `site/`，由同一个生成器负责写入和只读核对。
 2. Run 状态分类属于 `internal/team`。已有公开谓词足以服务 HTTP、调度与恢复；恢复资格、事件类型和目标完成状态各有独立语义。
+3. `team.SessionResolver` 暴露归属事实和 ACP Session，不暴露运行时 Manager。Team 当前只接受 ACP 成员，会话生命周期调用仍归 ACP runtime。
 
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
 | --- | --- |
 | 高，待确认 | 官网快照可重现，CI 对缺失、多余或过期资源报错，离线移动端无真实桥接；同步涉及多个受版本控制的生成文件。 |
-| 高 | 核查 `team → acpruntime` 的实际依赖，若只需值契约则在保持协议兼容下解耦。 |
+| 已完成一部分 | Resolver 不再泄漏 ACP Manager；Team 仍使用 ACP Session 的同步、取消、快照和回应能力。仅在成员执行方扩展后再评估通用会话端口。 |
 | 中 | 比对 Web 画布的状态集、API 已有字段与独立加载契约。 |
 | 中 | 按实际调用检查 ACP 历史解析、配置和存储公共设施中可安全合并的实现。 |
 
@@ -112,4 +113,6 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 基线 `9e665509` 在隔离 worktree 通过 `make check`（编译、vet、单测和 race）及 480 项 Web 测试。第 23 项 `index-gzip` 的差异只涉及响应长度、SHA-256 与 ETag，已同步当前嵌入首页并通过 27 条 HTTP 对拍。
 
-首个代码批次把 HTTP Run 终态判断迁移到 `team.RunTerminal` 并删除重复枚举，测试逐项覆盖所有已定义状态和未知状态。Go 全量编译、vet、单测及 race 门禁通过。官网快照与跨层边界审查仍在任务池。
+首个代码批次把 HTTP Run 终态判断迁移到 `team.RunTerminal` 并删除重复枚举，测试逐项覆盖所有已定义状态和未知状态。Go 全量编译、vet、单测及 race 门禁通过。
+
+第二批把 `SessionResolver` 的 Manager 泄漏替换为归属事实 `known`，保留已知会话暂不可用时的重试语义。完整 Go 门禁再次通过。ACP Session 能力仍留在现有端口，未引入通用会话层。

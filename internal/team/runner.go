@@ -883,16 +883,16 @@ func (s *Service) passActions(state *runState) {
 		if member == nil {
 			continue // 不存在的成员由 ValidateExecutable 给出可解释拒绝。
 		}
-		manager, session, _ := s.resolver.Resolve(member.SessionID)
+		known, session, _ := s.resolver.Resolve(member.SessionID)
 		switch {
 		case session != nil:
 			pre.sessionLive[memberID] = true
-		case manager == nil:
+		case !known:
 			// 会话不属于任何 ACP Agent（已删除/从未接入）：绑定真失效，
 			// 落 sessionLive=false（§5.2 拒绝项，一次性可解释拒绝）。
 			pre.sessionLive[memberID] = false
 		default:
-			// 归属明确（manager.Knows 命中）但当前打不开——openACP 的瞬态
+			// 归属明确但当前打不开——openACP 的瞬态
 			// 或环境性失败（agent 冷启超时/被桌面端持有/CwdFor 暂空）：不算
 			// 绑定失效，不落键（键缺省＝跳过该项判定），动作保持 proposed，
 			// 由后续循环与派发/转发路径兜底重试——与 executeDispatch 对同类

@@ -164,6 +164,8 @@ Windows 自动发现用户目录中的 App 运行时、常见安装目录、MSIX
 
 `internal/team.RunTerminal` 是 Run 是否到达执行终态的唯一谓词。HTTP 投影、输入队列和 Lead 上下文都调用此谓词；`internal/team.terminalRun` 是同一包内的实现。暂停与等待输入不属于执行终态。恢复资格、事件映射和目标是否达成仍由各自状态规则判断。
 
+`team.SessionResolver` 返回会话归属是否已知、当前 ACP Session 和打开错误。HTTP 适配器拥有 Agent Manager 的选择与开启流程；Team 不需要 Manager 类型来区分未知归属和暂时不可用。
+
 ## 多 Agent 适配
 
 本节先说明当前 Go 控制面；随后保留的 Python Adapter 方言记录仅作迁移背景，已不是运行入口。当前代码定位以 [项目级运行图册](docs/system-runtime-diagrams.md)、`cmd/gateway/main.go`、`internal/httpd`、`internal/codex` 和 `internal/acpruntime` 为准。

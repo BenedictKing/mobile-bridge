@@ -172,10 +172,10 @@ type fakeTeamResolver struct {
 	session *acpruntime.Session
 }
 
-func (r *fakeTeamResolver) Resolve(threadID string) (*acpruntime.Manager, *acpruntime.Session, error) {
+func (r *fakeTeamResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.manager, r.session, nil
+	return r.manager != nil, r.session, nil
 }
 
 func (r *fakeTeamResolver) Cwd(threadID string) string {
