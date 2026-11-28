@@ -89,10 +89,15 @@ var settingsMu sync.RWMutex
 
 // ReadSettings mirrors settings(): defaults overlaid with the stored file.
 func ReadSettings(dataDir string) *jsoncompat.Object {
+	settings, _ := ReadSettingsChecked(dataDir)
+	return settings
+}
+
+// ReadSettingsChecked reports storage errors to callers authorizing delivery.
+func ReadSettingsChecked(dataDir string) (*jsoncompat.Object, error) {
 	settingsMu.RLock()
 	defer settingsMu.RUnlock()
-	settings, _ := readSettings(dataDir)
-	return settings
+	return readSettings(dataDir)
 }
 
 func readSettings(dataDir string) (*jsoncompat.Object, error) {
@@ -234,7 +239,8 @@ func MobileInboxEnabledIn(settings *jsoncompat.Object) bool {
 
 // MobileInboxEnabled reads the companion inbox switch from notifications.json.
 func MobileInboxEnabled(dataDir string) bool {
-	return MobileInboxEnabledIn(ReadSettings(dataDir))
+	settings, err := ReadSettingsChecked(dataDir)
+	return err == nil && MobileInboxEnabledIn(settings)
 }
 
 func objectOf(value any) *jsoncompat.Object {

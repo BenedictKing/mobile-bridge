@@ -7,11 +7,16 @@ const {join} = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {runInNewContext} = require('node:vm');
 
-test('offline Codex creation preserves its project and execution target when reopened', async () => {
+function loadOfflineWeb() {
   const window = {demoText: chinese => chinese};
   runInNewContext(readFileSync(require.resolve('../site/demo-data/web.js'), 'utf8'), {
     window, location:{href:'https://demo.example/'}, URL, Response, crypto:require('node:crypto').webcrypto,
   });
+  return window;
+}
+
+test('offline Codex creation preserves its project and execution target when reopened', async () => {
+  const window = loadOfflineWeb();
   const get = async path => (await window.fetch(path)).json();
   const create = async payload => {
     const response = await window.fetch('/api/sessions', {method:'POST', body:JSON.stringify(payload)});
@@ -41,6 +46,36 @@ test('offline Codex creation preserves its project and execution target when reo
         [project.cwd, project.key, 'codex', execution]);
     }
   }
+});
+
+test('web notification settings save and reload the policy through the offline API', async () => {
+  const window = loadOfflineWeb();
+  const source = readFileSync(require.resolve('../web/app.js'), 'utf8');
+  const nodes = Object.fromEntries(['app','notification-requests','notification-completions','notification-settings-error'].map(id => [id, {}]));
+  const paths = [];
+  const api = async (path, body) => {
+    paths.push(path);
+    const response = await window.fetch(path, body && {method:'POST', body:JSON.stringify(body)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const save = runInNewContext(source.slice(source.indexOf('let notificationDefaultsRequest'), source.indexOf('let jevSettingsRequest')) + '\nsaveNotificationDefaults', {
+    window, $:id => nodes[id], api, currentId:null, t:text => text,
+  });
+  const requests = nodes['notification-requests'], completion = nodes['notification-completions'];
+  await window.loadNotificationDefaults();
+  assert.deepEqual([requests.checked, completion.checked], [true, false]);
+  requests.checked = false;
+  completion.checked = true;
+  assert.equal(await save(), true);
+  const policy = '/api/notifications/policy/defaults';
+  assert.deepEqual(paths, [policy, policy, policy]);
+  assert.deepEqual([requests.checked, completion.checked], [false, true]);
+
+  const invalid = await window.fetch(policy, {method:'POST', body:'{"requests":true,"completion":"off"}'});
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await (await window.fetch(policy)).json(), {requests:false, completion:true});
+  assert.deepEqual(await (await window.fetch('/api/notifications/defaults')).json(), {requests:true, completion:false});
 });
 
 test('snapshot CLI preserves published files on bad input and accepts CRLF checkouts', t => {

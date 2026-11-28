@@ -332,6 +332,76 @@ func TestMobilePushDrainAdvancesPerDeviceCursor(t *testing.T) {
 	}
 }
 
+func TestMutedCompletionAdvancesAlertCursorAndEndsLiveActivity(t *testing.T) {
+	push, feed, _ := mobilePushFixture(t, true)
+	if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+		t.Fatal(err)
+	}
+	const activityToken = "bbbbbbaaaa111122223333444455556666777788889999aaabbbcccdddeeefff"
+	body := mobileRegisterBody(testDeviceID2, "activity", activityToken)
+	body["thread"] = testDeviceID
+	if _, err := push.Register(body, "owner", "o"); err != nil {
+		t.Fatal(err)
+	}
+	sender := &mobileFakeSender{}
+	push.Sender(sender)
+	appendMobile(t, feed, []string{"completion"}, testDeviceID, "local", "completion", "")
+	policy := NewPolicyManager(push.dir)
+	push.drainConfigured(nil)
+	if got := sender.deliveries(); !reflect.DeepEqual(got, []string{activityToken[:8] + "@1"}) {
+		t.Fatalf("muted completion should only end the registered activity: %v", got)
+	}
+	devices := push.DevicesJSON()
+	if len(devices) != 1 || devices[pushDeviceKey("owner", testDeviceID, "apns")].Cursor != 1 {
+		t.Fatalf("muted notification cursor or live activity not settled")
+	}
+	if err := os.WriteFile(policy.path(), []byte(`{"completion":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendMobile(t, feed, []string{"new"}, testDeviceID, "local", "completion", "")
+	push.drainConfigured(nil)
+	if got := sender.deliveries(); !reflect.DeepEqual(got, []string{activityToken[:8] + "@1", testAPNSToken[:8] + "@2"}) {
+		t.Fatalf("delivery after enabling completion: %v", got)
+	}
+}
+
+func TestUnreadableConfigurationDefersDeliveryWithoutAdvancing(t *testing.T) {
+	for _, broken := range []string{"notifications.json", "notification-policies.json"} {
+		t.Run(broken, func(t *testing.T) {
+			push, feed, _ := mobilePushFixture(t, true)
+			if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+				t.Fatal(err)
+			}
+			sender := &mobileFakeSender{}
+			push.Sender(sender)
+			const policy = `{"requests":false,"completion":true}`
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(push.dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("notification-policies.json", policy)
+			write(broken, "{} garbage")
+			appendMobile(t, feed, []string{"one"}, "chat", "local", "request", "")
+			appendMobile(t, feed, []string{"two"}, "chat", "local", "completion", "")
+			enabled := func() bool { return MobileInboxEnabled(push.dir) }
+			push.drainConfigured(enabled)
+			key := pushDeviceKey("owner", testDeviceID, "apns")
+			if cursor := push.DevicesJSON()[key].Cursor; cursor != 0 || len(sender.deliveries()) != 0 {
+				t.Fatalf("unreadable preferences consumed a notification: cursor=%d", cursor)
+			}
+			write("notification-policies.json", policy)
+			write("notifications.json", `{"mobileEnabled":true}`)
+			push.drainConfigured(enabled)
+			push.drainConfigured(enabled)
+			if got := sender.deliveries(); !reflect.DeepEqual(got, []string{testAPNSToken[:8] + "@2"}) {
+				t.Fatalf("deliveries after recovery: %v", got)
+			}
+		})
+	}
+}
+
 func TestMobilePushBackoffCurve(t *testing.T) {
 	cases := []struct {
 		attempts int

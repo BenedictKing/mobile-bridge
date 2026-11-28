@@ -29,58 +29,19 @@ var (
 	}
 )
 
-// mobileEnabled reads the inbox switch from notification settings.
-func (h *handler) mobileEnabled() bool {
+func (h *handler) mobilePreferences() (bool, func(*notifications.MobileEvent) bool, error) {
 	if h.server.NotificationDir == "" {
-		return false
+		return false, nil, nil
 	}
-	return notifications.MobileInboxEnabled(h.server.NotificationDir)
-}
-
-// mobilePolicyFilter builds the per-thread allowed filter from the existing
-// notification policy store (global requests/completion defaults with
-// per-chat overrides) — the same semantics the outbound channels use.
-func (h *handler) mobilePolicyFilter() func(event *notifications.MobileEvent) bool {
-	if h.server.NotificationDir == "" {
-		return nil
+	settings, err := notifications.ReadSettingsChecked(h.server.NotificationDir)
+	if err != nil {
+		return false, nil, err
 	}
-	manager := notifications.NewPolicyManager(h.server.NotificationDir)
-	policies := manager.Snapshot()
-	effective := func(host, threadID string) map[string]bool {
-		result := map[string]bool{}
-		if requests, ok := policies.MustGet("requests").(bool); ok {
-			result["request"] = requests
-		} else {
-			result["request"] = true
-		}
-		if completion, ok := policies.MustGet("completion").(bool); ok {
-			result["completion"] = completion
-		}
-		if chats, ok := policies.MustGet("chats").(*jsoncompat.Object); ok {
-			if chat, ok := chats.MustGet(host + "|" + threadID).(*jsoncompat.Object); ok {
-				if requests, ok := chat.MustGet("requests").(bool); ok {
-					result["request"] = requests
-				}
-				if completion, ok := chat.MustGet("completion").(bool); ok {
-					result["completion"] = completion
-				}
-			}
-		}
-		return result
+	policies, err := notifications.NewPolicyManager(h.server.NotificationDir).ReadSnapshot()
+	if err != nil {
+		return false, nil, err
 	}
-	cache := map[string]map[string]bool{}
-	return func(event *notifications.MobileEvent) bool {
-		key := event.Host + "|" + event.ThreadID
-		policy, cached := cache[key]
-		if !cached {
-			policy = effective(event.Host, event.ThreadID)
-			cache[key] = policy
-		}
-		if event.Kind == "completion" {
-			return policy["completion"]
-		}
-		return policy["request"]
-	}
+	return notifications.MobileInboxEnabledIn(settings), notifications.MobileFilter(policies), nil
 }
 
 // mobileClients lists the provider roster with per-provider unread counts
@@ -230,10 +191,13 @@ func (h *handler) handleMobileEvents() {
 		return
 	}
 	feed := h.server.Mobile
-	enabled := h.mobileEnabled()
-	allowed := h.mobilePolicyFilter()
 	deadline := time.Now().Add(time.Duration(wait) * time.Second)
 	for {
+		enabled, allowed, err := h.mobilePreferences()
+		if err != nil {
+			h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+			return
+		}
 		version := feed.Version()
 		snapshot := feed.Read(after, allowed)
 		clients := h.mobileClients(snapshot)
@@ -256,8 +220,6 @@ func (h *handler) handleMobileEvents() {
 		if h.sessionValue(false) == nil {
 			return
 		}
-		enabled = h.mobileEnabled()
-		allowed = h.mobilePolicyFilter()
 	}
 }
 
@@ -377,17 +339,18 @@ func (h *handler) handleMobileEventsRead() {
 		h.fail(http.StatusBadRequest, errorBody("通知已读参数无效"))
 		return
 	}
+	enabled, allowed, err := h.mobilePreferences()
+	if err != nil {
+		h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+		return
+	}
 	if ackErr := h.server.Mobile.Acknowledge(provider, stream, through); ackErr != nil {
 		h.fail(http.StatusBadRequest, errorBody(ackErr.Error()))
 		return
 	}
-	h.outputMobileSnapshot(h.server.Mobile.Read(0, h.mobilePolicyFilter()), h.snapshotForEnabled(), "", 0)
-}
-
-func (h *handler) snapshotForEnabled() map[string]any {
-	snapshot := h.server.Mobile.Read(0, h.mobilePolicyFilter())
-	state, _ := h.snapshotState(snapshot, h.mobileEnabled(), h.mobileClients(snapshot))
-	return state
+	snapshot := h.server.Mobile.Read(0, allowed)
+	state, _ := h.snapshotState(snapshot, enabled, h.mobileClients(snapshot))
+	h.outputMobileSnapshot(snapshot, state, "", 0)
 }
 
 // handleMobilePush serves GET (provider status) and POST (registration) for

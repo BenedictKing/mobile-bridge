@@ -1155,8 +1155,7 @@ func runGateway(args []string) {
 	// 推送 drain：每设备独立游标与退避；慢/离线设备只推迟自己（每设备
 	// next/attempts 记账，互不持有锁等待）。收件箱开关关闭时整轮跳过。
 	pushStop, pushDone := server.MobilePush.StartWorker(time.Minute,
-		func() bool { return notifications.MobileInboxEnabled(dataDir) },
-		nil)
+		func() bool { return notifications.MobileInboxEnabled(dataDir) })
 	server.StartDiscovery()
 	go server.PreloadRecentSessions()
 	httpServer := &http.Server{Handler: server}

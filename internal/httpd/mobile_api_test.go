@@ -152,6 +152,29 @@ func TestNotificationDefaultsMergeConcurrentUpdates(t *testing.T) {
 	}
 }
 
+func TestMobileInboxUsesChatNotificationChoices(t *testing.T) {
+	f := newMobileAPIFixture(t, "none")
+	saved := f.request(http.MethodPost, "/api/sessions/thread-x/notifications",
+		`{"requests":"off","completion":"on"}`)
+	if saved.Code != http.StatusOK {
+		t.Fatalf("saving chat policy: %d %s", saved.Code, saved.Body.String())
+	}
+	for _, kind := range []string{"request", "completion"} {
+		if err := f.feed.Append([]string{kind}, "thread-x", "local", kind, "", kind, "codex"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := f.request(http.MethodGet, "/api/mobile/events?after=0&wait=0", "")
+	var result struct {
+		Events []struct{ Kind string }
+		Unread map[string]int
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
+		len(result.Events) != 1 || result.Events[0].Kind != "completion" || result.Unread["codex"] != 1 {
+		t.Fatalf("inbox policy mismatch: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestMobileEventsRequireLogin(t *testing.T) {
 	f := newMobileAPIFixture(t, "none")
 	response := f.serve(f.build(http.MethodGet, "/api/mobile/events", "", false))

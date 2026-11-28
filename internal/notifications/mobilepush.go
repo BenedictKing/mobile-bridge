@@ -301,7 +301,8 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 		remove := p.sessionValid != nil && !p.sessionValid(device.Owner)
 		changed := remove
 		if !remove && p.now() >= device.Next {
-			feed := p.feed.Read(device.Cursor, allowed)
+			// Read every sequence so skipping a muted alert also advances the cursor.
+			feed := p.feed.Read(device.Cursor, nil)
 			if device.StreamID != feed.StreamID {
 				device.Cursor = feed.Cursor
 				device.StreamID = feed.StreamID
@@ -312,7 +313,8 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 						ClientID: original.ClientID, Unread: original.Unread, StreamID: device.StreamID}
 					matches := device.Kind != "activity" ||
 						(view.ThreadID == device.Thread && view.Host == device.Host)
-					if !matches || (allowed != nil && !allowed(view.MobileEvent)) || p.now()-view.CreatedAt > 3600 {
+					muted := device.Kind != "activity" && allowed != nil && !allowed(view.MobileEvent)
+					if !matches || muted || p.now()-view.CreatedAt > 3600 {
 						device.Cursor = view.Sequence
 						changed = true
 						continue
@@ -356,7 +358,7 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 					Kind: "state", Host: device.Host, ThreadID: device.Thread, CreatedAt: state.CreatedAt,
 					Phase: state.Phase},
 					Provider: "codex"}
-				if (p.sessionValid == nil || p.sessionValid(device.Owner)) && (allowed == nil || allowed(event.MobileEvent)) {
+				if p.sessionValid == nil || p.sessionValid(device.Owner) {
 					if err := sender.Send(config, device, event); err != nil {
 						var invalid *InvalidPushToken
 						if errors.As(err, &invalid) {
@@ -414,7 +416,7 @@ func (p *MobilePush) flushReceiptsLocked() {
 
 // StartWorker drains on an interval until Stop closes. Wake pushes an extra
 // tick so a fresh event reaches devices without waiting a full interval.
-func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, allowed func(*MobileEvent) bool) (stop chan struct{}, done chan struct{}) {
+func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool) (stop chan struct{}, done chan struct{}) {
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -433,7 +435,7 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, al
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			p.Drain(enabled, allowed)
+			p.drainConfigured(enabled)
 			select {
 			case <-ticker.C:
 			case <-waker:
@@ -443,6 +445,18 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, al
 		}
 	}()
 	return stop, done
+}
+
+func (p *MobilePush) drainConfigured(enabled func() bool) {
+	if enabled != nil && !enabled() {
+		return
+	}
+	policies, err := NewPolicyManager(p.dir).ReadSnapshot()
+	if err != nil {
+		log.Printf("手机推送策略读取失败，下轮重试: %v", err)
+		return
+	}
+	p.Drain(nil, MobileFilter(policies))
 }
 
 // Wake fires the workers' immediate-drain hook (called on Append).
