@@ -107,7 +107,7 @@ func (h *handler) handleTeamIssueBackfill(teamID string) {
 			continue
 		}
 		if classifier := h.server.TeamStore.Run(input.ID); classifier != nil {
-			if classifier.IsIssueClassificationOnly() && !teamRunTerminal(classifier.Status) &&
+			if classifier.IsIssueClassificationOnly() && !team.RunTerminal(classifier.Status) &&
 				classifier.Status != team.RunWaitingInput && classifier.Status != team.RunPaused {
 				pending++
 			} else {
@@ -265,7 +265,7 @@ func (h *handler) handleTeamIssueDelete(teamID, issueID string) {
 		if input == nil {
 			continue
 		}
-		if classifier := h.server.TeamStore.Run(input.ID); classifier != nil && classifier.IsIssueClassificationOnly() && !teamRunTerminal(classifier.Status) {
+		if classifier := h.server.TeamStore.Run(input.ID); classifier != nil && classifier.IsIssueClassificationOnly() && !team.RunTerminal(classifier.Status) {
 			h.fail(http.StatusConflict, errorBody("事项仍在归类，请等待结束后再删除"))
 			return
 		}
@@ -280,7 +280,7 @@ func (h *handler) handleTeamIssueDelete(teamID, issueID string) {
 			if shared[other.ID] != nil || !otherRunIDs[runID] {
 				continue
 			}
-			if run := h.server.TeamStore.Run(runID); run != nil && !teamRunTerminal(run.Status) {
+			if run := h.server.TeamStore.Run(runID); run != nil && !team.RunTerminal(run.Status) {
 				shared[other.ID] = other
 			}
 		}
@@ -306,7 +306,7 @@ func (h *handler) handleTeamIssueDelete(teamID, issueID string) {
 		return
 	}
 	for runID := range runIDs {
-		if run := h.server.TeamStore.Run(runID); run != nil && !teamRunTerminal(run.Status) {
+		if run := h.server.TeamStore.Run(runID); run != nil && !team.RunTerminal(run.Status) {
 			h.fail(http.StatusConflict, errorBody("事项仍有未结束的 Run，请先取消或等待结束"))
 			return
 		}

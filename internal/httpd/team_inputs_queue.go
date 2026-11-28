@@ -56,7 +56,7 @@ func (h *handler) handleTeamInputDelete(teamID, inputID string) {
 		runIDs = append(runIDs, item.RunID)
 	}
 	for _, id := range runIDs {
-		if run := h.server.TeamStore.Run(id); run != nil && !teamRunTerminal(run.Status) {
+		if run := h.server.TeamStore.Run(id); run != nil && !team.RunTerminal(run.Status) {
 			h.fail(http.StatusConflict, errorBody("消息仍有未结束的 Run，请先取消或等待结束"))
 			return
 		}
@@ -372,7 +372,7 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 			}
 		}
 	}
-	failedRun := run != nil && (run.Status == team.RunWaitingInput || run.Status == team.RunPaused || teamRunTerminal(run.Status))
+	failedRun := run != nil && (run.Status == team.RunWaitingInput || run.Status == team.RunPaused || team.RunTerminal(run.Status))
 	failedTask := task != nil && (task.Status == team.TaskFailed || task.Status == team.TaskStopped || task.Status == team.TaskCancelled)
 	if !failedRun && !failedTask {
 		return object

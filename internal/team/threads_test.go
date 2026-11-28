@@ -412,8 +412,32 @@ func TestPollTaskStaleWatcherDoesNotSettleRedispatchedTask(t *testing.T) {
 
 // 契约⑦：HTTP 投影侧的线程关闭态派生依据（RunTerminal）与终态口径一致。
 func TestRunTerminalDerivesThreadClosedStatus(t *testing.T) {
-	if !RunTerminal(RunCompleted) || !RunTerminal(RunOutcomeUnknown) || RunTerminal(RunWaitingInput) || RunTerminal(RunPaused) {
-		t.Fatal("RunTerminal 应与 terminalRun 同口径")
+	cases := []struct {
+		name     string
+		status   string
+		terminal bool
+	}{
+		{name: "created", status: RunCreated},
+		{name: "planning", status: RunPlanning},
+		{name: "dispatching", status: RunDispatching},
+		{name: "collecting", status: RunCollecting},
+		{name: "reducing", status: RunReducing},
+		{name: "completed", status: RunCompleted, terminal: true},
+		{name: "waiting input", status: RunWaitingInput},
+		{name: "paused", status: RunPaused},
+		{name: "failed", status: RunFailed, terminal: true},
+		{name: "cancelled", status: RunCancelled, terminal: true},
+		{name: "stopped", status: RunStopped, terminal: true},
+		{name: "outcome unknown", status: RunOutcomeUnknown, terminal: true},
+		{name: "empty", status: ""},
+		{name: "future status", status: "future_status"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := RunTerminal(testCase.status); got != testCase.terminal {
+				t.Fatalf("RunTerminal(%q) = %t, want %t", testCase.status, got, testCase.terminal)
+			}
+		})
 	}
 }
 

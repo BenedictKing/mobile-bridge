@@ -432,7 +432,7 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		}
 		if leadID != teamRow.LeadID {
 			for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
-				if !teamRunTerminal(run.Status) {
+				if !team.RunTerminal(run.Status) {
 					h.fail(http.StatusConflict, errorBody("仍有未结束的 Run，请先暂停或完成后再更换主控"))
 					return
 				}
@@ -448,7 +448,7 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		}
 		if reviewerID != teamRow.ReviewerID {
 			for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
-				if !teamRunTerminal(run.Status) {
+				if !team.RunTerminal(run.Status) {
 					h.fail(http.StatusConflict, errorBody("仍有未结束的 Run，请先暂停或完成后再更换默认评审"))
 					return
 				}
@@ -488,7 +488,7 @@ func (h *handler) handleTeamDelete(teamID string) {
 		return
 	}
 	for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
-		if !teamRunTerminal(run.Status) {
+		if !team.RunTerminal(run.Status) {
 			h.fail(http.StatusConflict, errorBody("团队仍有未结束的 Run，请先取消或等待结束"))
 			return
 		}
@@ -701,7 +701,7 @@ func (h *handler) handleMemberDelete(teamID, memberID string) {
 		return
 	}
 	for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
-		if !teamRunTerminal(run.Status) {
+		if !team.RunTerminal(run.Status) {
 			h.fail(http.StatusConflict, errorBody("仍有未结束的 Run，请先暂停或完成后再移除成员"))
 			return
 		}
@@ -872,7 +872,7 @@ func (h *handler) createTeamInput(teamRow *team.Team, threadID, inputID, rawGoal
 	runs = conversationRuns
 	active := make([]*team.Run, 0, 1)
 	for _, run := range runs {
-		if !teamRunTerminal(run.Status) {
+		if !team.RunTerminal(run.Status) {
 			active = append(active, run)
 		}
 	}
@@ -3314,16 +3314,6 @@ func teamWriteLockHolder(run *team.Run) any {
 		}
 	}
 	return nil
-}
-
-// teamRunTerminal 与 team.terminalRun 同集（Run 终态判定未导出，此处按
-// model.go 的状态常量镜像）。
-func teamRunTerminal(status string) bool {
-	switch status {
-	case team.RunCompleted, team.RunFailed, team.RunCancelled, team.RunStopped, team.RunOutcomeUnknown:
-		return true
-	}
-	return false
 }
 
 // ---- 校验与共享小件 ----

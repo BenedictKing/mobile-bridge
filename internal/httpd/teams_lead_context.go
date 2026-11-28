@@ -146,7 +146,7 @@ func (h *handler) leadContextGuard(teamRow *team.Team, expectedSessionID string)
 		return errors.New("主控会话已变更，请刷新后重试")
 	}
 	for _, run := range h.server.TeamStore.RunsByTeam(teamRow.ID) {
-		if !teamRunTerminal(run.Status) {
+		if !team.RunTerminal(run.Status) {
 			return errors.New("团队仍有未结束的 Run，请先完成或取消后再操作主控上下文")
 		}
 	}
