@@ -114,7 +114,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 ### ADR-005 Web Run 终态集合由团队主模块持有
 
-状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合；独立 Node 单测显式注入所需的 fixture。
+状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合；独立 Node 单测显式注入所需的 fixture。`tests/test_lazy_assets.js` 防止主脚本加载顺序和延迟入口漂移。
 
 ## 优化任务池
 
@@ -141,4 +141,6 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 第四批在 Go 测试中固定 ACP 原生历史适配器的唯一组合入口和共享依赖白名单，定向测试通过。
 
-第五批删除 Web 画布中的终态 fallback 集合，所有生产调用由 `team.js` 的集合驱动。483 项 Web 测试、TypeScript 检查和快照核验通过，浏览器确认 Android 团队演示继续工作。
+第五批删除 Web 画布中的终态 fallback 集合，所有生产调用由 `team.js` 的集合驱动。484 项 Web 测试、TypeScript 检查和快照核验通过，浏览器确认 Android 团队演示继续工作。
+
+第六批在 `test_lazy_assets.js` 固定 `team.js → app.js → lazy teamCanvas` 加载顺序，验证直接依赖不再需要终态回退副本。
