@@ -28,7 +28,7 @@
 | 组合入口 | `cmd/gateway` | 装配网关、Agent provider 与服务生命周期。 |
 | 进程宿主 | `cmd/agent-host`、`internal/acphost` | 独立持有 ACP 子进程并通过本机 socket 复用。 |
 | HTTP 边界 | `internal/httpd` | 认证后的 API、事件流、静态资源和域服务装配。 |
-| 消息提交状态 | `internal/submission` | 定义提交账本的六个状态字符串，供 HTTP 队列和 Team 对账使用。包本身无依赖。 |
+| 消息提交 | `internal/submission` | 定义提交账本状态字符串和拼装后消息的字节上限，供 HTTP 队列、Team 及迁移入口共用。包本身无依赖。 |
 | 安全边界 | `internal/auth` | 会话时限、地址规范化、口令记录和访问策略纯逻辑。 |
 | Team 域 | `internal/team` | Team、Run、Task、journal、队列、调度和恢复。 |
 | Codex 运行时 | `internal/codex`、`internal/ipc` | 桌面 owner、显式 CLI 执行路由及本机 IPC 帧协议。 |
@@ -143,6 +143,7 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 | 已核实 | 通知设置、聊天策略和旧版普通完成账本保留原地写入。临时目录实测覆盖 0640 旧文件、符号链接、硬链接和不可写父目录。原地写入能维持这些配置，写入中断仍可能留下残缺 JSON；读取损坏文件时阻止后续保存并保留原始字节。 |
 | 已完成 | 普通完成通知按旧版事件与接收地址分别记账。轮询与关停共用一次待写账本补存；已送达、部分失败、更换收件人和存储恢复后重启均有回归。聊天策略统一从当前设置及旧关注记录解析。 |
 | 已完成 | HTTP 提交队列与 Team 恢复共用 `internal/submission` 的六个状态字符串。手写旧 Go 账本回归覆盖 HTTP 重复回执、队列卡与 Team 启动恢复，逐字检查原文件，并区分已有 `waiting_input` 与确实缺行。 |
+| 已完成 | 队列发送与编辑、Team 上下文信封预算及聊天迁移共用 `submission.MaxBytes`。ASCII、CJK、四字节 UTF-8 临界值验证上限以字节计算，超限编辑保留原账本行。Codex 与 ACP 分支消息沿用其独立 Unicode 字符契约。 |
 | 待治理 | 队列发送和编辑、Team 派发预检、聊天迁移信封分别写有 100,000 字节上限。核对多字节文本的临界值后归一提交预算。Codex/ACP 编辑分支入口另按 Unicode 字符计数。 |
 
 ## 批次记录

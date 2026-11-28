@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 )
 
 // 运行模式（§5.3）：single 单任务、broadcast 并行分派（阶段二）、pipeline
@@ -39,7 +40,7 @@ const (
 // promptByteFloor 是 PromptByteLimit 的下限钳制（极端策略下不许把创建期
 // 上限压成负数/零）。
 const (
-	promptHardLimit     = 100000
+	promptHardLimit     = submission.MaxBytes
 	envelopeReserve     = 200
 	promptByteFloor     = 1000
 	byteEnvelopeReserve = 512

@@ -50,6 +50,7 @@
 
 ### 3.2 状态口径
 
+- Team 为成员拼装的上下文、任务正文和信封共用提交账本的 100,000 字节上限。创建期按策略另行预留上下文与信封空间。
 - Task `completed` 只表示该 Agent 任务正常结束；Task `outcome_unknown` 禁止自动改回 ready。
 - 启动时按派发记录查询聊天提交账本。在途任务遇到 `queued` 继续等队列，`accepted` 且会话可用时恢复为 `running`，`failed` 和 `cancelled` 分别恢复为失败和取消。`unknown`、`ignored`、其他已存值（如 `waiting_input`）以及会话不可用的 `accepted` 都转为 `outcome_unknown`，Run 等待人工核实。
 - 已有派发记录且能定位到提交时，只有确认账本缺行才可回到 `ready`。对已处于 `outcome_unknown` 的任务，周期复核只凭 `failed` 或 `cancelled` 更正状态，缺行时继续等待核实。

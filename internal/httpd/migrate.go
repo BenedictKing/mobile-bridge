@@ -12,6 +12,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 	"github.com/google/uuid"
 )
@@ -264,7 +265,7 @@ type migrationEntry struct {
 // tool calls so they do not displace conversation text from the budget.
 // "latest" keeps only the final user question plus what followed.
 func migrationTranscript(view *jsoncompat.Object, scope string) ([]migrationEntry, bool) {
-	return migrationTranscriptBounded(view, scope, 100000)
+	return migrationTranscriptBounded(view, scope, submission.MaxBytes)
 }
 
 func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes int) ([]migrationEntry, bool) {
@@ -513,7 +514,7 @@ func migrationMessage(sourceLabel string, view *jsoncompat.Object, uiLocale, sco
 		footer = append(footer, "", texts.instructions, instructions)
 	}
 	overhead := len(strings.Join(lines, "\n")) + len(strings.Join(footer, "\n")) + len(texts.truncated) + len(migrationHistoryFrame(nil, instructions)) + 6
-	entries, truncated := migrationTranscriptBounded(view, scope, 100000-overhead)
+	entries, truncated := migrationTranscriptBounded(view, scope, submission.MaxBytes-overhead)
 	if truncated {
 		lines = append(lines, texts.truncated)
 	}

@@ -355,7 +355,7 @@ func (q *submissions) editableEntry(threadID, submissionID string) (*submissionE
 // edit mirrors edit_queued: reset the attempt ladder and queue the new text.
 func (q *submissions) edit(threadID, submissionID, text string) (*submissionEntry, error) {
 	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || len(text) > 100000 {
+	if trimmed == "" || len(text) > submission.MaxBytes {
 		return nil, &queueMutationError{"请输入 1–100000 字的消息"}
 	}
 	return q.mutateEditable(threadID, submissionID, func(entry *submissionEntry) error {
@@ -525,7 +525,7 @@ func validateSubmissionInput(submissionID, text, mode string) error {
 	if _, parseErr := uuid.Parse(submissionID); parseErr != nil {
 		return &queueMutationError{"消息标识无效"}
 	}
-	if strings.TrimSpace(text) == "" || len(text) > 100000 {
+	if strings.TrimSpace(text) == "" || len(text) > submission.MaxBytes {
 		return &queueMutationError{"请输入 1–100000 字的消息"}
 	}
 	switch mode {
