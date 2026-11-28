@@ -2686,13 +2686,7 @@ func teamDeliveryEvidence(teamRow *team.Team, run *team.Run) *jsoncompat.Object 
 			verify.Set("diffHash", run.Verify.DiffHash)
 		}
 		verify.Set("exitCode", jsoncompat.Num(run.Verify.ExitCode))
-		if run.Verify.ExitCode == 0 {
-			verify.Set("status", "passed")
-		} else if run.Verify.ExitCode == -1 {
-			verify.Set("status", "unknown")
-		} else {
-			verify.Set("status", "failed")
-		}
+		verify.Set("status", run.Verify.ExitStatus())
 	} else if len(run.VerifyCommand) > 0 {
 		verify.Set("status", "pending")
 	}
@@ -3165,11 +3159,7 @@ func teamDeliveryDigest(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 	verify := jsoncompat.NewObject()
 	verify.Set("configured", len(run.VerifyCommand) > 0)
 	if run.Verify != nil {
-		status := "passed"
-		if run.Verify.ExitCode != 0 {
-			status = "failed"
-		}
-		verify.Set("status", status)
+		verify.Set("status", run.Verify.ExitStatus())
 		verify.Set("exitCode", jsoncompat.Num(run.Verify.ExitCode))
 	}
 	if verify.MustGet("configured") == true || run.Verify != nil {
