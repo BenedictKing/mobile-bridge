@@ -751,16 +751,14 @@ if(currentTeam)chatTimeline?.setViewportLocked(true);
       if(request!==openChatRequest)return false;
       timeline.restore(saved.anchor,saved.following);
     }
-    // Codex history reads never reacquire a writer; ACP keeps its native load path.
-    if(state?.agent&&state.agent!=='codex')api(sessionUrl(id,'reconnect',host),{activate:true},timeline.abort.signal).catch(error=>{if(!timeline.abort.signal.aborted)toast(error.message);});
-    if(!timeline.abort.signal.aborted){teamCanvas?.afterHistoryRead();loadNotificationState(id,host);loadPermissionSettings(id,host);}
+    if(!timeline.abort.signal.aborted){teamCanvas?.afterHistoryRead();loadNotificationState(id,host);loadPermissionSettings(id,host,true);}
     return true;
   }finally{if(chatOpenPending?.request===request)chatOpenPending=null;}
 }
 let permissionState={supported:false,options:[],current:null},permissionRequest=0;
 function renderPermissionState(){
   const button=$('permission-button');
-  button.hidden=!permissionState.supported;
+  button.hidden=!permissionState.supported&&!permissionState.deferred;
   if(!permissionState.supported)return;
   const select=$('permission-select');select.replaceChildren();
   for(const option of permissionState.options||[])select.append(new Option(t(option.name||option.value),option.value));
@@ -774,12 +772,12 @@ function renderPermissionDescription(){
   $('permission-description').textContent=option?.description?t(option.description):'';
 }
 $('permission-select').onchange=renderPermissionDescription;
-async function loadPermissionSettings(id=currentId,host=currentHost){
+async function loadPermissionSettings(id=currentId,host=currentHost,preview=false){
   const target=id,targetHost=host;
   // 请求版本：迟到的旧响应不得覆盖新响应（权限面板可能在打开中被重复加载）。
   const request=++permissionRequest;
   try{
-    const result=await api(sessionUrl(target,'permissions',targetHost));
+    const result=await api(sessionUrl(target,'permissions',targetHost)+(preview?'&preview=1':''));
     if(request!==permissionRequest||target!==currentId||targetHost!==currentHost)return true;
     permissionState=result;renderPermissionState();
     return true;
@@ -797,6 +795,7 @@ $('permission-button').onclick=async()=>{
   $('permission-dialog').showModal();
   const loaded=await loadPermissionSettings();
   if(!$('permission-dialog').open||key!==chatKey()||!loaded)return;
+  if(!permissionState.supported){$('permission-error').textContent=t('当前 Agent 不支持移动端权限模式设置');return;}
   $('permission-select').disabled=false;$('permission-save').disabled=false;
   $('permission-select').value=permissionState.current||'';renderPermissionDescription();
 };
@@ -1245,11 +1244,35 @@ async function runTranscriptMaintenance(agent,scope,operation,options){
   if(result===undefined){toast('会话尚未加载完成，暂时无法迁移或压缩');return false;}
   return result;
 }
-async function runGatewayCompact(scope,instructions=''){
+const nativeCompactionRecoveryAttempts=new Set();
+function nativeCompactionDetails(recovery){
+  const text=String(recovery?.prompt||'').trim();
+  for(const [scope,prompt] of Object.entries(COMPACT_PROMPTS)){
+    if(text!==prompt&&!text.startsWith(prompt+'\n'))continue;
+    const suffix=text.slice(prompt.length).trim();
+    return {scope:scope==='bare'?'main':scope,instructions:suffix?suffix.split('\n').slice(1).join('\n').trim():'',id:/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(recovery.requestId||''))?recovery.requestId:''};
+  }
+  return null;
+}
+async function recoverNativeCompaction(view){
+  const recovery=view?.nativeCompactionRecovery;
+  if(!recovery||view.id!==currentId)return false;
+  const details=nativeCompactionDetails(recovery);if(!details)return false;
+  const key=view.id+':'+String(recovery.turnId||'');
+  if(nativeCompactionRecoveryAttempts.has(key))return false;
+  nativeCompactionRecoveryAttempts.add(key);
+  toast(t('原生压缩的加密上下文已失效，正在自动改用网关转录压缩'));
+  try{
+    const accepted=await runGatewayCompact(details.scope,details.instructions,details.id);
+    if(!accepted)toast(t('自动网关压缩未能完成，请在聊天详情中重试'));
+    return accepted;
+  }catch(error){toast(t('自动网关压缩未能完成，请在聊天详情中重试'));return false;}
+}
+async function runGatewayCompact(scope,instructions='',requestId=''){
   if(!COMPACT_PROMPTS[scope]||!currentId)return false;
   if(!transcriptMaintenanceAvailable()){toast('会话历史尚未就绪，暂时无法压缩');return false;}
   $('compact-error').textContent='';
-  const options={instructions};
+  const options={instructions};if(requestId)options.id=requestId;
   if(currentTeam){
     const {runs,pendingInputs}=await teamContextState(currentTeam.id);
     if(runs.some(run=>!TEAM_TERMINAL_RUN_STATUSES.has(run.status))){toast('团队仍有未结束的 Run，结束或取消后再压缩主控上下文');return false;}
@@ -1284,7 +1307,7 @@ const migrationText=migrationNotice(view.migration);$('notice').hidden=view.conn
   // 运行中统一排队；需要立即执行时在排队消息中操作。
   renderExecutionState(view);
   const sendMode=view.status==='active'?'queue':'send';$('send-mode').value=sendMode;syncTeamQueueMode($('send-mode').value);
-  syncSendButton();$('skills-button').hidden=!caps.has('skills')||readOnly;renderPermissionState();syncSendButton();$('rename-chat').hidden=!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();}
+  syncSendButton();$('skills-button').hidden=!caps.has('skills')||readOnly;renderPermissionState();syncSendButton();$('rename-chat').hidden=!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
 function syncTeamQueueMode(mode){
   if(currentTeam&&(mode==='send'||mode==='queue'))teamChat?.setQueueMode(mode==='queue');
 }

@@ -165,8 +165,11 @@ func TestMigrationPendingDeferredRetryKeepsSavedSnapshot(t *testing.T) {
 	if prepare.Code != http.StatusOK {
 		t.Fatalf("prepare failed: %d %s", prepare.Code, prepare.Body.String())
 	}
-	view := (&handler{server: env.server}).migrationSourceView(env.threadID, "main")
-	view, err := env.server.migrationPendingView(env.threadID, view, "zh-CN")
+	view, err := env.server.migrationSourceView(env.threadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err = env.server.migrationPendingView(env.threadID, view, "zh-CN")
 	if err != nil {
 		t.Fatal(err)
 	}

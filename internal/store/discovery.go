@@ -15,6 +15,9 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
+var errThreadNotFound = errors.New("找不到这个桌面会话")
+var errNoSessionIndex = errors.New("暂时找不到 Codex 会话数据库，请打开电脑 Codex 后重试。")
+
 var ErrUnavailable = errors.New("暂时无法读取 Codex 会话数据库，请稍后重试或重新打开电脑 Codex。")
 
 // SessionStore reads Codex's state_*.sqlite index. Discovery and history are
@@ -37,15 +40,7 @@ func (s *SessionStore) databasePaths() ([]string, error) {
 		}
 	}
 	if len(paths) == 0 {
-		return nil, errors.New("暂时找不到 Codex 会话数据库，请打开电脑 Codex 后重试。")
-	}
-	return paths, nil
-}
-
-func (s *SessionStore) databasePath() (string, error) {
-	paths, err := s.databasePaths()
-	if err != nil {
-		return "", err
+		return nil, errNoSessionIndex
 	}
 	sort.Slice(paths, func(i, j int) bool {
 		left, leftErr := os.Stat(paths[i])
@@ -55,6 +50,14 @@ func (s *SessionStore) databasePath() (string, error) {
 		}
 		return left.ModTime().After(right.ModTime())
 	})
+	return paths, nil
+}
+
+func (s *SessionStore) databasePath() (string, error) {
+	paths, err := s.databasePaths()
+	if err != nil {
+		return "", err
+	}
 	return paths[0], nil
 }
 
@@ -63,6 +66,10 @@ func (s *SessionStore) open() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openSessionDatabase(path)
+}
+
+func openSessionDatabase(path string) (*sql.DB, error) {
 	// The URI keeps the live desktop database read-only. WAL snapshots are
 	// handled by SQLite itself when sidecars are present.
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
@@ -291,6 +298,10 @@ func (s *SessionStore) getAny(threadID string) (*jsoncompat.Object, error) {
 		return nil, err
 	}
 	defer db.Close()
+	return getThreadRow(db, threadID)
+}
+
+func getThreadRow(db *sql.DB, threadID string) (*jsoncompat.Object, error) {
 	rows, err := db.Query("SELECT * FROM threads WHERE id = ?", threadID)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -305,7 +316,7 @@ func (s *SessionStore) getAny(threadID string) (*jsoncompat.Object, error) {
 		return nil, err
 	}
 	if len(objects) == 0 {
-		return nil, errors.New("找不到这个桌面会话")
+		return nil, errThreadNotFound
 	}
 	return objects[0], nil
 }
@@ -364,33 +375,105 @@ func (s *SessionStore) historyFor(threadID string, turnLimit *int, allowSubagent
 	if err != nil {
 		return nil, err
 	}
+	return s.readRollout(threadID, meta, path, turnLimit)
+}
+
+func (s *SessionStore) readRollout(threadID string, meta *jsoncompat.Object, path string, turnLimit *int) (*jsoncompat.Object, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, errors.New("找不到这个会话的历史记录")
 	}
+	raw, err = s.restoreRolloutPrefix(threadID, path, raw, -1)
+	if err != nil {
+		return nil, err
+	}
 	return History(threadID, meta, raw, turnLimit), nil
 }
 
+// SavedRollout identifies a user-facing transcript without parsing its contents.
+// A follower can poll its identity while the desktop is disconnected.
+type SavedRollout struct {
+	store    *SessionStore
+	id, path string
+	meta     *jsoncompat.Object
+	info     os.FileInfo
+}
+
+func (s *SessionStore) SavedRollout(id string) (*SavedRollout, error) {
+	meta, path, err := s.historySource(id, false)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("会话记录不是可读取的文件")
+	}
+	return &SavedRollout{store: s, id: id, path: path, meta: meta, info: info}, nil
+}
+
+func (r *SavedRollout) Unchanged(previous *SavedRollout) bool {
+	if previous == nil || r.path != previous.path || !os.SameFile(r.info, previous.info) ||
+		r.info.Size() != previous.info.Size() || !r.info.ModTime().Equal(previous.info.ModTime()) {
+		return false
+	}
+	for _, key := range []string{"name", "title", "cwd", "model", "model_provider"} {
+		if r.meta.MustGet(key) != previous.meta.MustGet(key) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *SavedRollout) History() (*jsoncompat.Object, error) {
+	return r.store.readRollout(r.id, r.meta, r.path, nil)
+}
+
 func (s *SessionStore) historySource(threadID string, allowSubagent bool) (*jsoncompat.Object, string, error) {
-	var meta *jsoncompat.Object
-	var err error
-	if allowSubagent {
-		meta, err = s.getAny(threadID)
-	} else {
-		meta, err = s.Get(threadID)
+	paths, err := s.databasePaths()
+	if errors.Is(err, errNoSessionIndex) {
+		return s.unindexedRollout(threadID, nil, allowSubagent, err)
 	}
 	if err != nil {
 		return nil, "", err
 	}
+	var meta *jsoncompat.Object
+	for _, path := range paths {
+		db, openErr := openSessionDatabase(path)
+		if openErr != nil {
+			return nil, "", openErr
+		}
+		meta, err = getThreadRow(db, threadID)
+		db.Close()
+		if !errors.Is(err, errThreadNotFound) {
+			break
+		}
+	}
+	if errors.Is(err, errThreadNotFound) {
+		return s.unindexedRollout(threadID, nil, allowSubagent, err)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if !allowSubagent {
+		if _, err := userFacingRow(meta); err != nil {
+			return nil, "", err
+		}
+	}
 	pathText, _ := meta.MustGet("rollout_path").(string)
 	if pathText == "" {
-		return nil, "", errors.New("找不到这个会话的历史记录")
+		return s.unindexedRollout(threadID, meta, allowSubagent, errors.New("找不到这个会话的历史记录"))
 	}
 	path, err := filepath.Abs(pathText)
 	if err != nil {
 		return nil, "", errors.New("会话记录路径无效")
 	}
 	path, err = filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.unindexedRollout(threadID, meta, allowSubagent, errors.New("找不到这个会话的历史记录"))
+	}
 	if err != nil {
 		return nil, "", errors.New("找不到这个会话的历史记录")
 	}

@@ -42,6 +42,13 @@ func newOrdinaryCLIFixture(t *testing.T, active, unknown bool) *ordinaryCLIFixtu
 	f.active.Store(active)
 	env.server.Creations = mustLoadCreations(t, filepath.Join(t.TempDir(), "creations.json"))
 	env.server.Queue = mustLoadSubmissions(t, filepath.Join(t.TempDir(), "submissions.json"))
+	storeOrdinarySource(t, env, f.cwd)
+	f.startRuntime(t)
+	return f
+}
+
+func storeOrdinarySource(t *testing.T, env *concurrencyHarness, cwd string) string {
+	t.Helper()
 	path := filepath.Join(env.bridge.Home, "sessions", "ordinary.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -57,12 +64,11 @@ func newOrdinaryCLIFixture(t *testing.T, active, unknown bool) *ordinaryCLIFixtu
 	if _, err := db.Exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, originator TEXT, source TEXT, rollout_path TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO threads VALUES (?, '普通聊天', ?, 'Codex Desktop', 'desktop', ?)`, env.threadID, f.cwd, path); err != nil {
+	if _, err := db.Exec(`INSERT INTO threads VALUES (?, '普通聊天', ?, 'Codex Desktop', 'desktop', ?)`, env.threadID, cwd, path); err != nil {
 		t.Fatal(err)
 	}
 	env.server.Store = store.NewSessionStore(env.bridge.Home)
-	f.startRuntime(t)
-	return f
+	return path
 }
 
 func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {

@@ -7,22 +7,82 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/google/uuid"
 	"golang.org/x/net/websocket"
 )
 
-func TestMigrationCLIFallbackAndDurableRecovery(t *testing.T) {
-	for _, unknown := range []bool{false, true} {
-		name := "accepted"
-		if unknown {
-			name = "unknown-send"
+const storedDialogue = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"disk-turn"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"磁盘上的提问"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"磁盘上的回答"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"disk-turn"}}
+`
+
+func TestDisconnectedDesktopReadsAndMigratesGrowingRollout(t *testing.T) {
+	env, _, _, _ := pendingMigrationHarness(t)
+	path := storeOrdinarySource(t, env, t.TempDir())
+	base := "/api/sessions/" + env.threadID
+	env.request("GET", base+"/timeline", "") // Cache the live snapshot before losing IPC.
+	env.bridge.IPC.OnDisconnect()
+	if err := os.WriteFile(path, []byte(storedDialogue), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{base, base + "/timeline", base + "/history"} {
+		response := env.request("GET", route, "")
+		if response.Code != 200 || !strings.Contains(response.Body.String(), "磁盘上的回答") {
+			t.Fatalf("%s did not read disk: %d %s", route, response.Code, response.Body.String())
 		}
+	}
+	updated := strings.ReplaceAll(storedDialogue, "磁盘上的回答", "收到断线后新落盘的回答")
+	if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if page := env.request("GET", base+"/timeline", ""); !strings.Contains(page.Body.String(), "断线后新落盘") {
+		t.Fatal("cached timeline masked a new disk revision")
+	}
+	for _, scope := range []string{"full", "main", "latest"} {
+		id := uuid.NewString()
+		body := `{"agent":"zcode","scope":"` + scope + `","id":"` + id + `"}`
+		reply := env.request("POST", base+"/migrate", body)
+		entry := env.server.Creations.lookup(id)
+		if reply.Code != 200 || entry == nil || !entry.Sent || !strings.Contains(entry.Message, "断线后新落盘") ||
+			!strings.Contains(entry.Message, "磁盘上的提问") || env.bridge.IsCLI(env.threadID) {
+			t.Fatalf("%s failed to migrate saved history: %d %s", scope, reply.Code, reply.Body.String())
+		}
+	}
+}
+
+func TestOfflineDesktopStreamsNewSavedMessage(t *testing.T) {
+	env := newConcurrencyHarness(t)
+	t.Cleanup(env.bridge.Close)
+	path := storeOrdinarySource(t, env, t.TempDir())
+	stream := env.startIncrementalSSE(t)
+	defer stream.close()
+	stream.waitForFrames(t, 1, func(int) {})
+	body := storedDialogue + `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"native-final","content":[{"type":"Text","text":"仅在硬盘新增的回复"}]}}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for !strings.Contains(stream.frames(), "仅在硬盘新增的回复") {
+		if time.Now().After(deadline) {
+			t.Fatal("open SSE never delivered the new disk message")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestMigrationCLIFallbackAndDurableRecovery(t *testing.T) {
+	for _, name := range []string{"accepted", "unknown-send", "offline-compact"} {
 		t.Run(name, func(t *testing.T) {
+			unknown := name == "unknown-send"
 			env := newConcurrencyHarness(t)
 			t.Cleanup(env.bridge.Close)
 			cwd := t.TempDir()
@@ -110,7 +170,16 @@ func TestMigrationCLIFallbackAndDurableRecovery(t *testing.T) {
 			go server.Serve(listener)
 			t.Cleanup(func() { server.Close(); listener.Close() })
 			body := `{"id":"e168152b-7b6f-4ed0-ae4f-fd24f7241f8b","agent":"codex","scope":"main","model":"chosen-model","effort":"xhigh"}`
-			first := env.request("POST", "/api/sessions/sess-old/migrate", body)
+			sourceID := "sess-old"
+			if name == "offline-compact" {
+				sourceID = env.threadID
+				path := storeOrdinarySource(t, env, cwd)
+				if err := os.WriteFile(path, []byte(storedDialogue), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			migratePath := "/api/sessions/" + sourceID + "/migrate"
+			first := env.request("POST", migratePath, body)
 			want := http.StatusOK
 			if unknown {
 				want = http.StatusConflict
@@ -128,7 +197,10 @@ func TestMigrationCLIFallbackAndDurableRecovery(t *testing.T) {
 			if entry.ID != targetID || entry.Execution != "cli" || entry.Sent == unknown {
 				t.Fatalf("wrong persisted execution: %+v", entry)
 			}
-			second := env.request("POST", "/api/sessions/sess-old/migrate", body)
+			if name == "offline-compact" && (!strings.Contains(entry.Message, "磁盘上的回答") || entry.SourceOperation != "compact" || env.bridge.IsCLI(sourceID)) {
+				t.Fatal("compaction did not copy the disk transcript into a separate CLI chat")
+			}
+			second := env.request("POST", migratePath, body)
 			if second.Code != want || sends.Load() != 1 || settings.Load() != 1 {
 				t.Fatalf("retry duplicated migration: status=%d sends=%d settings=%d", second.Code, sends.Load(), settings.Load())
 			}

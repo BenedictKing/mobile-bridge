@@ -78,7 +78,7 @@ func TestNativeAgentsReadRoutesNeverStartProcess(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	for _, kind := range []string{"zcode", "claude", "workbuddy", "kimi", "mcode", "opencode"} {
+	for _, kind := range []string{"zcode", "claude", "workbuddy", "kimi", "mcode", "opencode", "acpagent", "acpagent-review"} {
 		t.Run(kind, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "agent-started")
 			t.Setenv("ACP_HTTP_START_MARKER", marker)
@@ -106,7 +106,14 @@ func TestNativeAgentsReadRoutesNeverStartProcess(t *testing.T) {
 			server, token, csrf := newFeatureServer(t, t.TempDir())
 			server.ACPAgents = map[string]*acpruntime.Manager{kind: manager}
 			t.Cleanup(manager.Close)
-			server.PreloadRecentSessions()
+			source, err := server.migrationSourceView("session-history")
+			if err != nil || stringField(source, "agent") != kind || !strings.Contains(migrationMessage(kind, source, "zh-CN", "main", ""), "只读历史问题") {
+				t.Fatalf("cold migration source %s: %v", kind, err)
+			}
+			preview := featureRequest(server, token, csrf, http.MethodGet, "/api/sessions/session-history/permissions?preview=1", "")
+			if preview.Code != http.StatusOK {
+				t.Fatalf("permission preview: %d", preview.Code)
+			}
 
 			view := featureRequest(server, token, csrf, http.MethodGet,
 				"/api/sessions/session-history?agent="+kind+"&cwd=/work", "")

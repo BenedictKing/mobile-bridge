@@ -83,3 +83,17 @@ func TestTurnStartAttachmentPayload(t *testing.T) {
 		t.Fatalf("fileAttachments label missing: %s", jsoncompat.EncodeCompact(context))
 	}
 }
+
+func TestOwnerDisconnectOnlyInvalidatesItsDesktopThread(t *testing.T) {
+	b := New(t.TempDir(), "unused")
+	defer b.Close()
+	for _, id := range []string{"first", "second"} {
+		session := b.session(id)
+		session.Owner, session.Connected = "desktop-owner", true
+	}
+	params := object(map[string]any{"status": "disconnected", "hostId": "local", "conversationId": "first", "clientId": "desktop-owner"})
+	b.handleEvent(object(map[string]any{"method": "client-status-changed", "params": params}))
+	if b.ExecutionOwner("first") != "" || b.ExecutionOwner("second") != "desktop" || b.Owner(b.session("first")) != "" {
+		t.Fatal("incorrect desktop owner after a per-thread disconnect")
+	}
+}
