@@ -732,6 +732,13 @@ test('command CSS hides all body preview and keeps non-command activities unchan
   timeline.dispose();
 });
 
+test('tool-call batch toggle keeps its desktop hit area stable while pressed',()=>{
+  const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
+  assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
+  const html=readFileSync(require.resolve('../web/index.html'),'utf8');
+  assert(html.includes('/presentation.css?v=20261128-tool-call-batches2'));
+});
+
 test('tool-call batches use one rail instead of stacking borders at every level',()=>{
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.tool-call-batch\{[^}]*border-left:2px solid var\(--control\)/);
