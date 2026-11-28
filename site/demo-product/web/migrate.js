@@ -72,7 +72,15 @@ class MigrateControl {
   body(kind,scope,id,extra){
     return {agent:kind,scope,id,uiLocale:this.locale(),...extra};
   }
-  newId(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():String(Date.now());}
+  newId(){
+    if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
+    const bytes=new Uint8Array(16);
+    if(typeof crypto!=='undefined'&&typeof crypto.getRandomValues==='function')crypto.getRandomValues(bytes);
+    else for(let i=0;i<bytes.length;i++)bytes[i]=Math.floor(Math.random()*256);
+    bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
+    const hex=Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  }
   // Asks the gateway for the target's real model catalog. ACP agents only
   // advertise models once a session exists, so the gateway creates the
   // (still empty) target session here and the confirm step reuses it.

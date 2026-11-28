@@ -16,10 +16,10 @@ class FakeNode {
   }
 }
 
-function loadControl(overrides={}){
+function loadControl(overrides={},cryptoApi={randomUUID:()=>'request-id'}){
   const context={
     BridgeI18n:{t:value=>value,locale:()=>'zh-CN',agentLabel:value=>value},
-    crypto:{randomUUID:()=>'request-id'},
+    crypto:cryptoApi,
     document:{createElement:tag=>new FakeNode(tag)}
   };
   vm.runInNewContext(readFileSync(require.resolve('../web/migrate.js'),'utf8')+'\nthis.MigrateControl=MigrateControl;',context);
@@ -47,6 +47,14 @@ test('migration stays busy until the target retry callback completes',async()=>{
   finish();
   assert.equal(await pending,true);
   assert.equal(control.busy,false);
+});
+
+test('migration prepares with a UUID when randomUUID is unavailable',async()=>{
+  const {root,requests}=loadControl({}, {getRandomValues(bytes){bytes.fill(1);return bytes;}});
+  find(root,button=>button.dataset.agent==='codex').onclick();
+  await find(root,button=>button.dataset.scope==='main').onclick();
+  assert.equal(requests[0].phase,'prepare');
+  assert.equal(requests[0].id,'01010101-0101-4101-8101-010101010101');
 });
 
 test('migration notices distinguish saved text from unconfirmed delivery',()=>{
