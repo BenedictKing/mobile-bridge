@@ -51,7 +51,8 @@
 
 | 所有者 | 包 | 对外职责 |
 | --- | --- | --- |
-| 会话模型 | `internal/model`、`internal/service` | 归一化状态、请求并提供带注释的时间线读取。 |
+| 会话模型 | `internal/model` | 归一化状态与请求。 |
+| 历史契约测试 | `internal/service` | 仅测试时编译的历史服务模型，回放会话、提交和时间线的冻结场景。 |
 | 时间线 | `internal/timeline` | 有界分页、详情与增量投影。 |
 | 产物与上传 | `internal/artifacts`、`internal/uploads` | 会话引用的输出文件与不可变手机附件。 |
 | 计划存储 | `internal/planstore` | 计划版本、批注与修订数据。 |

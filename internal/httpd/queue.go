@@ -3,7 +3,7 @@ package httpd
 // The submissions ledger and queue state machine (Python service.Bridge's
 // submissions + maintain loop): messages sent with mode "queue" persist here
 // and dispatch to the agent as soon as its turn settles. Outcome branches
-// mirror internal/service/submissions.go (the conformance port): a dispatch
+// mirror internal/service/submissions_fixture_test.go (the conformance port): a dispatch
 // that provably never reached the agent requeues (bounded attempts), a
 // definitive rejection fails with the error text, and anything uncertain
 // stays "unknown" so the phone asks the user to check the chat instead of
