@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/google/uuid"
 )
 
@@ -68,7 +69,7 @@ func ensureKimiDeviceID(m *Manager) (string, error) {
 		}
 	}
 	id := uuid.NewString()
-	if err := atomicWrite(path, []byte(id+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(path, []byte(id+"\n")); err != nil {
 		return "", fmt.Errorf("保存 Kimi 设备 ID 失败：%w", err)
 	}
 	return id, nil

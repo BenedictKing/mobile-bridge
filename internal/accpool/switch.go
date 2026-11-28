@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpagents"
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -210,7 +211,7 @@ func (m *Manager) restoreKimiSlot(previous *kimiCredentials) {
 	if err != nil {
 		return
 	}
-	_ = atomicWrite(filepath.Join(home, "credentials", "kimi-code.json"), append(raw, '\n'), 0o600)
+	_ = atomicfile.WriteWithParents(filepath.Join(home, "credentials", "kimi-code.json"), append(raw, '\n'))
 }
 
 // appendHistory appends one JSON line to pool/<kind>/history.jsonl.
@@ -294,7 +295,7 @@ func ensureKimiConfig() error {
 	} else {
 		content = strings.TrimPrefix(template, "\n")
 	}
-	return atomicWrite(file, []byte(content), 0o600)
+	return atomicfile.WriteWithParents(file, []byte(content))
 }
 
 func copyFile(src, dst string) error {
@@ -490,7 +491,7 @@ func (backup *minimaxSlotBackup) restore() {
 			_ = os.Remove(path)
 			continue
 		}
-		_ = atomicWrite(path, content, 0o600)
+		_ = atomicfile.WriteWithParents(path, content)
 	}
 }
 
@@ -686,12 +687,12 @@ func (m *Manager) switchWorkbuddy(ctx context.Context, targetID, trigger string,
 		if previousSlot == nil {
 			_ = os.Remove(slotPath)
 		} else {
-			_ = atomicWrite(slotPath, previousSlot, 0o600)
+			_ = atomicfile.WriteWithParents(slotPath, previousSlot)
 		}
 		if previousState == nil {
 			_ = os.Remove(workbuddyCLIStatePath())
 		} else {
-			_ = atomicWrite(workbuddyCLIStatePath(), previousState, 0o600)
+			_ = atomicfile.WriteWithParents(workbuddyCLIStatePath(), previousState)
 		}
 	}
 
@@ -756,7 +757,7 @@ func (m *Manager) switchWorkbuddy(ctx context.Context, targetID, trigger string,
 	if err := m.saveAccount(kind, target); err != nil {
 		return fail(err)
 	}
-	_ = atomicWrite(m.workbuddyCurrentMarkerPath(), []byte(target.ID+"\n"), 0o600)
+	_ = atomicfile.WriteWithParents(m.workbuddyCurrentMarkerPath(), []byte(target.ID+"\n"))
 	record.OK = true
 	m.appendHistory(&record)
 	return nil

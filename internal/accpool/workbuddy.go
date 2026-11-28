@@ -44,6 +44,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 )
 
 // WorkBuddy per-variant endpoints (api.rs Variant::api_endpoint); package
@@ -468,7 +470,7 @@ func writeWorkbuddyAuthFile(acc *Account, variant string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(path, raw, 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(path, raw); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "denied") {
 			return errors.New("无权限写入认证文件：请打开 系统设置→隐私与安全性→App 管理，允许本 App 控制 WorkBuddy 的数据（或为其开启『完全磁盘访问』后重试）")
 		}
@@ -1679,7 +1681,7 @@ func (m *Manager) persistWorkbuddySettings(value map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(workbuddySettingsPath(), raw, 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(workbuddySettingsPath(), raw); err != nil {
 		return errors.New("无法写入 CodeBuddy settings.json，请检查文件权限")
 	}
 	return nil
@@ -1714,7 +1716,7 @@ func (m *Manager) applyWorkbuddyRegionEnv(variant string) error {
 	}
 	if err := m.syncWorkbuddyRuntimeCache(variant); err != nil {
 		if len(previous) > 0 {
-			_ = atomicWrite(workbuddySettingsPath(), previous, 0o600)
+			_ = atomicfile.WriteWithParents(workbuddySettingsPath(), previous)
 		}
 		return err
 	}
@@ -1735,7 +1737,7 @@ func (m *Manager) syncWorkbuddyRuntimeCache(variant string) error {
 		if err != nil {
 			return err
 		}
-		return atomicWrite(filepath.Join(dir, name), raw, 0o600)
+		return atomicfile.WriteWithParents(filepath.Join(dir, name), raw)
 	}
 	if err := writeCache(workbuddyEnvCacheFile, envValue); err != nil {
 		return err
@@ -1769,7 +1771,7 @@ func (m *Manager) writeWorkbuddyCLIState(target *Account, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(workbuddyCLIStatePath(), raw, 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(workbuddyCLIStatePath(), raw); err != nil {
 		return fmt.Errorf("无法写入所选 CLI 账号状态: %w", err)
 	}
 	return nil

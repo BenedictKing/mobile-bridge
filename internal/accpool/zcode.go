@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/google/uuid"
 )
 
@@ -105,10 +106,10 @@ func writeZcodeSlot(slot *zcodeSlot) error {
 	if slot == nil {
 		return errors.New("zcode 快照为空")
 	}
-	if err := atomicWrite(zcodeCredentialsPath(), []byte(slot.Credentials), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(zcodeCredentialsPath(), []byte(slot.Credentials)); err != nil {
 		return fmt.Errorf("写入 credentials.json 失败: %w", err)
 	}
-	if err := atomicWrite(zcodeConfigPath(), []byte(slot.Config), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(zcodeConfigPath(), []byte(slot.Config)); err != nil {
 		return fmt.Errorf("写入 config.json 失败: %w", err)
 	}
 	return nil
