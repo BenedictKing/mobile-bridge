@@ -51,6 +51,8 @@
 ### 3.2 状态口径
 
 - Task `completed` 只表示该 Agent 任务正常结束；Task `outcome_unknown` 禁止自动改回 ready。
+- 启动时按派发记录查询聊天提交账本。在途任务遇到 `queued` 继续等队列，`accepted` 且会话可用时恢复为 `running`，`failed` 和 `cancelled` 分别恢复为失败和取消。`unknown`、`ignored`、其他已存值（如 `waiting_input`）以及会话不可用的 `accepted` 都转为 `outcome_unknown`，Run 等待人工核实。
+- 已有派发记录且能定位到提交时，只有确认账本缺行才可回到 `ready`。对已处于 `outcome_unknown` 的任务，周期复核只凭 `failed` 或 `cancelled` 更正状态，缺行时继续等待核实。
 - Run `completed` 只表示执行与收尾完成，不等于需求全部达成。
 - 目标结果独立表示未评估、待验证、待确认、部分达成、已达成或未达成，聚合时以最弱证据为准。
 - 验证失败、目标未达成和执行结果未知是不同问题，不能共用一种“完成”提示。

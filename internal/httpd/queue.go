@@ -27,6 +27,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 	"github.com/google/uuid"
 )
@@ -35,12 +36,12 @@ import (
 // dispatched to the agent; queued/unknown/failed are visible in the phone's
 // queue cards; cancelled/ignored are terminal and hidden.
 const (
-	SubQueued    = "queued"
-	SubUnknown   = "unknown"
-	SubAccepted  = "accepted"
-	SubFailed    = "failed"
-	SubCancelled = "cancelled"
-	SubIgnored   = "ignored"
+	SubQueued    = submission.Queued
+	SubUnknown   = submission.Unknown
+	SubAccepted  = submission.Accepted
+	SubFailed    = submission.Failed
+	SubCancelled = submission.Cancelled
+	SubIgnored   = submission.Ignored
 )
 
 // maxQueueAttempts bounds automatic requeues of uncertain outcomes

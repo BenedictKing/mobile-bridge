@@ -23,16 +23,6 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
-// submissions 账本（internal/httpd/queue.go:33-40）的 submission 状态取值。
-const (
-	ledgerQueued    = "queued"
-	ledgerUnknown   = "unknown"
-	ledgerAccepted  = "accepted"
-	ledgerFailed    = "failed"
-	ledgerCancelled = "cancelled"
-	ledgerIgnored   = "ignored"
-)
-
 // Probe 是对账所需的外部只读视图。实现方注意：LedgerStatus 的 ok=false 只应
 // 表示"账本确无该条目"（确证未达账本，可安全回 ready 重发）；查询本身
 // 失败时不得调 ReconcileRun——把它伪装成 ok=false 会导致重复发送。
@@ -340,9 +330,9 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 				TaskID: task.ID,
 				Status: TaskReady,
 			})
-		case status == ledgerQueued:
+		case status == SubStatusQueued:
 			// 保持现状，交给既有队列 worker 派发。
-		case status == ledgerAccepted:
+		case status == SubStatusAccepted:
 			if probe.SessionLive(threadID) {
 				transitions = append(transitions, Transition{
 					Kind:   TransitionTaskStatus,
@@ -359,7 +349,7 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 				})
 				needsWaiting(fmt.Sprintf("任务 %s 结果未知，需人工对账", task.ID))
 			}
-		case status == ledgerFailed:
+		case status == SubStatusFailed:
 			transitions = append(transitions, Transition{
 				Kind:      TransitionTaskStatus,
 				TaskID:    task.ID,
@@ -367,7 +357,7 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 				Error:     firstNonEmpty(errorText, "队列派发失败"),
 				EventType: EventTaskFailed,
 			})
-		case status == ledgerCancelled:
+		case status == SubStatusCancelled:
 			transitions = append(transitions, Transition{
 				Kind:       TransitionTaskStatus,
 				TaskID:     task.ID,
@@ -452,11 +442,11 @@ func ReconcileUnknown(run *Run, team *Team, probe Probe) []Transition {
 		}
 		status, errorText, ok := probe.LedgerStatus(taskProviderSessionID(run, &task, member), task.SubmissionID)
 		switch {
-		case !ok, status == ledgerUnknown, status == ledgerQueued,
-			status == ledgerAccepted, status == ledgerIgnored:
+		case !ok, status == SubStatusUnknown, status == SubStatusQueued,
+			status == SubStatusAccepted, status == SubStatusIgnored:
 			// 无条目/未决/仍在途：探不到确定事实，一律 no-op。
 			continue
-		case status == ledgerFailed:
+		case status == SubStatusFailed:
 			transitions = append(transitions, Transition{
 				Kind:      TransitionTaskStatus,
 				TaskID:    task.ID,
@@ -464,10 +454,10 @@ func ReconcileUnknown(run *Run, team *Team, probe Probe) []Transition {
 				Error:     firstNonEmpty(errorText, "队列派发失败"),
 				EventType: EventTaskFailed,
 			})
-		case status == ledgerCancelled:
+		case status == SubStatusCancelled:
 			// 阶段一事件表没有 task_cancelled 事件：事件用 task_stopped
 			//（用户取消把任务落 cancelled 的同款先例，runner Cancel），快照
-			// 状态与 ReconcileRun 的 ledgerCancelled 分支同为 cancelled。
+			// 状态与 ReconcileRun 的 SubStatusCancelled 分支同为 cancelled。
 			transitions = append(transitions, Transition{
 				Kind:       TransitionTaskStatus,
 				TaskID:     task.ID,

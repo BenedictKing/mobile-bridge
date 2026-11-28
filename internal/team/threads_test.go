@@ -343,7 +343,7 @@ func TestReconcileRunIgnoresThreadBoundEvents(t *testing.T) {
 		dispatchEvent("run-1", "a", "s-dev", "sub-1", "h1", 2),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-1"] = ledgerQueued
+	probe.ledger["s-dev:sub-1"] = SubStatusQueued
 	probe.live["s-dev"] = true
 	if transitions := ReconcileRun(run, events, probe); len(transitions) != 0 {
 		t.Fatalf("queued 存活应零迁移，thread_bound 不得引入任何对账迁移: %+v", transitions)
