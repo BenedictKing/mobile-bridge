@@ -375,13 +375,17 @@ func (s *SessionStore) historyFor(threadID string, turnLimit *int, allowSubagent
 	if err != nil {
 		return nil, err
 	}
-	return readRollout(threadID, meta, path, turnLimit)
+	return s.readRollout(threadID, meta, path, turnLimit)
 }
 
-func readRollout(threadID string, meta *jsoncompat.Object, path string, turnLimit *int) (*jsoncompat.Object, error) {
+func (s *SessionStore) readRollout(threadID string, meta *jsoncompat.Object, path string, turnLimit *int) (*jsoncompat.Object, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, errors.New("找不到这个会话的历史记录")
+	}
+	raw, err = s.restoreRolloutPrefix(threadID, path, raw, -1)
+	if err != nil {
+		return nil, err
 	}
 	return History(threadID, meta, raw, turnLimit), nil
 }
@@ -389,6 +393,7 @@ func readRollout(threadID string, meta *jsoncompat.Object, path string, turnLimi
 // SavedRollout identifies a user-facing transcript without parsing its contents.
 // A follower can poll its identity while the desktop is disconnected.
 type SavedRollout struct {
+	store    *SessionStore
 	id, path string
 	meta     *jsoncompat.Object
 	info     os.FileInfo
@@ -406,7 +411,7 @@ func (s *SessionStore) SavedRollout(id string) (*SavedRollout, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("会话记录不是可读取的文件")
 	}
-	return &SavedRollout{id: id, path: path, meta: meta, info: info}, nil
+	return &SavedRollout{store: s, id: id, path: path, meta: meta, info: info}, nil
 }
 
 func (r *SavedRollout) Unchanged(previous *SavedRollout) bool {
@@ -423,7 +428,7 @@ func (r *SavedRollout) Unchanged(previous *SavedRollout) bool {
 }
 
 func (r *SavedRollout) History() (*jsoncompat.Object, error) {
-	return readRollout(r.id, r.meta, r.path, nil)
+	return r.store.readRollout(r.id, r.meta, r.path, nil)
 }
 
 func (s *SessionStore) historySource(threadID string, allowSubagent bool) (*jsoncompat.Object, string, error) {

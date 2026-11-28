@@ -708,6 +708,13 @@ test('command CSS hides all body preview and keeps non-command activities unchan
   timeline.dispose();
 });
 
+test('tool-call batches use one rail instead of stacking borders at every level',()=>{
+  const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
+  assert.match(css,/\.tool-call-batch\{[^}]*border-left:2px solid var\(--control\)/);
+  assert.match(css,/\.tool-call-batch-previous,\.tool-call-batch-latest\{margin-left:8px;padding-left:0;border-left:0\}/);
+  assert.match(css,/\.tool-call-batch \.activity\.timeline-row:has\(summary:first-child\)\{border-left:0;padding-left:0\}/);
+});
+
 test('reasoning uses the Markdown renderer while command output stays literal',()=>{
   const calls=[];
   const{timeline}=setup({renderText:(body,text)=>calls.push({body,text})});

@@ -10,53 +10,28 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-	"github.com/google/uuid"
 )
 
 // Recover a known chat by its native filename when the index was rebuilt or
 // the rollout was archived. Never accept a path supplied by an API client.
 func (s *SessionStore) unindexedRollout(id string, indexed *jsoncompat.Object, allowSubagent bool, missing error) (*jsoncompat.Object, string, error) {
-	parsed, err := uuid.Parse(id)
-	if err != nil || parsed.String() != id {
+	if !canonicalRolloutID(id) {
 		return nil, "", missing
 	}
-	root, err := os.OpenRoot(s.Home)
-	if err != nil {
-		return nil, "", err
-	}
-	defer root.Close()
-	name := "rollout-*-" + id + ".jsonl"
-	var matched string
-	for _, pattern := range []string{"sessions/*/*/*/" + name, "archived_sessions/" + name, "archived_sessions/*/*/*/" + name} {
-		files, err := fs.Glob(root.FS(), pattern)
-		if err != nil {
-			return nil, "", err
-		}
-		for _, path := range files {
-			if matched != "" {
-				return nil, "", errors.New("找到多份相同 ID 的会话记录，无法确定历史来源")
-			}
-			matched = path
+	// Without an index, an original and a replacement are ambiguous.
+	stem := "rollout-*-" + id
+	names := []string{stem + ".jsonl", stem + "_????????-????-????-????-????????????.jsonl"}
+	if indexed != nil {
+		stored, _ := indexed.MustGet("rollout_path").(string)
+		if revision, ok := replacementRolloutID(id, stored); ok {
+			// An archived move may change the path, but never the selected revision.
+			names = []string{stem + "_" + revision + ".jsonl"}
 		}
 	}
-	if matched == "" {
+	f, path, err := s.openRolloutFile(names...)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", missing
 	}
-	path, err := filepath.EvalSymlinks(filepath.Join(s.Home, filepath.FromSlash(matched)))
-	if err != nil {
-		return nil, "", err
-	}
-	// Constrain to the history subdirectory itself, including symlink targets.
-	area, _, _ := strings.Cut(matched, "/")
-	areaPath, err := filepath.EvalSymlinks(filepath.Join(s.Home, area))
-	if err != nil || !withinPath(areaPath, path) {
-		return nil, "", errors.New("会话记录路径不在 Codex 数据目录中")
-	}
-	info, err := root.Stat(filepath.FromSlash(matched))
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, "", errors.New("会话记录不是可读取的文件")
-	}
-	f, err := root.Open(filepath.FromSlash(matched))
 	if err != nil {
 		return nil, "", err
 	}
@@ -94,4 +69,54 @@ func (s *SessionStore) unindexedRollout(id string, indexed *jsoncompat.Object, a
 		}
 	}
 	return row, path, nil
+}
+
+func (s *SessionStore) openRolloutFile(names ...string) (*os.File, string, error) {
+	root, err := os.OpenRoot(s.Home)
+	if err != nil {
+		return nil, "", err
+	}
+	defer root.Close()
+	var matched string
+	for _, dir := range []string{"sessions/*/*/*/", "archived_sessions/", "archived_sessions/*/*/*/"} {
+		for _, name := range names {
+			files, err := fs.Glob(root.FS(), dir+name)
+			if err != nil {
+				return nil, "", err
+			}
+			for _, path := range files {
+				if matched != "" {
+					return nil, "", errors.New("找到多份相同 ID 的会话记录，无法确定历史来源")
+				}
+				matched = path
+			}
+		}
+	}
+	if matched == "" {
+		return nil, "", os.ErrNotExist
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(s.Home, filepath.FromSlash(matched)))
+	if err != nil {
+		return nil, "", err
+	}
+	area, relative, _ := strings.Cut(matched, "/")
+	areaPath, err := filepath.EvalSymlinks(filepath.Join(s.Home, area))
+	if err != nil || !withinPath(areaPath, path) {
+		return nil, "", errors.New("会话记录路径不在 Codex 数据目录中")
+	}
+	dir, err := root.OpenRoot(area)
+	if err != nil {
+		return nil, "", err
+	}
+	defer dir.Close()
+	file, err := dir.Open(filepath.FromSlash(relative))
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, "", errors.New("会话记录不是可读取的文件")
+	}
+	return file, path, nil
 }

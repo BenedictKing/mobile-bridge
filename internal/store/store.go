@@ -177,6 +177,10 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			if current != nil {
 				if payloadType == "task_complete" {
 					current.Set("status", "completed")
+					if failure := payload.MustGet("error"); jsoncompat.Truthy(failure) {
+						current.Set("status", "failed")
+						current.Set("error", failure)
+					}
 				} else {
 					current.Set("status", "interrupted")
 				}

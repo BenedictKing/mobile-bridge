@@ -208,8 +208,9 @@ main{background:var(--page);overflow:hidden}
 .tool-call-batch-toggle::before{content:"▸";display:inline-block;margin-right:8px}
 .tool-call-batch-toggle[aria-expanded=true]::before{content:"▾"}
 .tool-call-batch-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.tool-call-batch-previous,.tool-call-batch-latest{margin-left:12px;padding-left:12px;border-left:1px solid var(--line)}
+.tool-call-batch-previous,.tool-call-batch-latest{margin-left:8px;padding-left:0;border-left:0}
 .tool-call-batch-previous{padding-top:4px}
+.tool-call-batch .activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
 .tool-call-batch-latest>.activity.timeline-row{margin:0}
 /* Chrome 131+ 把折叠 details 的全部子节点收进 ::details-content 并用
    content-visibility:hidden 隐藏：只覆写子元素的 display 已经不起作用，

@@ -41,9 +41,19 @@ func (s *SessionStore) OfflineHistory(ctx context.Context, id string) (*jsoncomp
 		return nil, "", ErrOfflineTooLarge
 	}
 	raw, err := io.ReadAll(io.NewSectionReader(file, 0, before.Size()))
+	if err != nil || int64(len(raw)) != before.Size() {
+		return nil, "", ErrOfflineChanged
+	}
+	raw, err = s.restoreRolloutPrefix(id, path, raw, offlineSourceBytes)
+	if errors.Is(err, errRolloutBoundary) {
+		return nil, "", ErrOfflineBoundary
+	}
+	if err != nil {
+		return nil, "", err
+	}
 	after, statErr := os.Stat(path)
-	if err != nil || statErr != nil || !os.SameFile(before, after) ||
-		int64(len(raw)) != before.Size() || after.Size() != before.Size() || after.ModTime() != before.ModTime() {
+	if statErr != nil || !os.SameFile(before, after) ||
+		after.Size() != before.Size() || after.ModTime() != before.ModTime() {
 		return nil, "", ErrOfflineChanged
 	}
 	end, turn, err := offlineBoundary(ctx, id, raw)
@@ -94,6 +104,7 @@ func offlineBoundary(ctx context.Context, sessionID string, raw []byte) (int, st
 			var event struct {
 				Type   string
 				TurnID string `json:"turn_id"`
+				Error  *json.RawMessage
 			}
 			if json.Unmarshal(entry.Payload, &event) != nil {
 				return 0, "", ErrOfflineBoundary
@@ -108,7 +119,7 @@ func offlineBoundary(ctx context.Context, sessionID string, raw []byte) (int, st
 				if open == "" || (event.TurnID != "" && event.TurnID != open) {
 					return 0, "", ErrOfflineBoundary
 				}
-				if matched && event.Type == "task_complete" {
+				if matched && event.Type == "task_complete" && event.Error == nil {
 					end, last = offset, open
 				}
 				open = ""
