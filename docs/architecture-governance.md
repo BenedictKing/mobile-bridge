@@ -150,6 +150,7 @@ Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/r
 | 已完成 | HTTP 提交队列与 Team 恢复共用 `internal/submission` 的六个状态字符串。手写旧 Go 账本回归覆盖 HTTP 重复回执、队列卡与 Team 启动恢复，逐字检查原文件，并区分已有 `waiting_input` 与确实缺行。 |
 | 已完成 | 队列发送与编辑、Team 上下文信封预算及聊天迁移共用 `submission.MaxBytes`。ASCII、CJK、四字节 UTF-8 临界值验证上限以字节计算，超限编辑保留原账本行。Codex 与 ACP 分支消息沿用其独立 Unicode 字符契约。 |
 | 已完成 | Team 持有 Run 通知类别映射与文案。投递账本消费 `internal/runnotification` 的共同词汇；依赖边界测试阻止 Team 重新导入投递包。 |
+| 已完成 | Codex 原地编辑、Codex 编辑分支和 ACP 编辑分支共用非空文本及 Unicode 字符数校验；普通提交账本继续执行 UTF-8 字节上限。 |
 
 ## 批次记录
 
