@@ -287,6 +287,12 @@ func newDispatchHarness(t *testing.T) *dispatchHarness {
 	t.Cleanup(func() {
 		for _, run := range h.store.Runs() {
 			_, _ = h.service.Cancel(run.ID)
+			if run.Swarm != nil {
+				// Cancel 发出退出信号后，等待在途的候选写入结束，再让 TempDir 清理产物。
+				state := h.service.stateFor(run.ID)
+				state.swarmMu.Lock()
+				state.swarmMu.Unlock()
+			}
 		}
 	})
 	return h
