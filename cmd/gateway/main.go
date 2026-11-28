@@ -1205,9 +1205,8 @@ func runGateway(args []string) {
 	<-advertiserDone
 	server.StopDiscovery()
 	outcomeWorker.Close()
-	// Run 通知收尾：worker 先优雅退出，再把水位盖到关停时刻——重启后的
-	// 补发扫描只看水位窗口（覆盖停机期间完结的 Run）。崩溃无优雅关停时
-	// 水位陈旧、扫描窗口变宽，由送达痕迹（7 天）兜底去重。
+	// Run 通知收尾：等待在途投递结束，再把未入账事实与关停水位一同保存。
+	// 保存失败沿用旧水位，重启扫描按已落盘的送达痕迹去重。
 	runNotifyWorker.Close()
 	if err := runNotifyLedger.SetWatermark(time.Now()); err != nil {
 		log.Printf("team run 通知水位更新失败: %v", err)
@@ -1429,7 +1428,7 @@ func recordTeamRunNotification(ledger *notifications.RunNotificationLedger, stor
 		return
 	}
 	if err := ledger.Record(runID, run.TeamID, kind, title, body, at); err != nil {
-		log.Printf("team run %s 通知记账失败（%s，下轮补发扫描兜底）: %v", runID, kind, err)
+		log.Printf("team run %s 通知记账失败（%s，待 worker 重试写入）: %v", runID, kind, err)
 	}
 }
 
