@@ -1,21 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {readFileSync}=require('node:fs');
 const {createLazyLoader}=require('../web/lazy.js');
-
-test('team shell loads before its canvas consumes shared run statuses',()=>{
-  const index=readFileSync(require.resolve('../web/index.html'),'utf8');
-  const lazy=readFileSync(require.resolve('../web/lazy.js'),'utf8');
-  const canvas=readFileSync(require.resolve('../web/team-canvas.js'),'utf8');
-  const teamScript=index.indexOf('<script src="/team.js');
-  const appScript=index.indexOf('<script src="/app.js');
-
-  assert.ok(teamScript>=0&&appScript>teamScript,'team.js must execute before app.js');
-  assert.ok(lazy.includes("teamCanvas:{scripts:['/vendor/dagre.min.js','/team-canvas.js']}"));
-  assert.ok(canvas.includes('TEAM_TERMINAL_RUN_STATUSES.has(run.status)'));
-  assert.ok(!canvas.includes("new Set(['completed','failed','cancelled','stopped','outcome_unknown'])"));
-});
 
 function harness(manifest={},failures=[]){
   const requests=[],nodes=[];

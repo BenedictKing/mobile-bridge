@@ -114,7 +114,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 ### ADR-005 Web Run 终态集合由团队主模块持有
 
-状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合；独立 Node 单测显式注入所需的 fixture。`tests/test_lazy_assets.js` 防止主脚本加载顺序和延迟入口漂移。
+状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合。Web 门禁用 `tests/test_shell_scripts.py` 检查产品和官网的脚本顺序及执行属性，用 `tests/test_lazy_assets.js` 检查延迟入口的实际加载行为。
 
 ## 优化任务池
 
@@ -154,3 +154,5 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 合入主线 `3a4d3a39` 后，`cmd/gateway` 还为自托管 ACP Agent 的成员、评审两个 profile 装配 `acpagents.AgentHistory`，共用同一读取器。ADR-004 的白名单覆盖上表列出的七个独立 provider 包。官网有五个生成文件随主线更新。27 条 HTTP 对拍中，三条 timeline.js 响应与主线源码字节一致，首页摘要反映合并后的资源；其余 23 条响应逐字一致。
 
 官网新建聊天夹具从所选项目构建会话，并把执行方保存在该会话上。浏览器先在 ops 创建 CLI 聊天，再在 website 创建桌面聊天，重新打开第一条后仍显示 ops 和网关 CLI；Web 门禁 497 项测试通过。
+
+首页加载顺序改由标准 HTML 解析器核验，同时覆盖官网子路径。给 team.js 增加 async、移除 app.js 的 defer、改成 module 或只保留 data-defer 的四个样本均被门禁拒绝。画布消费状态和延迟加载行为继续由 Node 测试执行。

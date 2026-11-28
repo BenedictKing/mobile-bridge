@@ -2,7 +2,7 @@
   "name": "mobile-bridge-web",
   "private": true,
   "scripts": {
-    "test:web": "node --test tests/test_*.js",
+    "test:web": "node --test tests/test_*.js && python3 tests/test_shell_scripts.py",
     "check:web": "tsc -p tsconfig.json && npm run test:web && npm run check:demo",
     "check:demo": "python3 scripts/build-site-demo.py --check"
   },
