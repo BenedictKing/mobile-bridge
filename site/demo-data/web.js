@@ -79,13 +79,17 @@ window.fetch=async(input,options={})=>{
  if(p==='/api/auth')return response({authenticated:true,csrf:'demo',instanceId:'demo',passwordless:false,transport:'poll',computer:{name:'demo · Mac',platform:'Darwin'}});
  if(p==='/api/projects')return response({projects,codexCLISupported:true});
  if(p==='/api/sessions'&&options.method==='POST'){
-  const project=projects.find(item=>item.key===body.project);
-  const cwd=body.cwd||project?.cwd;
-  if(!cwd)return unsupported();
+  let project=projects.find(item=>body.cwd?item.cwd===body.cwd:item.key===body.project);
+  if(!project&&body.cwd){
+   const cwd=body.cwd;
+   project={key:'local|'+cwd,name:cwd.split(/[/\\]/).filter(Boolean).pop()||cwd,cwd,host:'local'};
+   projects.push(project);
+  }
+  if(!project)return unsupported();
   const id=crypto.randomUUID(),executionTarget=body.execution==='cli'?'cli':'desktop';
   const session={id,host:'local',hostLabel:T('此电脑','This computer'),agent:'codex',executionTarget,
-   title:body.title||T('新聊天','New chat'),cwd,projectKey:project?.key||'local|'+cwd,
-   projectName:project?.name||cwd.split(/[/\\]/).filter(Boolean).pop()||cwd,recency:Date.now()};
+   title:body.title||T('新聊天','New chat'),cwd:project.cwd,projectKey:project.key,
+   projectName:project.name,recency:Date.now()};
   sessions.unshift(session);
   meta.set(id,{...baseMeta(session),requests:[],submissions:[]});
   rows.set(id,[]);

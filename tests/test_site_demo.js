@@ -13,15 +13,26 @@ test('offline Codex creation preserves its project and execution target when reo
     window, location:{href:'https://demo.example/'}, URL, Response, crypto:require('node:crypto').webcrypto,
   });
   const get = async path => (await window.fetch(path)).json();
+  const create = async payload => {
+    const response = await window.fetch('/api/sessions', {method:'POST', body:JSON.stringify(payload)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
   const {projects, codexCLISupported} = await get('/api/projects');
   assert.equal(codexCLISupported, true);
   const created = [];
-  for (const [project, execution] of [[projects[1], 'cli'], [projects[0], undefined]]) {
+  for (const [project, execution] of [[projects[1], 'cli'], [projects[0], 'desktop'], [projects[0], undefined]]) {
     const payload = {project:project.key, title:project.name, execution};
-    const result = await (await window.fetch('/api/sessions', {method:'POST', body:JSON.stringify(payload)})).json();
+    const result = await create(payload);
     assert.equal(result.executionTarget, execution || 'desktop');
     created.push({id:result.id, project, execution:result.executionTarget});
   }
+  const cwd = '/projects/new-dir';
+  const first = await create({project:cwd, cwd});
+  const saved = (await get('/api/projects')).projects.find(project => project.cwd === cwd);
+  assert.equal(saved?.key, first.projectKey);
+  assert.equal((await create({project:saved.key})).cwd, cwd);
+  assert.equal((await create({project:projects[1].cwd, cwd:projects[1].cwd})).projectKey, projects[1].key);
   const {sessions} = await get('/api/sessions');
   for (const {id, project, execution} of created) {
     const {meta} = await get('/api/sessions/' + id + '/timeline');
