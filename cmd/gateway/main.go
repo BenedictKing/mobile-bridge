@@ -59,6 +59,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/notifications"
 	"github.com/BenedictKing/mobile-bridge/internal/opencode"
 	"github.com/BenedictKing/mobile-bridge/internal/planstore"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 	"github.com/BenedictKing/mobile-bridge/internal/store"
 	"github.com/BenedictKing/mobile-bridge/internal/subagents"
 	"github.com/BenedictKing/mobile-bridge/internal/swarmeval"
@@ -1510,9 +1511,9 @@ func appendTeamRunMobileEvent(feed *notifications.MobileEvents, store *team.Stor
 	}
 	inboxKind := "completion"
 	switch kind {
-	case notifications.RunNotifyWaitingInput:
+	case runnotification.RunNotifyWaitingInput:
 		inboxKind = "request"
-	case notifications.RunNotifyFailed, notifications.RunNotifyStall:
+	case runnotification.RunNotifyFailed, runnotification.RunNotifyStall:
 		inboxKind = "attention"
 	}
 	provider, thread := "codex", ""

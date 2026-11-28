@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 )
 
 func runRowOf(t *testing.T, ledger *RunNotificationLedger, runID, kind string) *runNotificationRow {
@@ -137,7 +138,7 @@ func TestRunLedgerFailedRecordCannotWakeOrPublish(t *testing.T) {
 	})
 	now := time.Unix(8000, 0)
 	restore := blockRunLedgerWrite(t, ledger)
-	if err := ledger.Record("run", "team", RunNotifyCompleted, "title", "body", now); err == nil {
+	if err := ledger.Record("run", "team", runnotification.RunNotifyCompleted, "title", "body", now); err == nil {
 		t.Fatal("应报告写入失败")
 	}
 	checkRunWake(t, ledger, false)
@@ -154,13 +155,13 @@ func TestRunLedgerFailedRecordCannotWakeOrPublish(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls != 1 || !NewRunNotificationLedger(ledger.DataDir).Delivered("run", RunNotifyCompleted) {
+	if calls != 1 || !NewRunNotificationLedger(ledger.DataDir).Delivered("run", runnotification.RunNotifyCompleted) {
 		t.Fatalf("重试成功应投递一次并保留回执，投递 %d 次", calls)
 	}
 }
 
 func TestRunLedgerEventRearmWithUnsavedReceipt(t *testing.T) {
-	for _, kind := range []string{RunNotifyCompleted, RunNotifyWaitingInput, RunNotifyStall} {
+	for _, kind := range []string{runnotification.RunNotifyCompleted, runnotification.RunNotifyWaitingInput, runnotification.RunNotifyStall} {
 		t.Run(kind, func(t *testing.T) {
 			ledger := NewRunNotificationLedger(t.TempDir())
 			at := time.Unix(10000, 0)
@@ -212,9 +213,9 @@ func TestRunLedgerEventRearmWithUnsavedReceipt(t *testing.T) {
 func TestRunLedgerEventRefreshDuringPublishRetriesOnlyTheWrite(t *testing.T) {
 	ledger := NewRunNotificationLedger(t.TempDir())
 	now := time.Unix(10000, 0)
-	kind := RunNotifyWaitingInput
+	kind := runnotification.RunNotifyWaitingInput
 	for i := 1; i < runNotifyLimit; i++ {
-		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: RunNotifyCompleted, At: now.Unix() + 1, DeliveredAt: now.Unix()}
+		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: runnotification.RunNotifyCompleted, At: now.Unix() + 1, DeliveredAt: now.Unix()}
 		ledger.rows[runNotifyKey(row.RunID, row.Kind)] = row
 	}
 	if err := ledger.Record("run", "team", kind, "首次", "", now); err != nil {
@@ -261,17 +262,17 @@ func TestRunLedgerFullWriteQueuePreservesBackfillWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan := old.Add(time.Hour)
-	candidate := RunBackfillCandidate{RunID: "old", Kind: RunNotifyCompleted, UpdatedAt: old}
+	candidate := RunBackfillCandidate{RunID: "old", Kind: runnotification.RunNotifyCompleted, UpdatedAt: old}
 	restore := blockRunLedgerWrite(t, ledger)
 	if ledger.Backfill(scan, 0, []RunBackfillCandidate{candidate}) != 0 {
 		t.Fatal("失败的历史补记不应计为成功")
 	}
 	// 模拟已积压的其他不同键，最后一条经真实写失败触发上限。
 	for i := 1; i < runNotifyLimit; i++ {
-		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: RunNotifyCompleted}
+		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: runnotification.RunNotifyCompleted}
 		ledger.unwritten[runNotifyKey(row.RunID, row.Kind)] = runNotificationWrite{target: row, at: scan.Unix() + 1, sourceAt: scan}
 	}
-	if err := ledger.Record("last", "", RunNotifyCompleted, "", "", scan.Add(time.Minute)); err == nil {
+	if err := ledger.Record("last", "", runnotification.RunNotifyCompleted, "", "", scan.Add(time.Minute)); err == nil {
 		t.Fatal("应报告写失败")
 	}
 	if _, retained := ledger.unwritten[runNotifyKey("old", candidate.Kind)]; retained || len(ledger.unwritten) != runNotifyLimit {
@@ -298,14 +299,14 @@ func TestRunLedgerFullWriteQueuePreservesBackfillWindow(t *testing.T) {
 }
 
 func TestRunLedgerFailedRefreshAndRearm(t *testing.T) {
-	for _, kind := range []string{RunNotifyCompleted, RunNotifyWaitingInput, RunNotifyStall} {
+	for _, kind := range []string{runnotification.RunNotifyCompleted, runnotification.RunNotifyWaitingInput, runnotification.RunNotifyStall} {
 		t.Run(kind, func(t *testing.T) {
 			ledger := NewRunNotificationLedger(t.TempDir())
 			at := time.Unix(8000, 0)
 			calls := 0
 			publisher := runTestPublisher(t, ledger.DataDir, func(*http.Request) int {
 				calls++
-				if kind == RunNotifyCompleted && calls == 1 {
+				if kind == runnotification.RunNotifyCompleted && calls == 1 {
 					return http.StatusServiceUnavailable
 				}
 				return http.StatusOK
@@ -343,7 +344,7 @@ func TestRunLedgerFailedRefreshAndRearm(t *testing.T) {
 			if err := ledger.Reconcile(next, publisher); err != nil {
 				t.Fatal(err)
 			}
-			if kind == RunNotifyCompleted {
+			if kind == runnotification.RunNotifyCompleted {
 				if calls != 1 {
 					t.Fatalf("刷新后应保留退避，实际已投递 %d 次", calls)
 				}
@@ -363,7 +364,7 @@ func TestRunLedgerTrimCommitsWithRecord(t *testing.T) {
 	ledger := NewRunNotificationLedger(t.TempDir())
 	// 一次写入满额账本，最老的已送达行是本次裁剪的唯一目标。
 	for i := 0; i < runNotifyLimit; i++ {
-		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: RunNotifyCompleted, At: at.Unix() + 2*int64(i)}
+		row := &runNotificationRow{RunID: strconv.Itoa(i), Kind: runnotification.RunNotifyCompleted, At: at.Unix() + 2*int64(i)}
 		row.DeliveredAt = row.At
 		ledger.rows[runNotifyKey(row.RunID, row.Kind)] = row
 	}
@@ -371,12 +372,12 @@ func TestRunLedgerTrimCommitsWithRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := func() error {
-		return ledger.Record("new", "team", RunNotifyCompleted, "标题", "正文", at.Add(time.Second))
+		return ledger.Record("new", "team", runnotification.RunNotifyCompleted, "标题", "正文", at.Add(time.Second))
 	}
 	check := func(l *RunNotificationLedger, committed bool) {
 		t.Helper()
-		old := l.Delivered("0", RunNotifyCompleted)
-		added := runRowOf(t, l, "new", RunNotifyCompleted) != nil
+		old := l.Delivered("0", runnotification.RunNotifyCompleted)
+		added := runRowOf(t, l, "new", runnotification.RunNotifyCompleted) != nil
 		if runRowCount(l) != runNotifyLimit || old == committed || added != committed {
 			t.Fatalf("裁剪提交=%v：%d 行，旧痕迹=%v，新行=%v", committed, runRowCount(l), old, added)
 		}
@@ -398,7 +399,7 @@ func TestRunLedgerTrimCommitsWithRecord(t *testing.T) {
 	now := at.Add(2 * time.Hour)
 	publisher := runTestPublisher(t, ledger.DataDir, func(*http.Request) int {
 		for _, id := range []string{"other", "new"} {
-			if err := ledger.Record(id, "team", RunNotifyCompleted, "重建", "正文", now); err != nil {
+			if err := ledger.Record(id, "team", runnotification.RunNotifyCompleted, "重建", "正文", now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -407,7 +408,7 @@ func TestRunLedgerTrimCommitsWithRecord(t *testing.T) {
 	if err := ledger.Reconcile(now, publisher); err != nil {
 		t.Fatal(err)
 	}
-	want := runNotificationRow{RunID: "new", TeamID: "team", Kind: RunNotifyCompleted, Title: "重建", Body: "正文", At: now.Unix()}
+	want := runNotificationRow{RunID: "new", TeamID: "team", Kind: runnotification.RunNotifyCompleted, Title: "重建", Body: "正文", At: now.Unix()}
 	checkRunRow(t, ledger, want)
 	checkRunRow(t, NewRunNotificationLedger(ledger.DataDir), want)
 }
@@ -427,7 +428,7 @@ func TestRunLedgerFailedWatermarkKeepsBackfillWindow(t *testing.T) {
 	if !ledger.Watermark().Equal(old) || !NewRunNotificationLedger(ledger.DataDir).Watermark().Equal(old) {
 		t.Fatal("保存水位失败后应保留原水位")
 	}
-	candidates := []RunBackfillCandidate{{RunID: "run", Kind: RunNotifyCompleted, UpdatedAt: old}}
+	candidates := []RunBackfillCandidate{{RunID: "run", Kind: runnotification.RunNotifyCompleted, UpdatedAt: old}}
 	if n := ledger.Backfill(next, RunBackfillMargin, candidates); n != 1 {
 		t.Fatalf("旧水位窗口内应补记 1 条，实际 %d", n)
 	}
@@ -450,10 +451,10 @@ func TestRunLedgerReconcileRetriesReceiptSave(t *testing.T) {
 				calls++
 				return status
 			})
-			if err := ledger.Record("run", "team", RunNotifyCompleted, "标题", "正文", now); err != nil {
+			if err := ledger.Record("run", "team", runnotification.RunNotifyCompleted, "标题", "正文", now); err != nil {
 				t.Fatal(err)
 			}
-			pending := *runRowOf(t, ledger, "run", RunNotifyCompleted)
+			pending := *runRowOf(t, ledger, "run", runnotification.RunNotifyCompleted)
 			restore := blockRunLedgerWrite(t, ledger)
 			if err := ledger.Reconcile(now, publisher); err == nil || calls != 1 {
 				t.Fatalf("投递后应报告回执写入失败，投递 %d 次，err=%v", calls, err)
@@ -516,7 +517,7 @@ func TestRunLedgerConcurrentRefreshDuringPublish(t *testing.T) {
 		"enabled": true, "server": "https://ntfy.invalid", "topic": "runs",
 		"barkEnabled": true, "barkServer": "https://bark.invalid", "barkKey": "bk",
 	})
-	if err := ledger.Record("run", "team", RunNotifyWaitingInput, "旧标题", "旧正文", now); err != nil {
+	if err := ledger.Record("run", "team", runnotification.RunNotifyWaitingInput, "旧标题", "旧正文", now); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 2)
@@ -527,7 +528,7 @@ func TestRunLedgerConcurrentRefreshDuringPublish(t *testing.T) {
 		t.Fatal("未开始投递")
 	}
 	go func() { done <- ledger.Reconcile(now, publisher) }()
-	err := ledger.Record("run", "team", RunNotifyWaitingInput, "新标题", "新正文", now.Add(time.Second))
+	err := ledger.Record("run", "team", runnotification.RunNotifyWaitingInput, "新标题", "新正文", now.Add(time.Second))
 	close(resume)
 	for range 2 {
 		if err := <-done; err != nil {
@@ -537,7 +538,7 @@ func TestRunLedgerConcurrentRefreshDuringPublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := runRowOf(t, NewRunNotificationLedger(ledger.DataDir), "run", RunNotifyWaitingInput)
+	row := runRowOf(t, NewRunNotificationLedger(ledger.DataDir), "run", runnotification.RunNotifyWaitingInput)
 	if calls.Load() != 2 || row == nil || row.Title != "新标题" || row.Body != "新正文" || row.DeliveredAt != now.Unix() {
 		t.Fatalf("应保留刷新后的内容，并为每个渠道只投递一次：行=%+v，调用=%d", row, calls.Load())
 	}
@@ -552,20 +553,20 @@ func TestRunLedgerRetentionWriteRetry(t *testing.T) {
 		calls++
 		return http.StatusOK
 	})
-	if err := ledger.Record("complete", "", RunNotifyCompleted, "", "", now); err != nil {
+	if err := ledger.Record("complete", "", runnotification.RunNotifyCompleted, "", "", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Reconcile(now, publisher); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Record("pending", "", RunNotifyFailed, "", "", now); err != nil {
+	if err := ledger.Record("pending", "", runnotification.RunNotifyFailed, "", "", now); err != nil {
 		t.Fatal(err)
 	}
 	restore := blockRunLedgerWrite(t, ledger)
 	if err := ledger.Reconcile(after, publisher); err == nil || calls != 1 {
 		t.Fatalf("应报告过期清理失败，投递 %d 次，err=%v", calls, err)
 	}
-	if !ledger.Delivered("complete", RunNotifyCompleted) || runRowOf(t, ledger, "pending", RunNotifyFailed) == nil {
+	if !ledger.Delivered("complete", runnotification.RunNotifyCompleted) || runRowOf(t, ledger, "pending", runnotification.RunNotifyFailed) == nil {
 		t.Fatal("清理失败应保留已送达和待发的旧行")
 	}
 	restore()
@@ -582,46 +583,46 @@ func TestRunLedgerRetentionWriteRetry(t *testing.T) {
 func TestRunLedgerRecordDedupAndRearm(t *testing.T) {
 	ledger := NewRunNotificationLedger(t.TempDir())
 	at := time.Unix(1000, 0)
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "t1", "b1", at); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "t1", "b1", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "t2", "b2", at); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "t2", "b2", at); err != nil {
 		t.Fatal(err)
 	}
 	if runRowCount(ledger) != 1 {
 		t.Fatalf("同键重记不应新增行: %d", runRowCount(ledger))
 	}
-	row := runRowOf(t, ledger, "run-1", RunNotifyCompleted)
+	row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyCompleted)
 	if row.Title != "t2" || row.DeliveredAt != 0 || row.Attempts != 0 {
 		t.Fatalf("待发重记应刷新文案且不重置状态: %+v", row)
 	}
 	// 手工落送达痕迹（送达路径由 Reconcile 测试覆盖）。
 	ledger.mu.Lock()
-	ledger.rows[runNotifyKey("run-1", RunNotifyCompleted)].DeliveredAt = at.Unix()
-	ledger.rows[runNotifyKey("run-1", RunNotifyWaitingInput)] = &runNotificationRow{
-		RunID: "run-1", TeamID: "team-1", Kind: RunNotifyWaitingInput, At: at.Unix(), DeliveredAt: at.Unix()}
+	ledger.rows[runNotifyKey("run-1", runnotification.RunNotifyCompleted)].DeliveredAt = at.Unix()
+	ledger.rows[runNotifyKey("run-1", runnotification.RunNotifyWaitingInput)] = &runNotificationRow{
+		RunID: "run-1", TeamID: "team-1", Kind: runnotification.RunNotifyWaitingInput, At: at.Unix(), DeliveredAt: at.Unix()}
 	ledger.mu.Unlock()
 	// 终态类：已送达 → no-op。
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "t3", "b3", at); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "t3", "b3", at); err != nil {
 		t.Fatal(err)
 	}
-	if row := runRowOf(t, ledger, "run-1", RunNotifyCompleted); row.DeliveredAt == 0 || row.Title != "t2" {
+	if row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyCompleted); row.DeliveredAt == 0 || row.Title != "t2" {
 		t.Fatalf("终态类已送达应永久去重: %+v", row)
 	}
 	// 反复类（waiting_input/stall）：已送达 → 重臂为待发。
-	if err := ledger.Record("run-1", "team-1", RunNotifyWaitingInput, "w1", "wb", at.Add(time.Hour)); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyWaitingInput, "w1", "wb", at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if row := runRowOf(t, ledger, "run-1", RunNotifyWaitingInput); row.DeliveredAt != 0 || row.Title != "w1" || row.NextAttempt != 0 {
+	if row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyWaitingInput); row.DeliveredAt != 0 || row.Title != "w1" || row.NextAttempt != 0 {
 		t.Fatalf("waiting_input 送达后应按新停靠重臂: %+v", row)
 	}
-	if err := ledger.Record("run-1", "team-1", RunNotifyStall, "s1", "sb", at.Add(2*time.Hour)); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyStall, "s1", "sb", at.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if row := runRowOf(t, ledger, "run-1", RunNotifyStall); row.DeliveredAt != 0 || row.Title != "s1" {
+	if row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyStall); row.DeliveredAt != 0 || row.Title != "s1" {
 		t.Fatalf("stall 送达后应按下段停滞重臂: %+v", row)
 	}
-	if err := ledger.Record("", "team-1", RunNotifyCompleted, "t", "b", at); err == nil {
+	if err := ledger.Record("", "team-1", runnotification.RunNotifyCompleted, "t", "b", at); err == nil {
 		t.Fatal("空 runID 应报错")
 	}
 }
@@ -633,7 +634,7 @@ func TestRunLedgerAtomicWriteAndTornLoad(t *testing.T) {
 	dir := t.TempDir()
 	ledger := NewRunNotificationLedger(dir)
 	at := time.Unix(2000, 0)
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "标题", "正文", at); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "标题", "正文", at); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.SetWatermark(at); err != nil {
@@ -641,7 +642,7 @@ func TestRunLedgerAtomicWriteAndTornLoad(t *testing.T) {
 	}
 	// 正常往返：重新加载后行与水位都在。
 	loaded := NewRunNotificationLedger(dir)
-	if row := runRowOf(t, loaded, "run-1", RunNotifyCompleted); row == nil || row.Title != "标题" || row.At != at.Unix() {
+	if row := runRowOf(t, loaded, "run-1", runnotification.RunNotifyCompleted); row == nil || row.Title != "标题" || row.At != at.Unix() {
 		t.Fatalf("行应持久化往返: %+v", row)
 	}
 	if !loaded.Watermark().Equal(at) {
@@ -654,7 +655,7 @@ func TestRunLedgerAtomicWriteAndTornLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := NewRunNotificationLedger(dir)
-	if runRowOf(t, again, "run-1", RunNotifyCompleted) == nil {
+	if runRowOf(t, again, "run-1", runnotification.RunNotifyCompleted) == nil {
 		t.Fatal("孤儿 tmp 不应影响主文件加载")
 	}
 	if err := os.Remove(tmp); err != nil {
@@ -694,10 +695,10 @@ func TestRunLedgerBackoffCurve(t *testing.T) {
 	ledger := NewRunNotificationLedger(dir)
 	publisher := NewPublisher(nil)
 	t0 := time.Unix(3000, 0)
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "标题", "正文", t0); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "标题", "正文", t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Record("run-2", "team-1", RunNotifyStall, "停滞", "停滞正文", t0); err != nil {
+	if err := ledger.Record("run-2", "team-1", runnotification.RunNotifyStall, "停滞", "停滞正文", t0); err != nil {
 		t.Fatal(err)
 	}
 	// 退避曲线：attempts=n → next=t0+min(300,5*2^n) 秒。
@@ -708,7 +709,7 @@ func TestRunLedgerBackoffCurve(t *testing.T) {
 		if err := ledger.Reconcile(attemptAt, publisher); err != nil {
 			t.Fatal(err)
 		}
-		row := runRowOf(t, ledger, "run-1", RunNotifyCompleted)
+		row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyCompleted)
 		if row.Attempts != i+1 {
 			t.Fatalf("第 %d 次重试后 attempts 应为 %d，实际 %d", i+1, i+1, row.Attempts)
 		}
@@ -719,7 +720,7 @@ func TestRunLedgerBackoffCurve(t *testing.T) {
 		if err := ledger.Reconcile(attemptAt.Add(time.Duration(want-1)*time.Second), publisher); err != nil {
 			t.Fatal(err)
 		}
-		if row = runRowOf(t, ledger, "run-1", RunNotifyCompleted); row.Attempts != i+1 {
+		if row = runRowOf(t, ledger, "run-1", runnotification.RunNotifyCompleted); row.Attempts != i+1 {
 			t.Fatalf("退避未到期不应重试: attempts=%d", row.Attempts)
 		}
 		offset += want
@@ -728,7 +729,7 @@ func TestRunLedgerBackoffCurve(t *testing.T) {
 	if err := ledger.Reconcile(t0, publisher); err != nil {
 		t.Fatal(err)
 	}
-	stall := runRowOf(t, ledger, "run-2", RunNotifyStall)
+	stall := runRowOf(t, ledger, "run-2", runnotification.RunNotifyStall)
 	if stall.Attempts != 1 || stall.NextAttempt != t0.Unix()+int64(runNotifyStallFloor/time.Second) {
 		t.Fatalf("stall 退避应命中 20 分钟下限: %+v", stall)
 	}
@@ -768,7 +769,7 @@ func TestRunLedgerReconcileDeliversClickPayload(t *testing.T) {
 	ledger := NewRunNotificationLedger(dir)
 	publisher := NewPublisher(nil)
 	t0 := time.Unix(4000, 0)
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "运行完成：目标", "正文", t0); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "运行完成：目标", "正文", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Reconcile(t0, publisher); err != nil {
@@ -791,7 +792,7 @@ func TestRunLedgerReconcileDeliversClickPayload(t *testing.T) {
 		t.Fatalf("Bark 载荷应含 url 跳转与标题: %#v", bark)
 	}
 	// 送达后转痕迹；同刻再 reconcile 不重发。
-	if !ledger.Delivered("run-1", RunNotifyCompleted) {
+	if !ledger.Delivered("run-1", runnotification.RunNotifyCompleted) {
 		t.Fatal("送达痕迹应在")
 	}
 	if err := ledger.Reconcile(t0.Add(time.Minute), publisher); err != nil {
@@ -807,7 +808,7 @@ func TestRunLedgerReconcileDeliversClickPayload(t *testing.T) {
 	if err := ledger.Reconcile(t0.Add(8*24*time.Hour), publisher); err != nil {
 		t.Fatal(err)
 	}
-	if runRowOf(t, ledger, "run-1", RunNotifyCompleted) != nil {
+	if runRowOf(t, ledger, "run-1", runnotification.RunNotifyCompleted) != nil {
 		t.Fatal("超期送达痕迹应清理")
 	}
 }
@@ -817,13 +818,13 @@ func TestRunLedgerReconcileDeliversClickPayload(t *testing.T) {
 func TestRunLedgerReconcileNoChannelsKeepsPending(t *testing.T) {
 	ledger := NewRunNotificationLedger(t.TempDir())
 	t0 := time.Unix(5000, 0)
-	if err := ledger.Record("run-1", "team-1", RunNotifyFailed, "标题", "正文", t0); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyFailed, "标题", "正文", t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Reconcile(t0, NewPublisher(nil)); err != nil {
 		t.Fatal(err)
 	}
-	row := runRowOf(t, ledger, "run-1", RunNotifyFailed)
+	row := runRowOf(t, ledger, "run-1", runnotification.RunNotifyFailed)
 	if row.Attempts != 0 || row.DeliveredAt != 0 {
 		t.Fatalf("无启用渠道不应计失败: %+v", row)
 	}
@@ -842,13 +843,13 @@ func TestRunLedgerWatermarkBackfill(t *testing.T) {
 	now := shutdown.Add(2 * time.Hour)
 	candidates := []RunBackfillCandidate{
 		// 停机期间完结：应补记。
-		{RunID: "run-during", TeamID: "t1", Kind: RunNotifyCompleted,
+		{RunID: "run-during", TeamID: "t1", Kind: runnotification.RunNotifyCompleted,
 			UpdatedAt: shutdown.Add(time.Hour), Title: "停机完结", Body: "b"},
 		// 关停前后 5min 裕量内的：应补记。
-		{RunID: "run-margin", TeamID: "t1", Kind: RunNotifyFailed,
+		{RunID: "run-margin", TeamID: "t1", Kind: runnotification.RunNotifyFailed,
 			UpdatedAt: shutdown.Add(-4 * time.Minute), Title: "裕量内", Body: "b"},
 		// 窗口外（水位−5min 之前完结的历史 Run）：跳过。
-		{RunID: "run-old", TeamID: "t1", Kind: RunNotifyCancelled,
+		{RunID: "run-old", TeamID: "t1", Kind: runnotification.RunNotifyCancelled,
 			UpdatedAt: shutdown.Add(-6 * time.Minute), Title: "窗口外", Body: "b"},
 		// 非通知状态：跳过。
 		{RunID: "run-active", TeamID: "t1", Kind: "",
@@ -857,23 +858,23 @@ func TestRunLedgerWatermarkBackfill(t *testing.T) {
 	if recorded := ledger.Backfill(now, RunBackfillMargin, candidates); recorded != 2 {
 		t.Fatalf("窗口内应补记 2 条，实际 %d", recorded)
 	}
-	if runRowOf(t, ledger, "run-during", RunNotifyCompleted) == nil ||
-		runRowOf(t, ledger, "run-margin", RunNotifyFailed) == nil {
+	if runRowOf(t, ledger, "run-during", runnotification.RunNotifyCompleted) == nil ||
+		runRowOf(t, ledger, "run-margin", runnotification.RunNotifyFailed) == nil {
 		t.Fatal("停机窗口内的通知应入账待发")
 	}
-	if runRowOf(t, ledger, "run-old", RunNotifyCancelled) != nil {
+	if runRowOf(t, ledger, "run-old", runnotification.RunNotifyCancelled) != nil {
 		t.Fatal("窗口外的历史 Run 不应回扫")
 	}
 	// 送达痕迹仍在 → 跳过（崩溃陈旧水位的兜底：不重复轰炸）。把窗口内
 	// 两条都置为已送达再扫：零补记、痕迹不被重记抹掉。
 	ledger.mu.Lock()
-	ledger.rows[runNotifyKey("run-during", RunNotifyCompleted)].DeliveredAt = now.Unix()
-	ledger.rows[runNotifyKey("run-margin", RunNotifyFailed)].DeliveredAt = now.Unix()
+	ledger.rows[runNotifyKey("run-during", runnotification.RunNotifyCompleted)].DeliveredAt = now.Unix()
+	ledger.rows[runNotifyKey("run-margin", runnotification.RunNotifyFailed)].DeliveredAt = now.Unix()
 	ledger.mu.Unlock()
 	if recorded := ledger.Backfill(now, RunBackfillMargin, candidates); recorded != 0 {
 		t.Fatalf("痕迹仍在的不应重记，实际 %d", recorded)
 	}
-	if row := runRowOf(t, ledger, "run-during", RunNotifyCompleted); row == nil || row.DeliveredAt == 0 {
+	if row := runRowOf(t, ledger, "run-during", runnotification.RunNotifyCompleted); row == nil || row.DeliveredAt == 0 {
 		t.Fatal("痕迹不应被重记抹掉")
 	}
 	// 首启无水位：不回扫（防历史 Run 无界轰炸）。
@@ -910,7 +911,7 @@ func TestRunLedgerWorkerWakesOnRecord(t *testing.T) {
 	// interval 取远大于测试时限：只有即时唤醒能在时限内送达。
 	worker := ledger.StartWorker(time.Hour, NewPublisher(nil))
 	defer worker.Close()
-	if err := ledger.Record("run-1", "team-1", RunNotifyWaitingInput, "需要输入", "正文", time.Now()); err != nil {
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyWaitingInput, "需要输入", "正文", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -918,7 +919,7 @@ func TestRunLedgerWorkerWakesOnRecord(t *testing.T) {
 		mu.Lock()
 		count := seen
 		mu.Unlock()
-		if count > 0 && ledger.Delivered("run-1", RunNotifyWaitingInput) {
+		if count > 0 && ledger.Delivered("run-1", runnotification.RunNotifyWaitingInput) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -949,7 +950,7 @@ func TestRunLedgerBodyCarriesTaskResults(t *testing.T) {
 	})
 	ledger := NewRunNotificationLedger(dir)
 	long := strings.Repeat("结", 250)
-	if err := ledger.Record("run-1", "team-1", RunNotifyCompleted, "标题",
+	if err := ledger.Record("run-1", "team-1", runnotification.RunNotifyCompleted, "标题",
 		"任务 2 个：完成 2\n- a：完成甲\n- b："+long, time.Unix(7000, 0)); err != nil {
 		t.Fatal(err)
 	}

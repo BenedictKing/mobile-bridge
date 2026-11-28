@@ -26,17 +26,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-)
-
-// Run 通知类别（键的 kind 段；前四类是 Run 终态，waiting_input/stall 可随
-// Run 生命周期反复出现）。
-const (
-	RunNotifyCompleted    = "completed"
-	RunNotifyFailed       = "failed"
-	RunNotifyCancelled    = "cancelled"
-	RunNotifyStopped      = "stopped"
-	RunNotifyWaitingInput = "waiting_input"
-	RunNotifyStall        = "stall"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 )
 
 const (
@@ -59,7 +49,7 @@ const (
 // （一次 Run 可能多次停靠）与 stall（每段停滞各一次）送达后可重臂；终态
 // 四类一经送达永久去重。
 func runNotifyRecurring(kind string) bool {
-	return kind == RunNotifyWaitingInput || kind == RunNotifyStall
+	return kind == runnotification.RunNotifyWaitingInput || kind == runnotification.RunNotifyStall
 }
 
 // runNotificationRow 是一条 Run 通知的账本行。DeliveredAt>0 表示已送达
@@ -412,7 +402,7 @@ func runNotifyBackoff(kind string, attempts int) time.Duration {
 	if delay > 5*time.Minute {
 		delay = 5 * time.Minute
 	}
-	if kind == RunNotifyStall && delay < runNotifyStallFloor {
+	if kind == runnotification.RunNotifyStall && delay < runNotifyStallFloor {
 		delay = runNotifyStallFloor
 	}
 	return delay

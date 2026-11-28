@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/notifications"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 )
 
@@ -55,7 +56,7 @@ func TestTeamRunNotificationRetriesProductionRecord(t *testing.T) {
 				if err := store.SaveRun(run); err != nil {
 					t.Fatal(err)
 				}
-				kind := notifications.RunNotifyCompleted
+				kind := runnotification.RunNotifyCompleted
 				title, body := team.RunNotificationText(run, kind)
 				settings := []byte(`{"enabled":true,"server":"https://ntfy.invalid","topic":"runs"}`)
 				if err := os.WriteFile(filepath.Join(dir, "notifications.json"), settings, 0o600); err != nil {

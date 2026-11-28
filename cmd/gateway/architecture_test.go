@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestACPHistoryAdaptersStayBehindGatewayComposition(t *testing.T) {
+func TestInternalPackageBoundaries(t *testing.T) {
 	workingDirectory, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("读取测试工作目录失败: %v", err)
@@ -21,6 +21,8 @@ func TestACPHistoryAdaptersStayBehindGatewayComposition(t *testing.T) {
 	modulePath := readModulePath(t, root)
 	internalPrefix := modulePath + "/internal/"
 	compositionRoot := modulePath + "/cmd/gateway"
+	teamPackage := internalPrefix + "team"
+	notificationPackage := internalPrefix + "notifications"
 
 	adapterPaths := map[string]struct{}{}
 	for _, name := range []string{
@@ -63,6 +65,10 @@ func TestACPHistoryAdaptersStayBehindGatewayComposition(t *testing.T) {
 			if _, isAdapter := adapterPaths[dependency]; isAdapter && importer != compositionRoot {
 				violations = append(violations,
 					importer+" imports "+dependency+" outside cmd/gateway")
+			}
+			if importer == teamPackage && dependency == notificationPackage {
+				violations = append(violations,
+					"internal/team imports notification delivery; Run notification vocabulary belongs in internal/runnotification")
 			}
 			inModule := dependency == modulePath || strings.HasPrefix(dependency, modulePath+"/")
 			if _, isAdapter := adapterPaths[importer]; isAdapter && inModule {

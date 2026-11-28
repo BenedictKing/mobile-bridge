@@ -21,7 +21,7 @@
 
 ### Go 包所有权地图
 
-当前 Go module 包含 44 个 `internal/` 包（含一个仅测试包）、两个命令入口和根嵌入包，共 47 个包。以下按代码所有权分组，依赖边以 `go list` 的直接 imports 为准。
+当前 Go module 包含 45 个 `internal/` 包（含一个仅测试包）、两个命令入口和根嵌入包，共 48 个包。以下按代码所有权分组，依赖边以 `go list` 的直接 imports 为准。
 
 | 所有者 | 包 | 对外职责 |
 | --- | --- | --- |
@@ -29,6 +29,7 @@
 | 进程宿主 | `cmd/agent-host`、`internal/acphost` | 独立持有 ACP 子进程并通过本机 socket 复用。 |
 | HTTP 边界 | `internal/httpd` | 认证后的 API、事件流、静态资源和域服务装配。 |
 | 消息提交 | `internal/submission` | 定义提交账本状态字符串和拼装后消息的字节上限，供 HTTP 队列、Team 及迁移入口共用。包本身无依赖。 |
+| Team 通知类别 | `internal/runnotification` | 定义 Run 事实生产方与通知投递账本共用的类别词汇。包本身无依赖。 |
 | 安全边界 | `internal/auth` | 会话时限、地址规范化、口令记录和访问策略纯逻辑。 |
 | Team 域 | `internal/team` | Team、Run、Task、journal、队列、调度和恢复。 |
 | Codex 运行时 | `internal/codex`、`internal/ipc` | 桌面 owner、显式 CLI 执行路由及本机 IPC 帧协议。 |
@@ -125,6 +126,10 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 
 账号池 24 个写入点、ACP 创建与用量记录、计划、上传和内联图片也使用同一实现。HTTP 创建、提交、活动、目标命令四种账本仍分别编码数据，并保留“写入失败”和“替换失败”的区别及底层错误链。提交队列沿用自己的存储错误类型。
 
+### ADR-007 Team Run 通知词汇与投递基础设施分离
+
+Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/runnotification 只定义 Team 事件生产方与 internal/notifications 投递账本共用的类别词汇；Team 不导入通知存储和投递实现。Gateway 负责把类别交给持久账本。
+
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
@@ -144,7 +149,7 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 | 已完成 | 普通完成通知按旧版事件与接收地址分别记账。轮询与关停共用一次待写账本补存；已送达、部分失败、更换收件人和存储恢复后重启均有回归。聊天策略统一从当前设置及旧关注记录解析。 |
 | 已完成 | HTTP 提交队列与 Team 恢复共用 `internal/submission` 的六个状态字符串。手写旧 Go 账本回归覆盖 HTTP 重复回执、队列卡与 Team 启动恢复，逐字检查原文件，并区分已有 `waiting_input` 与确实缺行。 |
 | 已完成 | 队列发送与编辑、Team 上下文信封预算及聊天迁移共用 `submission.MaxBytes`。ASCII、CJK、四字节 UTF-8 临界值验证上限以字节计算，超限编辑保留原账本行。Codex 与 ACP 分支消息沿用其独立 Unicode 字符契约。 |
-| 待治理 | 队列发送和编辑、Team 派发预检、聊天迁移信封分别写有 100,000 字节上限。核对多字节文本的临界值后归一提交预算。Codex/ACP 编辑分支入口另按 Unicode 字符计数。 |
+| 已完成 | Team 持有 Run 通知类别映射与文案。投递账本消费 `internal/runnotification` 的共同词汇；依赖边界测试阻止 Team 重新导入投递包。 |
 
 ## 批次记录
 
