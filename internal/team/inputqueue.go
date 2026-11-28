@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -981,7 +982,7 @@ func (l *InputLedger) saveSnapshotLocked() error {
 		deleted.Set(id, teamID)
 	}
 	object.Set("_deletedInputs", deleted)
-	return atomicWriteFile(l.snapshotPath, append(jsoncompat.EncodePythonIndent2(object), '\n'))
+	return atomicfile.WriteWithParents(l.snapshotPath, append(jsoncompat.EncodePythonIndent2(object), '\n'))
 }
 
 // applyInputEvent 把一条输入事件幂等应用到内存投影（重放与在线同源）：

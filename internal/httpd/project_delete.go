@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -95,11 +96,7 @@ func (h *hiddenProjects) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := h.path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, h.path)
+	return atomicfile.Write(h.path, append(raw, '\n'))
 }
 
 func (h *hiddenProjects) list() *jsoncompat.Array {

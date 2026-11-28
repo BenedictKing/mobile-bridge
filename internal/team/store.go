@@ -13,11 +13,11 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -160,7 +160,7 @@ func readLedgerObject(path, name string) (*jsoncompat.Object, bool) {
 }
 
 // quarantineCorruptFile 把损坏的账本文件改名为 <path>.corrupt-<pid>-<nanos>
-// 留存（唯一名防并发互踩，与 atomicWriteFile 同惯例）。文件不存在返回
+// 留存（使用独立的损坏文件名）。文件不存在返回
 // false；改名失败（权限等）返回 true 并留痕——调用方按「账本损坏但无法
 // 留存」处理，后续写盘会覆盖原文件（与既有行为一致，但显式留痕）。
 func quarantineCorruptFile(path string) bool {
@@ -397,7 +397,7 @@ func checkVersion(exists bool, storedVersion, presented uint64, what string) (ui
 
 // writeFileLocked 原子写入账本（唯一临时文件名 + rename，0600，尾随换行）。
 func (s *Store) writeFileLocked(path string, dump *jsoncompat.Object) error {
-	return atomicWriteFile(path, append(jsoncompat.EncodePythonIndent2(dump), '\n'))
+	return atomicfile.WriteWithParents(path, append(jsoncompat.EncodePythonIndent2(dump), '\n'))
 }
 
 // teamsDumpWithLocked 生成以 substitute 替换（或追加）指定 Team 后的账本
@@ -1038,22 +1038,4 @@ func removeMissing[V any](order []string, entries map[string]V) []string {
 		}
 	}
 	return kept
-}
-
-// atomicWriteFile 组合 accpool/pool.go 的唯一临时文件名（pid+纳秒，防并发
-// 覆盖）与 conventions 的写盘语义：MkdirAll 0700、写 0600 临时文件、
-// rename 原子替换。
-func atomicWriteFile(path string, content []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, content, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

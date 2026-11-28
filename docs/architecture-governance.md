@@ -21,7 +21,7 @@
 
 ### Go 包所有权地图
 
-当前 Go module 包含 42 个 `internal/` 包、两个命令入口和根嵌入包。以下按代码所有权分组，依赖边以 `go list` 的直接 imports 为准。
+当前 Go module 包含 43 个 `internal/` 包（含一个仅测试包）、两个命令入口和根嵌入包。以下按代码所有权分组，依赖边以 `go list` 的直接 imports 为准。
 
 | 所有者 | 包 | 对外职责 |
 | --- | --- | --- |
@@ -60,6 +60,7 @@
 | 生命周期 | `internal/lifecycle` | 网关控制文件、协作停止协议与配对响应。 |
 | 网络发现 | `internal/lan` | 网关局域网服务发现与广播。 |
 | 字节流 | `internal/transport` | 平台本机 socket/pipe 的连接封装。 |
+| 私有文件替换 | `internal/atomicfile` | 同目录创建独占临时文件，写完并关闭后替换目标；提供保留缺目录错误和创建父目录两个入口。 |
 | 隧道 | `internal/tunnel` | Quick Tunnel 与 SSH 转发进程。 |
 
 ## 依赖基线
@@ -117,6 +118,10 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 
 状态为已接受。`web/team.js` 定义 `TEAM_TERMINAL_RUN_STATUSES`，懒加载顺序保证团队画布随后执行。`web/team-canvas.js` 直接使用该集合。Web 门禁用 `tests/test_shell_scripts.py` 检查产品和官网的脚本顺序及执行属性，用 `tests/test_lazy_assets.js` 检查延迟入口的实际加载行为。
 
+### ADR-006 私有文件替换由存储基础设施负责
+
+Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。文件格式、内存提交时机和读改写锁由各自业务包持有。需要显式 chmod 的 ACP Goal、认证会话，以及要求文件或目录 fsync 的回执继续执行各自的发布契约。
+
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
@@ -128,7 +133,7 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 | 已完成 | Web 团队画布直接使用 `team.js` 的 Run 终态集合；Node 画布测试显式注入 fixture，生成副本已同步。 |
 | 已完成 | Team 验证命令的退出码由 `VerifyResult.ExitStatus` 解释。Run 列表、详情和目标证据复用它；目标验收继续单独检查工作区版本绑定。 |
 | 已完成 | 七个原生历史读取器共用 `acpview.NativeSnapshot.LastTurnInProgress`。Claude 后台任务、ZCode 静默超时、各 provider 的读取缓存继续由原适配器负责。 |
-| 中 | Team 快照的 `atomicWriteFile` 和通知账本的 `atomicWriteRunLedger` 当前都以同目录临时文件、0600 和 rename 写入。下一轮检查写入失败的临时文件清理、并发替换和旧文件保留。命令账本另有文件及目录 fsync 契约，需单独验证。 |
+| 已完成 | Team 快照、Run 通知、工作区注册表及隐藏项目已共用文件替换原语。目录契约、并发写入、旧读者的文件内容、失败后临时文件清理均有回归；限额进程实测写入 4 KiB 失败后旧版仍在。 |
 
 ## 批次记录
 

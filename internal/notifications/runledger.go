@@ -11,13 +11,10 @@ package notifications
 //
 // 文件布局：{dataDir}/team-run-notifications.json，顶层是行键 map（照
 // outcomes.go 先例）额外存 watermark（unix 秒，优雅关停时刻——启动补发扫描
-// 的水位）。写盘必须临时文件+rename（照 team/store.go atomicWriteFile 的
-// 语义；评审纠正：outcomes.go 的 saveLocked 是裸 os.WriteFile 非原子，
-// 不可照抄）。
+// 的水位）。行与水位在同一次文件替换中发布。
 
 import (
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -26,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -476,7 +474,7 @@ func (l *RunNotificationLedger) saveLocked() error {
 	if err := os.MkdirAll(l.DataDir, 0o700); err != nil {
 		return err
 	}
-	return atomicWriteRunLedger(l.path(), append(jsoncompat.EncodePythonIndent2(l.snapshotLocked()), '\n'))
+	return atomicfile.WriteWithParents(l.path(), append(jsoncompat.EncodePythonIndent2(l.snapshotLocked()), '\n'))
 }
 
 func (l *RunNotificationLedger) snapshotLocked() *jsoncompat.Object {
@@ -507,23 +505,4 @@ func (l *RunNotificationLedger) trimLocked() {
 	for _, key := range keys[:len(keys)-runNotifyLimit] {
 		delete(l.rows, key)
 	}
-}
-
-// atomicWriteRunLedger 照 team/store.go atomicWriteFile 的写盘语义（MkdirAll
-// 0700、pid+纳秒唯一临时文件 0600、rename 原子替换）：杀进程最多留下孤儿
-// 临时文件，主文件永远是完整的旧版或新版——「半写后可加载」由 rename 的
-// 原子性保证，孤儿 tmp 与主文件同名前缀不同、load 不会读到。
-func atomicWriteRunLedger(path string, content []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, content, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }
