@@ -217,7 +217,7 @@ test('chat details allow transcript operations while only native compaction wait
   assert(source.includes("enabled:()=>transcriptMaintenanceAvailable()&&!compactChat.busy"));
   const start=source.indexOf('function transcriptMaintenanceAvailable'),end=source.indexOf('// leadContextAction',start);
   const node=()=>({hidden:false,disabled:false,dataset:{},classList:{toggle(){}}});
-  const nodes=Object.fromEntries(['notice-compact','notice-migrate','compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
+  const nodes=Object.fromEntries(['compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
   const methods=[node()],nativeScopes=[node()],gatewayScopes=[node()];
   const context={
     currentId:'source',currentHost:'local',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',
@@ -231,16 +231,23 @@ test('chat details allow transcript operations while only native compaction wait
   context.compactMethod='native';context.renderCompactState();
   assert.equal(nodes['compact-confirm'].disabled,true);
   assert.equal(nativeScopes[0].disabled,true);
-  assert.equal(nodes['notice-compact'].hidden,true);
-  context.state={agent:'codex',connected:false,agents:[{kind:'codex'},{kind:'kimi'}]};
+  context.state={agent:'codex',connected:false,agents:[{kind:'codex'},{kind:'kimi'}]};context.compactMethod='gateway';
   context.renderCompactState();
-  assert.equal(nodes['notice-compact'].hidden,false);
-  assert.equal(nodes['notice-migrate'].hidden,false);
-  assert.equal(nodes['notice-migrate'].disabled,false);
+  assert.equal(gatewayScopes[0].disabled,false);
   context.state.loadingHistory=true;
   context.renderCompactState();
-  assert.equal(nodes['notice-compact'].hidden,true);
-  assert.equal(nodes['notice-migrate'].hidden,true);
+  assert.equal(gatewayScopes[0].disabled,true);
+});
+
+test('offline notice keeps reconnect without duplicating migration or compaction entries',()=>{
+  const html=readFileSync(require.resolve('../web/index.html'),'utf8');
+  const notice=html.match(/<div id="notice"[\s\S]*?<\/div>/)[0];
+  assert(notice.includes('id="reconnect"'));
+  assert(!notice.includes('id="notice-compact"'));
+  assert(!notice.includes('id="notice-migrate"'));
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  assert(!source.includes("$('notice-compact')"));
+  assert(!source.includes("$('notice-migrate')"));
 });
 
 function loadMigrationCommands(view={}){
