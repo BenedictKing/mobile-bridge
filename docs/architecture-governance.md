@@ -156,6 +156,7 @@ internal/team 只能通过自身声明的端口访问提交队列、会话及工
 | 已完成 | Team 持有 Run 通知类别映射与文案。投递账本消费 `internal/runnotification` 的共同词汇；依赖边界测试阻止 Team 重新导入投递包。 |
 | 已完成 | Codex 原地编辑、Codex 编辑分支和 ACP 编辑分支共用非空文本及 Unicode 字符数校验；普通提交账本继续执行 UTF-8 字节上限。 |
 | 已完成 | Gateway 的 Go 源码边界门禁固定 internal/team 的内部依赖白名单，并用允许、拒绝及外部依赖样例验证规则。 |
+| 已完成 | 手机收件箱内置 Provider 桶清单由 notifications 包私有值持有，不再通过可变导出切片暴露；新 Provider 仍按账本事件动态添加。 |
 
 ## 批次记录
 

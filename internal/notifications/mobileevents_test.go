@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+func TestMobileProviderKindsReturnAnIsolatedValue(t *testing.T) {
+	providers := mobileProviderKinds()
+	providers[0] = "mutated"
+	if got := mobileProviderKinds(); got != [4]string{"codex", "claude", "deepseek", "zcode"} {
+		t.Fatalf("built-in inbox providers changed through a returned value: %v", got)
+	}
+}
+
 // appendMobile is Append with plain delivery keys (the sha256 identity the
 // feed derives is an internal detail tests need not recompute).
 func appendMobile(t *testing.T, feed *MobileEvents, keys []string, threadID, host, kind, provider string) {

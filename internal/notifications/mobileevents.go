@@ -22,10 +22,11 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 )
 
-// MobileProviderKind is the provider vocabulary the companion apps know; any
-// agent kind may still appear as a provider (it just keeps its own unread
-// bucket and icon fallback).
-var MobileProviders = []string{"codex", "claude", "deepseek", "zcode"}
+// mobileProviderKinds are the built-in unread buckets shown before a provider
+// emits an event. Other providers are added from the persisted feed itself.
+func mobileProviderKinds() [4]string {
+	return [4]string{"codex", "claude", "deepseek", "zcode"}
+}
 
 const mobileEventLimit = 200
 
@@ -308,7 +309,7 @@ func (f *MobileEvents) Acknowledge(provider, stream string, through int64) error
 	}
 	seen := maps.Clone(f.state.Seen)
 	known := map[string]bool{}
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		known[name] = true
 	}
 	for _, event := range f.state.Pending {
@@ -359,7 +360,7 @@ func (f *MobileEvents) knownProvider(provider string) bool {
 }
 
 func (f *MobileEvents) knownProviderLocked(provider string) bool {
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		if name == provider {
 			return true
 		}
@@ -396,7 +397,7 @@ func (f *MobileEvents) Read(after int64, allowed func(*MobileEvent) bool) *Mobil
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	unread := map[string]int64{}
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		unread[name] = 0
 	}
 	for _, event := range f.state.Pending {
