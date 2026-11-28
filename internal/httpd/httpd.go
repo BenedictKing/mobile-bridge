@@ -1059,18 +1059,11 @@ func (h *handler) handleMethod(write bool) {
 				h.fail(http.StatusBadRequest, errorBody(saveErr.Error()))
 				return
 			}
-			// 手机收件箱开关不经 parity defaults：有效布尔时单独覆盖落盘。
-			if enabled, ok := value.(*jsoncompat.Object).MustGet("mobileEnabled").(bool); ok {
-				if err := notifications.SetMobileInboxEnabled(h.server.NotificationDir, enabled); err != nil {
-					h.fail(http.StatusBadRequest, errorBody(err.Error()))
-					return
-				}
-			}
-			result.Set("mobileEnabled", notifications.MobileInboxEnabled(h.server.NotificationDir))
+			result.Set("mobileEnabled", notifications.MobileInboxEnabledIn(result))
 			h.output(http.StatusOK, result, contentTypeJSON, "")
 		} else {
 			settings := notifications.ReadSettings(h.server.NotificationDir)
-			settings.Set("mobileEnabled", notifications.MobileInboxEnabled(h.server.NotificationDir))
+			settings.Set("mobileEnabled", notifications.MobileInboxEnabledIn(settings))
 			h.output(http.StatusOK, settings, contentTypeJSON, "")
 		}
 	case write && path == "/api/jev/trial":

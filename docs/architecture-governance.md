@@ -136,6 +136,7 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 | 已完成 | Team 验证命令的退出码由 `VerifyResult.ExitStatus` 解释。Run 列表、详情和目标证据复用它；目标验收继续单独检查工作区版本绑定。 |
 | 已完成 | 七个原生历史读取器共用 `acpview.NativeSnapshot.LastTurnInProgress`。Claude 后台任务、ZCode 静默超时、各 provider 的读取缓存继续由原适配器负责。 |
 | 已完成 | Team 快照、Run 通知、工作区注册表及隐藏项目已共用文件替换原语。目录契约、并发写入、旧读者的文件内容、失败后临时文件清理均有回归；限额进程实测写入 4 KiB 失败后旧版仍在。 |
+| 已完成 | 全局通知设置只由 `notifications.SaveSettings` 合并和写入。HTTP 部分更新保留手机收件箱的显式关闭状态；进程内读写共用一把锁。原有配置文件的原地写入及权限语义保留。 |
 
 ## 批次记录
 

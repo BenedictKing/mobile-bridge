@@ -17,8 +17,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 // InvalidPushToken marks a device token the provider no longer knows
@@ -469,48 +467,6 @@ func (p *MobilePush) DevicesJSON() map[string]*PushDevice {
 	return out
 }
 
-// MobileInboxEnabled reads the companion inbox switch from notifications.json.
-// It overlays the settings file instead of extending the parity-tested
-// defaults list: absent means enabled (upstream DEFAULTS ships mobileEnabled
-// true), so fresh gateways deliver to the inbox without configuration.
-func MobileInboxEnabled(dataDir string) bool {
-	raw, err := os.ReadFile(settingsPath(dataDir))
-	if err != nil {
-		return true
-	}
-	value, err := jsoncompat.Unmarshal(raw)
-	if err != nil {
-		return true
-	}
-	stored := objectOf(value)
-	if stored == nil {
-		return true
-	}
-	if enabled, ok := stored.MustGet("mobileEnabled").(bool); ok {
-		return enabled
-	}
-	return true
-}
-
-// SetMobileInboxEnabled overlays the switch into notifications.json, keeping
-// every other stored field byte-stable.
-func SetMobileInboxEnabled(dataDir string, enabled bool) error {
-	stored := jsoncompat.NewObject()
-	if raw, err := os.ReadFile(settingsPath(dataDir)); err == nil {
-		if value, err := jsoncompat.Unmarshal(raw); err == nil {
-			if existing := objectOf(value); existing != nil {
-				stored = existing
-			}
-		}
-	}
-	stored.Set("mobileEnabled", enabled)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(settingsPath(dataDir), append(jsoncompat.EncodePythonIndent2(stored), '\n'), 0o600)
-}
-
-// sortedDeviceKeys keeps persistence deterministic.
 func sortedDeviceKeys(devices map[string]*PushDevice) []string {
 	keys := make([]string, 0, len(devices))
 	for key := range devices {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -83,8 +84,17 @@ func settingsPath(dataDir string) string {
 	return filepath.Join(dataDir, "notifications.json")
 }
 
+// Readers and partial updates share the lock because the settings file is written in place.
+var settingsMu sync.RWMutex
+
 // ReadSettings mirrors settings(): defaults overlaid with the stored file.
 func ReadSettings(dataDir string) *jsoncompat.Object {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return readSettings(dataDir)
+}
+
+func readSettings(dataDir string) *jsoncompat.Object {
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		result.Set(pair[0].(string), pair[1])
@@ -105,7 +115,9 @@ func ReadSettings(dataDir string) *jsoncompat.Object {
 // SaveSettings mirrors save_settings: merge into DEFAULTS keys, validate in
 // order, preserve blank tokens only for the same server.
 func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object, error) {
-	prior := ReadSettings(dataDir)
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	prior := readSettings(dataDir)
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		key := pair[0].(string)
@@ -197,6 +209,12 @@ func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object,
 			Field: "bark-key"}
 	}
 	// write_json: indent=2, ensure_ascii=False, trailing newline.
+	// Keep older settings files in their original shape until this switch is set.
+	if enabled, ok := value.MustGet("mobileEnabled").(bool); ok {
+		result.Set("mobileEnabled", enabled)
+	} else if enabled, ok := prior.MustGet("mobileEnabled").(bool); ok {
+		result.Set("mobileEnabled", enabled)
+	}
 	payload := append(jsoncompat.EncodePythonIndent2(result), '\n')
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
@@ -205,6 +223,17 @@ func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object,
 		return nil, err
 	}
 	return result, nil
+}
+
+// MobileInboxEnabledIn resolves the default for an already read or saved snapshot.
+func MobileInboxEnabledIn(settings *jsoncompat.Object) bool {
+	enabled, ok := settings.MustGet("mobileEnabled").(bool)
+	return !ok || enabled
+}
+
+// MobileInboxEnabled reads the companion inbox switch from notifications.json.
+func MobileInboxEnabled(dataDir string) bool {
+	return MobileInboxEnabledIn(ReadSettings(dataDir))
 }
 
 func objectOf(value any) *jsoncompat.Object {

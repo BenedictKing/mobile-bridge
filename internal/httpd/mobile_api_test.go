@@ -105,6 +105,53 @@ func testHMACHex(key, value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func TestNotificationDefaultsPreserveMobileSetting(t *testing.T) {
+	f := newMobileAPIFixture(t, "none")
+	const path = "/api/notifications/defaults"
+	check := func(method, body string, want bool) {
+		t.Helper()
+		response := f.request(method, path, body)
+		if response.Code != http.StatusOK || decodeMobileJSON(t, response)["mobileEnabled"] != want {
+			t.Fatalf("unexpected mobile setting for %s %s: %d %s", method, body, response.Code, response.Body.String())
+		}
+	}
+	check(http.MethodGet, "", true)
+	check(http.MethodPost, `{"mobileEnabled":false}`, false)
+	check(http.MethodPost, `{"includeTitle":true}`, false)
+	check(http.MethodPost, `{"mobileEnabled":"invalid"}`, false)
+	if res := f.request(http.MethodPost, path, `{"server":"invalid","mobileEnabled":true}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("invalid settings: %d", res.Code)
+	}
+	check(http.MethodGet, "", false)
+	stored := notifications.ReadSettings(f.dir)
+	if stored.MustGet("includeTitle") != true || notifications.MobileInboxEnabledIn(stored) {
+		t.Fatal("partial update did not persist both settings")
+	}
+}
+
+func TestNotificationDefaultsMergeConcurrentUpdates(t *testing.T) {
+	f := newMobileAPIFixture(t, "none")
+	start := make(chan struct{})
+	codes := make(chan int, 2)
+	for _, body := range []string{`{"mobileEnabled":false}`, `{"includeTitle":true}`} {
+		req := f.build(http.MethodPost, "/api/notifications/defaults", body, true)
+		go func() {
+			<-start
+			codes <- f.serve(req).Code
+		}()
+	}
+	close(start)
+	for range 2 {
+		if code := <-codes; code != http.StatusOK {
+			t.Errorf("concurrent settings update: HTTP %d", code)
+		}
+	}
+	settings := notifications.ReadSettings(f.dir)
+	if settings.MustGet("mobileEnabled") != false || settings.MustGet("includeTitle") != true {
+		t.Fatal("concurrent updates lost a saved field")
+	}
+}
+
 func TestMobileEventsRequireLogin(t *testing.T) {
 	f := newMobileAPIFixture(t, "none")
 	response := f.serve(f.build(http.MethodGet, "/api/mobile/events", "", false))
