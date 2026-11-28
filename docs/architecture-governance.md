@@ -130,6 +130,10 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 
 Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/runnotification 只定义 Team 事件生产方与 internal/notifications 投递账本共用的类别词汇；Team 不导入通知存储和投递实现。Gateway 负责把类别交给持久账本。
 
+### ADR-008 Team 核心通过端口隔离 HTTP 与历史夹具
+
+internal/team 只能通过自身声明的端口访问提交队列、会话及工作区能力，不依赖 internal/httpd 或 internal/service；内存/持久化模拟由 Go 测试文件提供。通知类别通过 internal/runnotification 共享，Team 不导入通知账本。ACP Session 运行时能力继续按现有端口契约使用。
+
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
@@ -151,6 +155,7 @@ Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/r
 | 已完成 | 队列发送与编辑、Team 上下文信封预算及聊天迁移共用 `submission.MaxBytes`。ASCII、CJK、四字节 UTF-8 临界值验证上限以字节计算，超限编辑保留原账本行。Codex 与 ACP 分支消息沿用其独立 Unicode 字符契约。 |
 | 已完成 | Team 持有 Run 通知类别映射与文案。投递账本消费 `internal/runnotification` 的共同词汇；依赖边界测试阻止 Team 重新导入投递包。 |
 | 已完成 | Codex 原地编辑、Codex 编辑分支和 ACP 编辑分支共用非空文本及 Unicode 字符数校验；普通提交账本继续执行 UTF-8 字节上限。 |
+| 已完成 | Gateway 的 Go 源码边界门禁拒绝 internal/team 导入 httpd、历史测试夹具 service 或通知投递 notifications，并用允许与拒绝样例验证规则。 |
 
 ## 批次记录
 

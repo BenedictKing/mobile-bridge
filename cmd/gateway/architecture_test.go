@@ -22,7 +22,6 @@ func TestInternalPackageBoundaries(t *testing.T) {
 	internalPrefix := modulePath + "/internal/"
 	compositionRoot := modulePath + "/cmd/gateway"
 	teamPackage := internalPrefix + "team"
-	notificationPackage := internalPrefix + "notifications"
 
 	adapterPaths := map[string]struct{}{}
 	for _, name := range []string{
@@ -66,9 +65,10 @@ func TestInternalPackageBoundaries(t *testing.T) {
 				violations = append(violations,
 					importer+" imports "+dependency+" outside cmd/gateway")
 			}
-			if importer == teamPackage && dependency == notificationPackage {
-				violations = append(violations,
-					"internal/team imports notification delivery; Run notification vocabulary belongs in internal/runnotification")
+			if importer == teamPackage {
+				if reason := teamDependencyViolation(internalPrefix, dependency); reason != "" {
+					violations = append(violations, reason)
+				}
 			}
 			inModule := dependency == modulePath || strings.HasPrefix(dependency, modulePath+"/")
 			if _, isAdapter := adapterPaths[importer]; isAdapter && inModule {
@@ -83,6 +83,36 @@ func TestInternalPackageBoundaries(t *testing.T) {
 	sort.Strings(violations)
 	for _, violation := range violations {
 		t.Error(violation)
+	}
+}
+
+func teamDependencyViolation(internalPrefix, dependency string) string {
+	reason := ""
+	switch strings.TrimPrefix(dependency, internalPrefix) {
+	case "httpd":
+		reason = "HTTP adapters must implement Team ports"
+	case "service":
+		reason = "internal/service is a history-only test fixture"
+	case "notifications":
+		reason = "notification delivery must consume Team events"
+	}
+	if reason != "" {
+		return "internal/team imports " + dependency + ": " + reason
+	}
+	return ""
+}
+
+func TestTeamDependencyBoundary(t *testing.T) {
+	const prefix = "example/internal/"
+	for _, name := range []string{"httpd", "service", "notifications"} {
+		if violation := teamDependencyViolation(prefix, prefix+name); violation == "" {
+			t.Errorf("internal/team import of %s must be rejected", name)
+		}
+	}
+	for _, name := range []string{"acpruntime", "runnotification", "submission"} {
+		if violation := teamDependencyViolation(prefix, prefix+name); violation != "" {
+			t.Errorf("internal/team import of %s is allowed: %s", name, violation)
+		}
 	}
 }
 
