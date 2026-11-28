@@ -1,10 +1,35 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
+
+func TestNormalizeCollabAgentToolCallUsesReadablePrompt(t *testing.T) {
+	item := normalizeFixture(t, `{
+		"id":"exec-1472d500-9d27-49ce-a95e-01cfc412a70a",
+		"type":"collabAgentToolCall",
+		"tool":"spawnAgent",
+		"status":"inProgress",
+		"senderThreadId":"sender-internal-id",
+		"receiverThreadIds":["child-internal-id"],
+		"prompt":"独立只读复审当前未提交改动",
+		"agentsStates":{"child-internal-id":{"status":"running"}}
+	}`)
+	row := NormalizeItem(item)
+	if row.MustGet("kind") != "collabAgentToolCall" || row.MustGet("role") != "activity" ||
+		row.MustGet("title") != "spawnAgent" || row.MustGet("text") != "独立只读复审当前未提交改动" {
+		t.Fatalf("协作工具规范化错误: %s", jsoncompat.EncodeCompact(row))
+	}
+	encoded := string(jsoncompat.EncodeCompact(row))
+	for _, internal := range []string{"agentsStates", "senderThreadId", "receiverThreadIds", "child-internal-id", `"type"`} {
+		if strings.Contains(encoded, internal) {
+			t.Fatalf("协作工具摘要暴露内部字段 %s: %s", internal, encoded)
+		}
+	}
+}
 
 func TestNormalizeACPPlanPermissionRetainsPresentationFields(t *testing.T) {
 	params := jsoncompat.NewObject()

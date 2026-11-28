@@ -3,7 +3,7 @@ const timelineText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(s
 
 // 工具调用行不止一种 kind：ACP 管线的 toolCall、桌面回放的 storedToolEvent、
 // MCP 的 mcpToolCall/dynamicToolCall。折叠行为按「是否工具行」统一判定。
-const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall)$/;
+const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall|collabAgentToolCall)$/;
 // userIndex contains only user rows and omits role, so recognize its protocol entries by prefix too.
 const internalTeamProtocolRow=row=>(row?.role==='user'||row?.role==null)&&/^\s*\[(?:Team delegation|Team context|Team review|Team historical issue routing|Team issue routing|Team account quotas|Team background tasks)\]/i.test(String(row.text||''));
 // Kimi 把后台任务事件作为 origin=task 的回合注入，正文是 <notification …> 包裹的纯文本。
@@ -37,7 +37,8 @@ const responseAnnotations=(row,text=row?.text)=>{
 };
 const commandRow=row=>row.role==='activity'&&(/^(commandExecution|CommandExecution)$/.test(row.kind)||row.toolKind==='execute');
 const sleepRow=row=>row.role==='activity'&&row.kind==='sleep';
-const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
+const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
+const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row)||subagentRow(row));
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
 const maintenanceRow=row=>row.role==='activity'&&(row.kind==='gatewayMigration'||row.kind==='gatewayCompaction');
 const reasoningRow=row=>row.role==='activity'&&(row.kind==='reasoning'||row.kind==='agentThought');
@@ -118,6 +119,31 @@ const toolLabel=title=>{
   return chars.join('')||timelineText('工具调用');
 };
 
+const collabAgentToolLabel=row=>{
+  const tool=String(row.title||'').trim();
+  const labels={spawnAgent:'创建子 Agent',sendInput:'向子 Agent 补充指示',resumeAgent:'继续子 Agent',wait:'等待子 Agent',closeAgent:'关闭子 Agent',sendMessage:'向子 Agent 发送消息',followupTask:'向子 Agent 分派后续任务',interruptAgent:'中断子 Agent',listAgents:'查看子 Agent 列表'};
+  let label=labels[tool]?timelineText(labels[tool]):tool||timelineText('子 Agent 工具调用');
+  const status={inProgress:'进行中',failed:'失败',interrupted:'已中断',cancelled:'已中断'}[row.status];
+  if(status)label+=' · '+timelineText(status);
+  else if(row.status&&row.status!=='completed')label+=' · '+timelineText('状态待同步');
+  return label;
+};
+const subagentLabel=row=>{
+  const title=String(row.title||'').trim();
+  let description=String(row.subagentDescription||'').trim();
+  if(!description&&!/^(?:子\s*Agent|工具调用)?$/i.test(title)){
+    const parts=title.split(' · ').map(part=>part.trim()).filter(Boolean);
+    if(/^子\s*Agent$/i.test(parts[0]))parts.shift();
+    if(parts[0]===row.subagentType||/^(?:subagent|agent)$/i.test(parts[0]))parts.shift();
+    description=parts.join(' · ');
+  }
+  let label=timelineText('子 Agent')+(description?' · '+description:'');
+  const status={inProgress:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
+  if(status)label+=' · '+timelineText(status);
+  else if(row.status)label+=' · '+timelineText('状态待同步');
+  return label;
+};
+
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
   const notice=taskNotice(row,text);
@@ -128,6 +154,8 @@ const rowLabel=(row,text=row.text)=>{
   if(steeredRow(row))return timelineText('已向进行中的对话补充指示');
   if(approvalReviewRow(row))return timelineText('自动审批审查')+(row.status?' · '+approvalReviewStatus(row.status):'');
   if(compactionRow(row))return timelineText('上下文压缩')+' · '+compactionStatusText(compactionContent(row,text).status);
+  if(subagentRow(row))return subagentLabel(row);
+  if(row.kind==='collabAgentToolCall')return collabAgentToolLabel(row);
   if(row.kind==='localCommandOutput')return timelineText('命令输出');
   if(sleepRow(row))return timelineText('等待');
   if(reasoningRow(row))return timelineText('思考摘要');
@@ -141,10 +169,6 @@ const rowLabel=(row,text=row.text)=>{
     const done=row.entries.filter(entry=>entry.status==='completed').length;
     label+=' · '+done+'/'+row.entries.length+(done===row.entries.length?' ✓':'');
   }else if(row.status==='inProgress')label+=timelineText(' · 进行中');
-  if(row.kind==='subagent'){
-    const meta=[row.subagentId,row.subagentType,row.status].filter(Boolean).join(' · ');
-    if(meta)label+=' · '+meta;
-  }
   return label;
 };
 

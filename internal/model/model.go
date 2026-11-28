@@ -497,6 +497,11 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 			}
 		}
 		row.Set("output", string(jsoncompat.EncodePythonIndent2(output)))
+	case "collabAgentToolCall":
+		row.Set("role", "activity")
+		row.Set("title", getDefault(item, "tool", "子 Agent 工具调用"))
+		row.Set("text", getDefault(item, "prompt", ""))
+		row.Set("output", "")
 	case "toolCall", "tool_call", "subagent":
 		title := item.MustGet("title")
 		if !jsoncompat.Truthy(title) {

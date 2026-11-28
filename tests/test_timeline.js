@@ -646,6 +646,30 @@ test('consecutive tool calls collapse into a live batch with the latest call vis
   timeline.dispose();
 });
 
+test('collaboration tools and subagents use readable summaries in the same batch',()=>{
+  const{timeline}=setup();timeline.fillRecent=()=>{};
+  const rows=[
+    {key:'read',role:'activity',kind:'toolCall',title:'Read: model.go',text:'source'},
+    {key:'spawn',role:'activity',kind:'collabAgentToolCall',title:'spawnAgent',status:'completed',text:'独立只读复审当前未提交改动'},
+    {key:'child',role:'activity',kind:'subagent',title:'子 Agent · subagent · 独立只读复审',subagentId:'01a22138-0e7d-7cf0-a679-408375bba955',subagentType:'subagent',status:'open',text:'完整任务与执行结果'},
+  ].map((row,index)=>({...row,version:'v1',turnId:'turn-1',turnStatus:'inProgress',order:index}));
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
+
+  assert.equal(timeline.toolBatches.size,1);
+  const batch=timeline.toolBatches.values().next().value;
+  assert.equal(batch.toggle.textContent,'处理中（3 次工具调用）');
+  assert.equal(batch.previous.children[1].children[0].textContent,'创建子 Agent');
+  const child=batch.latest.children[0];
+  assert.equal(child.dataset.tool,'');
+  assert.equal(child.children[0].textContent,'子 Agent · 独立只读复审 · 进行中');
+  assert.doesNotMatch(child.children[0].textContent,/01a22138|subagent|open/);
+
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[{...rows[2],version:'v2',status:'closed'}]});
+  assert.equal(batch.latest.children[0].children[0].textContent,'子 Agent · 独立只读复审 · 已完成');
+  assert.doesNotMatch(batch.latest.children[0].children[0].textContent,/closed/);
+  timeline.dispose();
+});
+
 test('tool-call batches do not cross turns or include calls separated by a message',()=>{
   const{timeline,ids}=setup();timeline.fillRecent=()=>{};
   const rows=[
