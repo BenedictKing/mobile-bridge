@@ -134,6 +134,10 @@ Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/r
 
 internal/team 只能通过自身声明的端口访问提交队列、会话及工作区能力，不依赖 internal/httpd 或 internal/service；内存/持久化模拟由 Go 测试文件提供。通知类别通过 internal/runnotification 共享，Team 不导入通知账本。ACP Session 运行时能力继续按现有端口契约使用。
 
+### ADR-009 HTTP 组合入口与基础包依赖方向
+
+internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil、runnotification、submission 不依赖其他 internal 包；model 只依赖 jsoncompat/textutil，timeline、command、auth 只依赖 jsoncompat。该清单按当前生产 import 固化，由 Go AST 门禁检查。
+
 ## 优化任务池
 
 | 优先级 | 工作项与退出条件 |
@@ -158,6 +162,7 @@ internal/team 只能通过自身声明的端口访问提交队列、会话及工
 | 已完成 | Gateway 的 Go 源码边界门禁固定 internal/team 的内部依赖白名单，并用允许、拒绝及外部依赖样例验证规则。 |
 | 已完成 | 手机收件箱内置 Provider 桶清单由 notifications 包私有值持有，不再通过可变导出切片暴露；新 Provider 仍按账本事件动态添加。 |
 | 已完成 | GoalOutcome 状态标签由 Team 的只读查询函数提供，HTTP 聚合不再读取可变导出 map；未知状态仍返回空标签。 |
+| 已完成 | AST 架构门禁固定 Team、HTTP 组合入口及 jsoncompat/model/timeline/command/auth 等底层包的已验证依赖方向，并覆盖允许与拒绝的 import 样本。 |
 
 ## 批次记录
 

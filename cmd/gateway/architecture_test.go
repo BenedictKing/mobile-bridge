@@ -21,8 +21,6 @@ func TestInternalPackageBoundaries(t *testing.T) {
 	modulePath := readModulePath(t, root)
 	internalPrefix := modulePath + "/internal/"
 	compositionRoot := modulePath + "/cmd/gateway"
-	teamPackage := internalPrefix + "team"
-
 	adapterPaths := map[string]struct{}{}
 	for _, name := range []string{
 		"claude", "codebuddy", "dsh", "kimi", "mcode", "opencode", "zcode",
@@ -65,10 +63,8 @@ func TestInternalPackageBoundaries(t *testing.T) {
 				violations = append(violations,
 					importer+" imports "+dependency+" outside cmd/gateway")
 			}
-			if importer == teamPackage {
-				if reason := teamDependencyViolation(internalPrefix, dependency); reason != "" {
-					violations = append(violations, reason)
-				}
+			if reason := packageDependencyViolation(internalPrefix, importer, dependency); reason != "" {
+				violations = append(violations, reason)
 			}
 			inModule := dependency == modulePath || strings.HasPrefix(dependency, modulePath+"/")
 			if _, isAdapter := adapterPaths[importer]; isAdapter && inModule {
@@ -86,32 +82,85 @@ func TestInternalPackageBoundaries(t *testing.T) {
 	}
 }
 
-func teamDependencyViolation(internalPrefix, dependency string) string {
-	if !strings.HasPrefix(dependency, internalPrefix) {
+func packageDependencyViolation(internalPrefix, importer, dependency string) string {
+	if !strings.HasPrefix(importer, internalPrefix) || !strings.HasPrefix(dependency, internalPrefix) {
 		return ""
 	}
-	switch strings.TrimPrefix(dependency, internalPrefix) {
-	case "acpruntime", "atomicfile", "jsoncompat", "runnotification", "submission", "swarmeval":
-		return ""
+	importerName := strings.TrimPrefix(importer, internalPrefix)
+	dependencyName := strings.TrimPrefix(dependency, internalPrefix)
+	if dependencyName == "httpd" {
+		if importerName == "cmd/gateway" {
+			return ""
+		}
+		return importer + " imports the HTTP boundary; only cmd/gateway may assemble it"
+	}
+	var allowed []string
+	switch importerName {
+	case "team":
+		allowed = []string{"acpruntime", "atomicfile", "jsoncompat", "runnotification", "submission", "swarmeval"}
+	case "atomicfile", "jsoncompat", "textutil", "runnotification", "submission":
+		allowed = []string{}
+	case "model":
+		allowed = []string{"jsoncompat", "textutil"}
+	case "timeline", "command", "auth":
+		allowed = []string{"jsoncompat"}
 	default:
-		return "internal/team imports " + dependency + ": add only after recording its domain contract"
+		return ""
 	}
+	for _, name := range allowed {
+		if dependencyName == name {
+			return ""
+		}
+	}
+	return importer + " imports " + dependency + ": dependency is outside its package contract"
 }
 
 func TestTeamDependencyBoundary(t *testing.T) {
 	const prefix = "example/internal/"
 	for _, name := range []string{"httpd", "service", "notifications", "model", "uploads"} {
-		if violation := teamDependencyViolation(prefix, prefix+name); violation == "" {
+		if violation := packageDependencyViolation(prefix, prefix+"team", prefix+name); violation == "" {
 			t.Errorf("internal/team import of %s must be rejected", name)
 		}
 	}
 	for _, name := range []string{"acpruntime", "runnotification", "submission"} {
-		if violation := teamDependencyViolation(prefix, prefix+name); violation != "" {
+		if violation := packageDependencyViolation(prefix, prefix+"team", prefix+name); violation != "" {
 			t.Errorf("internal/team import of %s is allowed: %s", name, violation)
 		}
 	}
-	if violation := teamDependencyViolation(prefix, "github.com/google/uuid"); violation != "" {
+	if violation := packageDependencyViolation(prefix, prefix+"team", "github.com/google/uuid"); violation != "" {
 		t.Fatalf("external import should be handled by Go module contracts: %s", violation)
+	}
+	for _, boundary := range []struct{ importer, dependency string }{
+		{"model", "jsoncompat"},
+		{"model", "textutil"},
+		{"command", "jsoncompat"},
+		{"auth", "jsoncompat"},
+		{"cmd/gateway", "httpd"},
+	} {
+		if violation := packageDependencyViolation(prefix, prefix+boundary.importer, prefix+boundary.dependency); violation != "" {
+			t.Errorf("%s may import %s: %s", boundary.importer, boundary.dependency, violation)
+		}
+	}
+	for _, importer := range []string{"jsoncompat", "httpd"} {
+		if violation := packageDependencyViolation(prefix, prefix+importer, "fmt"); violation != "" {
+			t.Errorf("%s may import standard library packages: %s", importer, violation)
+		}
+	}
+	if violation := packageDependencyViolation(prefix, prefix+"httpd", "github.com/google/uuid"); violation != "" {
+		t.Fatalf("HTTP package may import external modules: %s", violation)
+	}
+	for _, boundary := range []struct{ importer, dependency string }{
+		{"jsoncompat", "model"},
+		{"textutil", "httpd"},
+		{"model", "httpd"},
+		{"timeline", "model"},
+		{"command", "httpd"},
+		{"auth", "command"},
+		{"team", "httpd"},
+	} {
+		if violation := packageDependencyViolation(prefix, prefix+boundary.importer, prefix+boundary.dependency); violation == "" {
+			t.Errorf("%s import of %s must be rejected", boundary.importer, boundary.dependency)
+		}
 	}
 }
 
