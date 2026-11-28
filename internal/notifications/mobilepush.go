@@ -10,8 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
@@ -61,10 +61,11 @@ type MobilePush struct {
 	sessionValid func(string) bool
 	now          func() float64
 
-	mu        sync.Mutex
-	devices   map[string]*PushDevice
-	activity  map[[2]string]*activityState
-	pushHooks []func()
+	mu            sync.Mutex
+	devices       map[string]*PushDevice
+	receiptsDirty bool // delivery advanced in memory but its last save failed
+	activity      map[[2]string]*activityState
+	pushHooks     []func()
 }
 
 type activityState struct {
@@ -145,18 +146,11 @@ func (p *MobilePush) load() {
 	p.devices = devices
 }
 
-func (p *MobilePush) saveLocked() error {
-	raw, err := json.MarshalIndent(p.devices, "", "  ")
-	if err != nil {
-		return fmt.Errorf("推送设备编码失败: %w", err)
+func (p *MobilePush) saveLocked(devices map[string]*PushDevice) error {
+	if err := writeMobileLedger(p.path(), "推送设备", devices); err != nil {
+		return err
 	}
-	tmp := p.path() + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("推送设备写入失败: %w", err)
-	}
-	if err := os.Rename(tmp, p.path()); err != nil {
-		return fmt.Errorf("推送设备替换失败: %w", err)
-	}
+	p.receiptsDirty = false
 	return nil
 }
 
@@ -179,10 +173,12 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	defer p.mu.Unlock()
 	if enabled, ok := body["enabled"].(bool); ok && !enabled {
 		if _, existed := p.devices[key]; existed {
-			delete(p.devices, key)
-			if err := p.saveLocked(); err != nil {
+			next := maps.Clone(p.devices)
+			delete(next, key)
+			if err := p.saveLocked(next); err != nil {
 				return nil, err
 			}
+			p.devices = next
 		}
 		return map[string]any{"registered": false}, nil
 	}
@@ -221,9 +217,10 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	}
 	// A token belongs to one login. Re-registration replaces an older
 	// session's device with the same token.
-	for old, device := range p.devices {
+	next := maps.Clone(p.devices)
+	for old, device := range next {
 		if old != key && device.Token == token {
-			delete(p.devices, old)
+			delete(next, old)
 		}
 	}
 	previous := p.devices[key]
@@ -237,10 +234,11 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	device := &PushDevice{Owner: owner, Token: token, Kind: kind,
 		SourceIcon: body["sourceIcon"] == true, Origin: origin, Thread: thread, Host: host,
 		Updated: p.now(), Cursor: previous.Cursor, StreamID: feed.StreamID, Next: 0}
-	p.devices[key] = device
-	if err := p.saveLocked(); err != nil {
+	next[key] = device
+	if err := p.saveLocked(next); err != nil {
 		return nil, err
 	}
+	p.devices = next
 	return map[string]any{"registered": true}, nil
 }
 
@@ -287,6 +285,7 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 		sender = &ProviderPushSender{}
 	}
 	p.mu.Lock()
+	p.flushReceiptsLocked()
 	snapshot := make([]struct {
 		key    string
 		device *PushDevice
@@ -400,7 +399,17 @@ func (p *MobilePush) commitDevice(key string, device *PushDevice, remove bool) {
 	} else {
 		p.devices[key] = device
 	}
-	if err := p.saveLocked(); err != nil {
+	// Delivery may already have succeeded. Keep the in-memory progress so a
+	// failed receipt write does not replay it on the next drain.
+	p.receiptsDirty = true
+	p.flushReceiptsLocked()
+}
+
+func (p *MobilePush) flushReceiptsLocked() {
+	if !p.receiptsDirty {
+		return
+	}
+	if err := p.saveLocked(p.devices); err != nil {
 		log.Printf("推送设备落盘失败: %v", err)
 	}
 }

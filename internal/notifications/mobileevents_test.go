@@ -2,9 +2,13 @@ package notifications
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -15,6 +19,81 @@ func appendMobile(t *testing.T, feed *MobileEvents, keys []string, threadID, hos
 	t.Helper()
 	if err := feed.Append(keys, threadID, host, "标题", "正文", kind, provider); err != nil {
 		t.Fatalf("Append(%v) failed: %v", keys, err)
+	}
+}
+
+// Move the data directory away so saving fails even when tests run as root.
+// Restore the original ledger before retrying the exact same request.
+func retryMobileFeedChange(t *testing.T, feed *MobileEvents, change func() error) *MobileSnapshot {
+	t.Helper()
+	before, version := feed.Read(0, nil), feed.Version()
+	dir := filepath.Dir(feed.path)
+	offline := filepath.Join(t.TempDir(), "offline")
+	if err := os.Rename(dir, offline); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(); !errors.Is(err, os.ErrNotExist) || !strings.HasPrefix(err.Error(), "手机通知写入失败: ") {
+		t.Fatalf("missing directory: %v", err)
+	}
+	if got := feed.Read(0, nil); !reflect.DeepEqual(got, before) {
+		t.Errorf("failed save changed the feed: cursor=%d unread=%v seen=%v", got.Cursor, got.Unread, got.Seen)
+	}
+	if got := feed.Version(); got != version {
+		t.Errorf("failed save changed the waiter's version from %d to %d", version, got)
+	}
+	if err := os.Rename(offline, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := feed.Version(); got != version+1 {
+		t.Errorf("retry version=%d, want %d", got, version+1)
+	}
+	after := feed.Read(0, nil)
+	if disk := NewMobileEvents(dir).Read(0, nil); !reflect.DeepEqual(disk, after) {
+		t.Errorf("reloaded feed differs from retry: cursor=%d unread=%v seen=%v", disk.Cursor, disk.Unread, disk.Seen)
+	}
+	return after
+}
+
+func TestMobileAppendSaveFailureRetry(t *testing.T) {
+	feed := NewMobileEvents(t.TempDir())
+	appendMobile(t, feed, []string{"first"}, "thread", "local", "request", "codex")
+	after := retryMobileFeedChange(t, feed, func() error {
+		return feed.Append([]string{"next"}, "thread", "local", "标题", "正文", "completion", "zcode")
+	})
+	if after.Cursor != 2 || len(after.Events) != 2 || after.Unread["zcode"] != 2 {
+		t.Fatalf("retry cursor=%d events=%d unread=%v", after.Cursor, len(after.Events), after.Unread)
+	}
+}
+
+func TestMobileAcknowledgeSaveFailureRetry(t *testing.T) {
+	feed := NewMobileEvents(t.TempDir())
+	appendMobile(t, feed, []string{"first"}, "thread-1", "local", "request", "codex")
+	appendMobile(t, feed, []string{"second"}, "thread-2", "local", "request", "zcode")
+	stream := feed.Read(0, nil).StreamID
+	after := retryMobileFeedChange(t, feed, func() error {
+		return feed.Acknowledge("codex", stream, 2)
+	})
+	if after.Seen["codex"] != 2 || after.Unread["codex"] != 0 || after.Unread["zcode"] != 1 {
+		t.Fatalf("retry seen=%v unread=%v", after.Seen, after.Unread)
+	}
+}
+
+func TestMobileLedgerEncodingErrors(t *testing.T) {
+	push, feed, _ := mobilePushFixture(t, true)
+	feed.now, push.now = math.NaN, math.NaN
+	eventErr := feed.Append([]string{"event"}, "thread", "local", "标题", "正文", "request", "")
+	_, deviceErr := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o")
+	for prefix, err := range map[string]error{"手机通知编码失败: ": eventErr, "推送设备编码失败: ": deviceErr} {
+		var cause *json.UnsupportedValueError
+		if !errors.As(err, &cause) || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("expected %q with underlying JSON error, got %v", prefix, err)
+		}
+	}
+	if feed.Version() != 0 || feed.Read(0, nil).Cursor != 0 || len(push.DevicesJSON()) != 0 {
+		t.Fatal("encoding failure published a change")
 	}
 }
 
