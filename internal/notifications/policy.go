@@ -2,8 +2,10 @@ package notifications
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -32,13 +34,18 @@ func (m *PolicyManager) Snapshot() *jsoncompat.Object {
 func (m *PolicyManager) ReadSnapshot() (*jsoncompat.Object, error) {
 	policyMu.RLock()
 	defer policyMu.RUnlock()
-	return m.read()
+	policies, watches, err := m.read()
+	if err != nil {
+		return nil, err
+	}
+	applyLegacyWatches(policies, watches)
+	return policies, nil
 }
 
-func (m *PolicyManager) read() (*jsoncompat.Object, error) {
+func (m *PolicyManager) read() (*jsoncompat.Object, []legacyWatch, error) {
 	result, err := readNotificationObject(m.path())
 	if err != nil {
-		result = jsoncompat.NewObject()
+		return nil, nil, err
 	}
 	if _, ok := result.MustGet("requests").(bool); !ok {
 		result.Set("requests", true)
@@ -49,8 +56,71 @@ func (m *PolicyManager) read() (*jsoncompat.Object, error) {
 	if _, ok := result.MustGet("chats").(*jsoncompat.Object); !ok {
 		result.Set("chats", jsoncompat.NewObject())
 	}
-	return result, err
+	watches, err := readLegacyWatches(filepath.Join(m.DataDir, "notification-watches.json"))
+	return result, watches, err
 }
+
+type legacyWatch struct {
+	key        string
+	completion bool
+}
+
+func readLegacyWatches(path string) ([]legacyWatch, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	value, err := jsoncompat.Unmarshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("解析 %s: %w", path, err)
+	}
+	rows, ok := value.(*jsoncompat.Array)
+	if !ok {
+		return nil, fmt.Errorf("%s 顶层必须是数组", path)
+	}
+	watches := make([]legacyWatch, 0, len(rows.Items))
+	for i, item := range rows.Items {
+		row, ok := item.(*jsoncompat.Object)
+		if !ok {
+			return nil, fmt.Errorf("%s[%d] 必须是对象", path, i)
+		}
+		host, _ := row.MustGet("host").(string)
+		id, _ := row.MustGet("id").(string)
+		if host == "" || id == "" || strings.Contains(id, "|") {
+			return nil, fmt.Errorf("%s[%d] 聊天标识无效", path, i)
+		}
+		flag, present := row.Get("notifyOnCompletion")
+		completion, ok := flag.(bool)
+		if present && !ok {
+			return nil, fmt.Errorf("%s[%d].notifyOnCompletion 必须是布尔值", path, i)
+		}
+		watches = append(watches, legacyWatch{key: host + "|" + id, completion: completion})
+	}
+	return watches, nil
+}
+
+// Fill only absent choices in the read view. An explicit "inherit" survives,
+// and for duplicate watches the first matching Python row supplies both defaults.
+func applyLegacyWatches(policies *jsoncompat.Object, watches []legacyWatch) {
+	chats := policies.MustGet("chats").(*jsoncompat.Object)
+	for _, watch := range watches {
+		choices, _ := chats.MustGet(watch.key).(*jsoncompat.Object)
+		if choices == nil {
+			choices = jsoncompat.NewObject()
+			chats.Set(watch.key, choices)
+		}
+		if _, exists := choices.Get("requests"); !exists {
+			choices.Set("requests", true)
+		}
+		if _, exists := choices.Get("completion"); !exists {
+			choices.Set("completion", watch.completion)
+		}
+	}
+}
+
 func (m *PolicyManager) save(value *jsoncompat.Object) error {
 	if err := os.MkdirAll(m.DataDir, 0o700); err != nil {
 		return err
@@ -60,7 +130,7 @@ func (m *PolicyManager) save(value *jsoncompat.Object) error {
 func (m *PolicyManager) Defaults(value *jsoncompat.Object) (*jsoncompat.Object, error) {
 	policyMu.Lock()
 	defer policyMu.Unlock()
-	policies, readErr := m.read()
+	policies, _, readErr := m.read()
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -87,17 +157,17 @@ func (m *PolicyManager) Chat(host, id string, value *jsoncompat.Object) (*jsonco
 	}
 	policyMu.Lock()
 	defer policyMu.Unlock()
-	policies, readErr := m.read()
+	policies, watches, readErr := m.read()
 	if readErr != nil {
 		return nil, readErr
 	}
 	chats := policies.MustGet("chats").(*jsoncompat.Object)
 	key := host + "|" + id
-	choices, _ := chats.MustGet(key).(*jsoncompat.Object)
-	if choices == nil {
-		choices = jsoncompat.NewObject()
-	}
 	if value != nil {
+		choices, _ := chats.MustGet(key).(*jsoncompat.Object)
+		if choices == nil {
+			choices = jsoncompat.NewObject()
+		}
 		for _, key := range []string{"requests", "completion"} {
 			choice, ok := value.MustGet(key).(string)
 			if !ok || choice != "inherit" && choice != "on" && choice != "off" {
@@ -110,6 +180,8 @@ func (m *PolicyManager) Chat(host, id string, value *jsoncompat.Object) (*jsonco
 			return nil, err
 		}
 	}
+	applyLegacyWatches(policies, watches)
+	choices, _ := chats.MustGet(key).(*jsoncompat.Object)
 	requests, completion := effective(policies, choices)
 	result := jsoncompat.NewObject()
 	result.Set("available", len(Channels(ReadSettings(m.DataDir)).Keys()) > 0)
