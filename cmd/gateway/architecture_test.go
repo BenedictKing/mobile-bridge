@@ -87,24 +87,20 @@ func TestInternalPackageBoundaries(t *testing.T) {
 }
 
 func teamDependencyViolation(internalPrefix, dependency string) string {
-	reason := ""
+	if !strings.HasPrefix(dependency, internalPrefix) {
+		return ""
+	}
 	switch strings.TrimPrefix(dependency, internalPrefix) {
-	case "httpd":
-		reason = "HTTP adapters must implement Team ports"
-	case "service":
-		reason = "internal/service is a history-only test fixture"
-	case "notifications":
-		reason = "notification delivery must consume Team events"
+	case "acpruntime", "atomicfile", "jsoncompat", "runnotification", "submission", "swarmeval":
+		return ""
+	default:
+		return "internal/team imports " + dependency + ": add only after recording its domain contract"
 	}
-	if reason != "" {
-		return "internal/team imports " + dependency + ": " + reason
-	}
-	return ""
 }
 
 func TestTeamDependencyBoundary(t *testing.T) {
 	const prefix = "example/internal/"
-	for _, name := range []string{"httpd", "service", "notifications"} {
+	for _, name := range []string{"httpd", "service", "notifications", "model", "uploads"} {
 		if violation := teamDependencyViolation(prefix, prefix+name); violation == "" {
 			t.Errorf("internal/team import of %s must be rejected", name)
 		}
@@ -113,6 +109,9 @@ func TestTeamDependencyBoundary(t *testing.T) {
 		if violation := teamDependencyViolation(prefix, prefix+name); violation != "" {
 			t.Errorf("internal/team import of %s is allowed: %s", name, violation)
 		}
+	}
+	if violation := teamDependencyViolation(prefix, "github.com/google/uuid"); violation != "" {
+		t.Fatalf("external import should be handled by Go module contracts: %s", violation)
 	}
 }
 
