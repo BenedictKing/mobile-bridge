@@ -6,6 +6,10 @@ const T=window.demoText;
 const ids=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333'];
 const teamId='website-team',runId='run-2417';
 const now=Date.now();
+const projects=[
+ {key:'local|website',name:'website',cwd:'/projects/website',host:'local'},
+ {key:'local|ops',name:'ops',cwd:'/projects/ops',host:'local'}
+];
 const sessions=[
  {id:ids[0],host:'local',hostLabel:T('此电脑','This computer'),title:T('团队：首页改版排期','Team: homepage revision'),cwd:'/projects/website',projectName:'website',projectKey:'local|website',agent:'codex',recency:now-2*60000},
  {id:ids[1],host:'local',hostLabel:T('此电脑','This computer'),title:T('首页改版：导航与首屏','Homepage: navigation and hero'),cwd:'/projects/website',projectName:'website',projectKey:'local|website',agent:'claude',recency:now-38*60000},
@@ -73,8 +77,20 @@ window.fetch=async(input,options={})=>{
  const url=new URL(input,location.href),p=url.pathname,body=typeof options.body==='string'?JSON.parse(options.body):{},match=/sessions\/([^/]+)/.exec(p),id=match?.[1]||ids[0],m=meta.get(id)||meta.get(ids[0]);
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
  if(p==='/api/auth')return response({authenticated:true,csrf:'demo',instanceId:'demo',passwordless:false,transport:'poll',computer:{name:'demo · Mac',platform:'Darwin'}});
- if(p==='/api/projects')return response({projects:[{key:'local|website',name:'website',cwd:'/projects/website',host:'local'},{key:'local|ops',name:'ops',cwd:'/projects/ops',host:'local'}]});
- if(p==='/api/sessions'&&options.method==='POST'){const created=crypto.randomUUID();sessions.unshift({...sessions[0],id:created,title:body.title||T('新聊天','New chat')});meta.set(created,{...baseMeta(sessions[0]),requests:[],submissions:[]});rows.set(created,[]);return response({id:created,host:'local',message:T('聊天已创建','Chat created')});}
+ if(p==='/api/projects')return response({projects,codexCLISupported:true});
+ if(p==='/api/sessions'&&options.method==='POST'){
+  const project=projects.find(item=>item.key===body.project);
+  const cwd=body.cwd||project?.cwd;
+  if(!cwd)return unsupported();
+  const id=crypto.randomUUID(),executionTarget=body.execution==='cli'?'cli':'desktop';
+  const session={id,host:'local',hostLabel:T('此电脑','This computer'),agent:'codex',executionTarget,
+   title:body.title||T('新聊天','New chat'),cwd,projectKey:project?.key||'local|'+cwd,
+   projectName:project?.name||cwd.split(/[/\\]/).filter(Boolean).pop()||cwd,recency:Date.now()};
+  sessions.unshift(session);
+  meta.set(id,{...baseMeta(session),requests:[],submissions:[]});
+  rows.set(id,[]);
+  return response({...session,message:T('聊天已创建','Chat created')});
+ }
  if(p==='/api/sessions')return response({sessions:sessions.filter(session=>session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
  if(p==='/api/activity'){
   if(body.visible)unread.delete(body.visible.replace(/^local\|/,''));
