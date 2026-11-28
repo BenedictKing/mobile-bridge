@@ -3,12 +3,15 @@ package httpd
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/auth"
 	"github.com/BenedictKing/mobile-bridge/internal/jev"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -115,4 +118,96 @@ func TestACPActivityIncludesTurnAndPendingRequests(t *testing.T) {
 	if !strings.Contains(afterRead.Body.String(), `"pending": false`) {
 		t.Fatalf("read state missing from activity: %s", afterRead.Body.String())
 	}
+}
+
+func TestACPActivityPreservesReadStateAcrossRestartAndNativeReplay(t *testing.T) {
+	dir := t.TempDir()
+	ledger := filepath.Join(dir, "session-activity.json")
+	authenticator := auth.NewAuth(auth.Config{Mode: "none"})
+	token, session, err := authenticator.NewSession("127.0.0.1", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrf := session.MustGet("csrf").(string)
+	newGateway := func() *Server {
+		t.Helper()
+		server := New(authenticator, fsys{}, 8791, "instance")
+		server.Activity, err = LoadActivity(ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server
+	}
+	post := func(server *Server, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := featureRequest(server, token, csrf, http.MethodPost, path, body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body)
+		}
+		return response
+	}
+	before := newGateway()
+	if err := before.observeActivity(activityRows(
+		activityRow("viewed", "previous-live-73", "completed"),
+		activityRow("unviewed", "previous-live-19", "failed"),
+	), ""); err != nil {
+		t.Fatal(err)
+	}
+	post(before, "/api/sessions/viewed/read", `{}`)
+	server := newGateway()
+	manager := acpruntime.NewCommand(nil)
+	manager.Kind = "claude"
+	manager.NativeInterval = 5 * time.Millisecond
+	defer manager.Close()
+	var desktopFinished atomic.Bool
+	manager.NativeTranscript = func(id string) (*acpview.NativeSnapshot, error) {
+		builder := acpview.NewNativeBuilder(id)
+		builder.User("原生转录的问题")
+		if id != "in-flight" || desktopFinished.Load() {
+			builder.Agent("原生转录的回答")
+		}
+		return builder.Snapshot(false), nil
+	}
+	server.ACPAgents = map[string]*acpruntime.Manager{"claude": manager}
+	for _, id := range []string{"viewed", "unviewed", "old-history", "in-flight"} {
+		if _, err := manager.OpenHistory(id, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func(server *Server) map[string]*jsoncompat.Object {
+		t.Helper()
+		response := post(server, "/api/activity", `{"hosts":{"local":["viewed","unviewed","old-history","in-flight"]}}`)
+		value, err := jsoncompat.Unmarshal(response.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := map[string]*jsoncompat.Object{}
+		for _, item := range value.(*jsoncompat.Object).MustGet("sessions").(*jsoncompat.Array).Items {
+			row := item.(*jsoncompat.Object)
+			rows[row.MustGet("id").(string)] = row
+		}
+		return rows
+	}
+	rows := poll(server)
+	if rows["viewed"].MustGet("pending") != false || rows["unviewed"].MustGet("pending") != true ||
+		rows["unviewed"].MustGet("turnStatus") != "failed" || rows["old-history"].MustGet("pending") != nil ||
+		rows["in-flight"].MustGet("status") != "active" {
+		t.Fatalf("replay replaced persisted activity: %+v", rows)
+	}
+	// A visible chat can be outside the current page and still be marked read.
+	post(server, "/api/activity", `{"hosts":{},"visible":"local|unviewed"}`)
+	server.Activity, err = LoadActivity(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := poll(server)["unviewed"]; row.MustGet("pending") != false {
+		t.Fatalf("viewing a chat outside the list was not persisted: %s", jsoncompat.EncodeCompact(row))
+	}
+	desktopFinished.Store(true)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if row := poll(server)["in-flight"]; row.MustGet("pending") == true && row.MustGet("turnStatus") == "completed" {
+			return
+		}
+	}
+	t.Fatal("a native turn that finished after history loaded did not become unread")
 }

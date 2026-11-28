@@ -49,7 +49,10 @@ func LoadActivity(path string) (*activityStore, error) {
 func activityKey(host, id string) string { return host + "|" + id }
 
 func terminalActivityToken(row *jsoncompat.Object) string {
-	turnID, _ := row.MustGet("turnId").(string)
+	turnID, _ := row.MustGet("turnKey").(string)
+	if turnID == "" {
+		turnID, _ = row.MustGet("turnId").(string)
+	}
 	status, _ := row.MustGet("turnStatus").(string)
 	if turnID == "" || (status != "completed" && status != "failed" && status != "interrupted") {
 		return ""
@@ -71,6 +74,13 @@ func (s *Server) observeActivity(rows *jsoncompat.Array, visible string) error {
 		next[key] = entry
 	}
 	changed := false
+	// A visible chat can be offline or outside the list's current page.
+	if entry := next[visible]; entry != nil && entry.Pending {
+		copy := *entry
+		copy.Pending = false
+		next[visible] = &copy
+		changed = true
+	}
 	for _, item := range rows.Items {
 		row, _ := item.(*jsoncompat.Object)
 		if row == nil {
@@ -86,12 +96,6 @@ func (s *Server) observeActivity(rows *jsoncompat.Array, visible string) error {
 			if token := terminalActivityToken(row); token != "" {
 				if entry == nil || entry.Token != token {
 					entry = &activityEntry{Token: token, TurnStatus: status, Pending: key != visible}
-					next[key] = entry
-					changed = true
-				} else if key == visible && entry.Pending {
-					copy := *entry
-					copy.Pending = false
-					entry = &copy
 					next[key] = entry
 					changed = true
 				}

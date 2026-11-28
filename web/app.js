@@ -72,8 +72,8 @@ function bumpRecency(id,host,at=Date.now()){
   }
   listRows=sorted;renderList();
 }
-let activityBusy=false,listRevision=null;
-const fastModeControl=new FastModeControl({root:$('fast-mode-control'),input:$('fast-mode-enabled'),status:$('fast-mode-status')});
+let activityBusy=false,activityReadVisit=-1,listRevision=null;
+const fastModeControl=new FastModeControl({root:$('fast-mode-control'),input:$('fast-mode-enabled'),status:$('fast-mode-status'),canApply:canApplyModelSettings});
 let modelRequest=0,modelTarget=null,modelSaving=false;
 async function goalAction(action,payload) {
   const id=currentId,host=currentHost;
@@ -132,7 +132,17 @@ const attachments=new ChatAttachments({root:$('attachment-list'),button:$('attac
   const response=await BridgeConnection.request(sessionUrl(thread,'uploads/'+encodeURIComponent(id)+'/thumb',host)+'&width='+image.width+'&height='+image.height,{method:'POST',credentials:'same-origin',headers:{'Content-Type':image.mime,'X-CSRF-Token':csrf},body:image.data});
   const result=await response.json();if(!response.ok){if(response.status===401)showLogin();throw Error(result.error||t('缩略图生成失败'));}return result;
 },upload:uploadAttachmentWithRetry});
-function visibleChat(){return currentId&&!document.hidden&&$('app').classList.contains('chat-open')?chatKey():null;}
+function visibleChat(){return currentId&&state&&!state.loadingHistory&&!document.hidden&&!$('app').hidden&&$('app').classList.contains('chat-open')?chatKey():null;}
+function acknowledgeVisibleActivity(){
+  const key=visibleChat();if(!key)return;
+  const visit=openChatRequest,pending=sessionActivity.read(key);
+  if(visit!==activityReadVisit||pending){
+    activityReadVisit=visit;
+    // 直接打开或列表尚未轮询时，本地没有角标，仍要确认网关持久化的未查看状态。
+    api(sessionUrl(currentId,'read',currentHost),{}).catch(()=>{if(activityReadVisit===visit)activityReadVisit=-1;});
+  }
+  renderActivity();
+}
 // 只有真正的会话行带 data-id；项目团队入口复用 .session 外壳但没有自己的聊天，
 // chatKey() 会把它的空 id 兜底成当前打开的会话，于是把「运行中」标到团队卡上。
 function renderActivity(){for(const button of document.querySelectorAll('.session[data-id]')){
@@ -1264,7 +1274,10 @@ async function runComposerMaintenance(command){
   }finally{sending=false;syncSendButton();}
 }
 function usesDesktopRuntime(view){return view?.agent==='codex'&&(view.executionTarget||view.executionOwner)!=='cli';}
-function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';if($('model-dialog').open&&modelTarget===chatKey())fastModeControl.sync(view);if(visibleChat()){if(sessionActivity.read(chatKey()))api(sessionUrl(currentId,'read',currentHost),{}).catch(()=>{});renderActivity();}$('execution-host').textContent=view.host==='local'?t('在本机运行'):t('在 ')+(view.hostLabel||t('SSH 主机'))+t(' 运行');$('chat-title').textContent=view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');$('provider').textContent=[view.model,view.provider].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
+function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
+  if($('model-dialog').open&&modelTarget===chatKey()){fastModeControl.sync(view);syncModelSave();}
+  acknowledgeVisibleActivity();
+  $('execution-host').textContent=view.host==='local'?t('在本机运行'):t('在 ')+(view.hostLabel||t('SSH 主机'))+t(' 运行');$('chat-title').textContent=view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');$('provider').textContent=[view.model,view.provider].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
 const migrationText=migrationNotice(view.migration);$('notice').hidden=view.connected&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   // 运行中统一排队；需要立即执行时在排队消息中操作。
   renderExecutionState(view);
@@ -1974,33 +1987,54 @@ function startCatalog(){
   loadCatalogKind('models').catch(()=>{});
   resetSkillCatalog();loadSkills().catch(()=>{});
 }
-function renderEfforts(){const id=$('model-select').value;const models=Array.isArray(catalogData?.models)?catalogData.models:[];const model=models.find(m=>m.id===id);$('custom-model-label').hidden=id!=='__custom__';$('custom-model').required=id==='__custom__';const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','ultra']:['none','minimal','low','medium','high','xhigh','max','ultra'];$('effort-select').replaceChildren(...options.map(value=>new Option(value,value)));$('effort-select').value=options.includes(state?.effort)?state.effort:model?.defaultEffort||'medium';$('model-description').textContent=model?.description||t('自定义模型需要当前 API 服务支持。');fastModeControl.select(id);$('model-save').disabled=!state?.connected||!id;}
+function canApplyModelSettings(view){return !!view&&!view.readOnly&&(view.connected||view.agent==='codex'&&!usesDesktopRuntime(view));}
+function selectedModel(){const id=$('model-select').value;return id==='__custom__'?$('custom-model').value.trim():id;}
+function syncModelSave(){
+  $('model-save').disabled=modelSaving||modelTarget!==chatKey()||!canApplyModelSettings(state)||!selectedModel();
+}
+function renderEfforts(){
+  const id=$('model-select').value,model=catalogData.models?.find(m=>m.id===id);
+  const custom=id==='__custom__';$('custom-model-label').hidden=!custom;$('custom-model').required=custom;
+  const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','ultra']:['none','minimal','low','medium','high','xhigh','max','ultra'];
+  const effort=state?.effort||catalogResults.models?.currentEffort;
+  $('effort-select').replaceChildren(...options.map(value=>new Option(value,value)));
+  $('effort-select').value=[effort,model?.defaultEffort,'medium'].find(value=>options.includes(value))||options[0];
+  $('model-description').textContent=custom?t('自定义模型需要当前 API 服务支持。'):(model?.description||'');
+  fastModeControl.select(id);syncModelSave();
+}
 $('model-button').onclick=async()=>{
   const request=++modelRequest,target=chatKey();modelTarget=target;fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
-  $('model-error').textContent='';$('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-save').disabled=true;$('model-dialog').showModal();
+  $('model-error').textContent='';$('model-description').textContent='';$('custom-model-label').hidden=true;$('custom-model').required=false;
+  $('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-select').value='';syncModelSave();$('model-dialog').showModal();
+  let catalog;
   try{
-    const catalog=await loadCatalogKind('models');
+    catalog=await loadCatalogKind('models');
+  }catch(e){
     if(request!==modelRequest||target!==chatKey())return;
-    $('model-select').replaceChildren(...(catalog.modelSource==='api'?[new Option(t('请选择上游模型'),'')]:[]),...(Array.isArray(catalog.models)?catalog.models:[]).map(m=>new Option(m.name,m.id)),new Option(t('自定义模型…'),'__custom__'));
-    const current=state?.model||catalog.currentModel,models=Array.isArray(catalog.models)?catalog.models:[],known=models.some(m=>m.id===current);$('model-select').value=known?current:catalog.modelSource==='api'&&models.length?'':'__custom__';$('custom-model').value=current||'';
-    $('model-error').textContent=catalog.modelError?t(catalog.modelError):catalog.modelSource==='api'&&!known&&models.length?t('当前聊天模型不在上游列表中，请选择可用模型后应用。'):'';
-    catalog.kind='models';
-    fastModeControl.open(catalog,state,$('model-select').value);renderEfforts();
-  }catch(e){if(request===modelRequest&&target===chatKey())$('model-error').textContent=t(e.message);}
+    if(state?.agent!=='codex'){$('model-error').textContent=t(e.message);return;}
+    catalog={models:[],modelError:e.message};
+  }
+  if(request!==modelRequest||target!==chatKey())return;
+  const models=catalog.models,current=state?.model||catalog.currentModel||'';
+  $('model-select').replaceChildren(...models.map(m=>new Option(m.name||m.id,m.id)),new Option(t('自定义模型…'),'__custom__'));
+  $('model-select').value=models.some(m=>m.id===current)?current:'__custom__';$('custom-model').value=current;
+  $('model-error').textContent=catalog.modelError?t(catalog.modelError):'';
+  fastModeControl.open(catalog,state,$('model-select').value);renderEfforts();
 };
 $('model-select').onchange=renderEfforts;
+$('custom-model').oninput=syncModelSave;
 $('model-form').onsubmit=async event=>{
   event.preventDefault();if(modelSaving||modelTarget!==chatKey()||$('model-save').disabled)return;
   const request=modelRequest,target=currentId,host=currentHost;
-  const model=$('model-select').value==='__custom__'?$('custom-model').value.trim():$('model-select').value;
+  const model=selectedModel();if(!model||!canApplyModelSettings(state))return;
   const body={model,effort:$('effort-select').value,...fastModeControl.payload()};
   modelSaving=true;fastModeControl.setBusy(true);$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=true);$('model-save').disabled=true;$('model-error').textContent='';
   try{
     const result=await api(sessionUrl(target,'settings',host),body);
-    if(request===modelRequest&&chatKey(target,host)===chatKey()){$('model-dialog').close();toast(result.confirmed?t('桌面模型设置已同步'):t('桌面已接受设置，等待同步'));}
+    if(request===modelRequest&&chatKey(target,host)===chatKey()){$('model-dialog').close();toast(result.confirmed?t('模型设置已同步'):t('模型设置已接受，等待同步'));}
   }catch(e){if(request===modelRequest&&chatKey(target,host)===chatKey())$('model-error').textContent=t(e.message);}
-  finally{modelSaving=false;if(request===modelRequest){$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);fastModeControl.setBusy(false);$('model-save').disabled=!state?.connected;}}
+  finally{modelSaving=false;if(request===modelRequest){$('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);fastModeControl.setBusy(false);}syncModelSave();}
 };
 function skillSelectionLimit(){return state?.agent==='codex'||!state?8:1;}
 function selectSkill(id){

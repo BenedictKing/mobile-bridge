@@ -34,21 +34,23 @@ type Session struct {
 	Title       string
 	CreatedAtMs int64
 
-	mu              sync.Mutex
-	promptRunning   bool
-	promptDone      chan struct{}
-	pending         map[string]*jsoncompat.Object
-	pendingIDs      map[string]any
-	pendingKinds    map[string]string
-	responseUnknown map[string]bool
-	respondToAgent  func(any, any) error
-	changed         chan struct{}
-	closed          bool
-	active          bool
-	generation      uint64
-	sequence        int
-	configOptions   *jsoncompat.Array
-	modes           *jsoncompat.Object
+	mu               sync.Mutex
+	promptRunning    bool
+	promptDone       chan struct{}
+	pending          map[string]*jsoncompat.Object
+	pendingIDs       map[string]any
+	pendingKinds     map[string]string
+	responseUnknown  map[string]bool
+	respondToAgent   func(any, any) error
+	changed          chan struct{}
+	closed           bool
+	active           bool
+	generation       uint64
+	sequence         int
+	activityBaseline string
+	activityEpoch    string
+	configOptions    *jsoncompat.Array
+	modes            *jsoncompat.Object
 	// modeOptionID mirrors Manager.ModeOptionID: non-empty routes SetMode to
 	// that config option (dsh's collaboration_mode).
 	modeOptionID string
@@ -2593,7 +2595,11 @@ func (s *Session) recordUsage(sessionID string, used, size any) {
 // startNative wires optional persisted-store and retry-state pollers. They run
 // for the session's whole life and share one timer.
 func (m *Manager) startNative(session *Session) {
-	if m == nil || (m.Native == nil && m.RetryStatus == nil) || session == nil {
+	if m == nil || session == nil {
+		return
+	}
+	if m.Native == nil && m.RetryStatus == nil {
+		session.baselineActivity()
 		return
 	}
 	session.native = m.Native
@@ -2698,6 +2704,7 @@ func (m *Manager) startPoller(session *Session) {
 	// native conversation (title and settled tip included), not a replay.
 	session.syncNative()
 	session.syncRetry()
+	session.baselineActivity()
 	go session.followNative(stop)
 }
 

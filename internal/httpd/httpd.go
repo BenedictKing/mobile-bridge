@@ -819,29 +819,21 @@ func (h *handler) handleMethod(write bool) {
 					row.Set("connected", false)
 					row.Set("status", "unknown")
 					if session := manager.Get(id); session != nil {
-						row.Set("connected", true)
-						row.Set("status", "idle")
-						if recency := session.LastActivity(); recency > 0 {
-							row.Set("recency", jsoncompat.Num(int(recency)))
+						activity := session.Activity()
+						row.Set("connected", activity.Connected)
+						if activity.Connected {
+							row.Set("status", activity.Status)
 						}
-						snapshot := session.Snapshot()
-						if snapshot.MustGet("status") == "active" {
-							row.Set("status", "active")
+						if activity.Recency > 0 {
+							row.Set("recency", jsoncompat.Num(int(activity.Recency)))
 						}
-						if turns, ok := snapshot.MustGet("turns").(*jsoncompat.Array); ok && len(turns.Items) > 0 {
-							if turn, ok := turns.Items[len(turns.Items)-1].(*jsoncompat.Object); ok {
-								turnID, _ := turn.MustGet("id").(string)
-								turnStatus, _ := turn.MustGet("status").(string)
-								if turnID != "" {
-									row.Set("turnId", turnID)
-								}
-								if turnStatus != "" {
-									row.Set("turnStatus", turnStatus)
-								}
-							}
+						if activity.TurnID != "" {
+							row.Set("turnId", activity.TurnID)
+							row.Set("turnStatus", activity.TurnStatus)
+							row.Set("turnKey", activity.TurnKey)
 						}
-						if requests, ok := snapshot.MustGet("requests").(*jsoncompat.Array); ok && len(requests.Items) > 0 {
-							row.Set("pendingRequests", len(requests.Items))
+						if activity.PendingRequests > 0 {
+							row.Set("pendingRequests", activity.PendingRequests)
 						}
 					}
 					// Native-followed agents carry the real last-activity

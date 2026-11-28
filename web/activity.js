@@ -7,7 +7,7 @@ class SessionActivity {
     for(const row of rows){
       const key=this.id(row),previous=this.rows[key];
       if(!row.connected){
-        if(previous||row.pending)this.rows[key]={...previous,...row,offline:true};
+        if(previous||row.pending)this.rows[key]={...previous,...row,offline:true,pending:visible!==key&&row.pending};
         continue;
       }
       this.rows[key]={...previous,...row,offline:false,pendingRequests:row.pendingRequests||0};
@@ -37,7 +37,8 @@ class SessionActivity {
       const key=this.id(row);
       const pending=Number(row.pendingRequests||0)>0;
       const terminal=row.turnStatus==='completed'||row.turnStatus==='failed'||row.turnStatus==='interrupted';
-      const signature=terminal?(row.turnId||'')+':'+row.turnStatus:'';
+      const turn=row.turnKey||row.turnId;
+      const signature=terminal&&turn?turn+':'+row.turnStatus:'';
       const previous=this.localBaseline[key];
       this.localBaseline[key]={pending,signature};
       if(!previous||key===visible||!background)continue;

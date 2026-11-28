@@ -89,6 +89,38 @@ test('terminal turn badges use the gateway unread state without browser storage'
   }
 });
 
+test('opening loaded history acknowledges the gateway before the list has polled',async()=>{
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function visibleChat()'),end=source.indexOf('function renderActivity()',start);
+  const requests=[];
+  const context={currentId:'deep-linked',currentHost:'local',openChatRequest:1,activityReadVisit:-1,state:{loadingHistory:true},
+    $:()=>({hidden:false,classList:{contains:()=>true}}),document:{hidden:false},chatKey:()=> 'local|deep-linked',
+    sessionUrl:(id,action,host)=>`/api/sessions/${id}/${action}?host=${host}`,
+    api:async url=>{requests.push(url);if(requests.length===1)throw Error('offline');},
+    sessionActivity:new (require('../web/activity.js').SessionActivity)(),renderActivity:()=>{},
+  };
+  vm.runInNewContext(source.slice(start,end),context);
+  context.acknowledgeVisibleActivity();
+  assert.equal(requests.length,0);
+  context.state={connected:false};
+  context.document.hidden=true;context.acknowledgeVisibleActivity();
+  assert.equal(requests.length,0);
+  context.document.hidden=false;context.acknowledgeVisibleActivity();
+  assert.deepEqual(requests,['/api/sessions/deep-linked/read?host=local']);
+  await Promise.resolve();
+  context.acknowledgeVisibleActivity();context.acknowledgeVisibleActivity();
+  assert.equal(requests.length,2,'the failed write can retry; a successful visit writes once');
+});
+
+test('a persisted historical status without a turn does not trigger a new completion notification',()=>{
+  const {SessionActivity}=require('../web/activity.js');
+  const activity=new SessionActivity();
+  const row={id:'recent-chat',host:'local',notify:{completion:true}};
+  assert.deepEqual(activity.localNotifications([row],null,true),[]);
+  assert.deepEqual(activity.localNotifications([{...row,turnStatus:'completed',pending:false}],null,true),[]);
+  assert.equal(activity.localNotifications([{...row,turnId:'turn-1',turnKey:'fresh:turn-1',turnStatus:'completed'}],null,true).length,1);
+});
+
 test('session activity stays visible without an appearance toggle',()=>{
   const appearance=require('../web/presentation.js');
   assert.equal(appearance.normalize({showActivity:false}).showActivity,undefined);

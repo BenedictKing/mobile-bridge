@@ -2,6 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const {setImmediate:nextEvent}=require('node:timers/promises');
 
 // 假历史栈：back() 像浏览器一样异步派发 popstate，监听器支持 stopImmediatePropagation。
 const windowListeners=[],documentListeners=[];
@@ -39,7 +40,8 @@ require(path.join(__dirname,'..','web','modal-back.js'));
 // app.js 的路由监听在 modal-back 之后注册：记录哪些 popstate 漏到了路由。
 const routed=[];
 window.addEventListener('popstate',()=>routed.push(history.entries[history.index].url));
-const settle=()=>new Promise(resolve=>setTimeout(resolve,5));
+// close 和 popstate 通过 setImmediate 派发；跳过旧记录时会再排一次 back。
+async function settle(){await nextEvent();await nextEvent();}
 function reset(url='/'){history.entries=[{state:null,url}];history.index=0;routed.length=0;navigator.userActivation.isActive=true;}
 
 test('back gesture closes the open dialog instead of routing',async()=>{
