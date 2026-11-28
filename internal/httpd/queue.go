@@ -740,6 +740,9 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		return
 	}
 	defer unlock()
+	if s.hiddenSession(threadID) {
+		return
+	}
 	var first *submissionEntry
 	for _, entry := range s.Queue.threadEntries(threadID) {
 		// An uncertain earlier write is not proof that the writer is idle.
@@ -754,6 +757,9 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		return
 	}
 	resolution := s.resolveSubmissionThread(threadID)
+	if resolution.err == acpruntime.ErrSessionHidden {
+		return
+	}
 	if kind != "" && session != nil {
 		resolution = acpResolution{kind: kind, manager: resolution.manager, session: session}
 	}
@@ -1278,6 +1284,10 @@ func (h *handler) queueSendNow(threadID, submissionID string) {
 		return
 	}
 	resolution := h.server.resolveSubmissionThread(threadID)
+	if resolution.err == acpruntime.ErrSessionHidden {
+		h.fail(http.StatusNotFound, errorBody(resolution.err.Error()))
+		return
+	}
 	if !h.server.threadConnected(threadID, resolution) {
 		message := "会话尚未连接，请重新打开"
 		if resolution.manager == nil && h.server.Codex != nil {

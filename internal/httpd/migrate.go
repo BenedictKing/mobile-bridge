@@ -696,7 +696,7 @@ func (h *handler) handleMigrate(threadID string) {
 			if ok {
 				status = "abandoned"
 				if id != "" && target != nil {
-					target.Drop(id)
+					target.Drop(id, nil)
 				}
 			}
 		}

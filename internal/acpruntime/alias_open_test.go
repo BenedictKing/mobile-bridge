@@ -1,10 +1,12 @@
 package acpruntime
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,8 +240,116 @@ func TestDropPlaceholderRemovesBackendHandle(t *testing.T) {
 	if _, err := manager.Open(lazyPlaceholder, dir, 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	manager.Drop(lazyPlaceholder)
+	manager.Drop(lazyPlaceholder, nil)
 	if manager.Get(lazyPlaceholder) != nil || manager.Get(sessBackend) != nil {
 		t.Fatal("drop via placeholder left the backend-keyed handle alive")
+	}
+}
+
+func TestDropMaterializedSessionWithoutCreationRecord(t *testing.T) {
+	for _, id := range []string{lazyPlaceholder, sessBackend} {
+		t.Run(id, func(t *testing.T) {
+			dir := t.TempDir()
+			manager := newLazyManager(t, dir, false)
+			manager.Created = nil
+			t.Cleanup(manager.Close)
+			open := func(id string) *Session {
+				t.Helper()
+				session, err := manager.Open(id, dir, 3*time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return session
+			}
+			placeholder := open(lazyPlaceholder)
+			backend := open(sessBackend)
+			other := open("unrelated-session")
+			writeLazyMap(t, dir)
+
+			manager.Drop(id, nil)
+			if !placeholder.IsClosed() || !backend.IsClosed() {
+				t.Fatalf("Drop(%q) 后占位/后端句柄关闭状态为 %v/%v", id, placeholder.IsClosed(), backend.IsClosed())
+			}
+			if active := manager.Active(); len(active) != 1 || active[0] != other || other.IsClosed() {
+				t.Fatalf("Drop(%q) 后注册表应只保留无关会话", id)
+			}
+		})
+	}
+}
+
+func TestDropCommitsWhileFakeLoadIsInFlight(t *testing.T) {
+	for _, fails := range []bool{true, false} {
+		name := map[bool]string{true: "save fails", false: "save succeeds"}[fails]
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			manager := newLazyManager(t, dir, false)
+			t.Cleanup(manager.Close)
+			loaded, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			// NativeMeta runs after the fake process has acknowledged session/load.
+			manager.NativeMeta = func(string) (string, int64) {
+				close(loaded)
+				<-release
+				return "", 0
+			}
+			var hidden atomic.Bool
+			manager.SetHiddenLookup(func(string) bool { return hidden.Load() })
+			opened := make(chan *Session, 1)
+			go func() {
+				session, _ := manager.Open(lazyPlaceholder, dir, 3*time.Second)
+				opened <- session
+			}()
+			select {
+			case <-loaded:
+			case <-time.After(5 * time.Second):
+				t.Fatal("fake session/load did not complete")
+			}
+			writeLazyMap(t, dir)
+			if !manager.Knows(sessBackend) || manager.CwdFor(sessBackend) != dir {
+				t.Fatal("materialized in-flight open lost its owner or cwd")
+			}
+			saved, dropped := make(chan struct{}), make(chan error, 1)
+			saveErr := errors.New("storage failure")
+			go func() {
+				_, err := manager.Drop(sessBackend, func(...string) error {
+					hidden.Store(!fails)
+					close(saved)
+					if fails {
+						return saveErr
+					}
+					return nil
+				})
+				dropped <- err
+			}()
+			select {
+			case <-saved:
+			case <-time.After(5 * time.Second):
+				t.Fatal("hide waited for the blocked read before saving")
+			}
+			resume()
+			session, err := <-opened, <-dropped
+			if session == nil {
+				t.Fatal("the admitted read lost its loaded handle")
+			}
+			if fails {
+				if err != saveErr || manager.Peek(lazyPlaceholder) != session || session.IsClosed() {
+					t.Fatalf("save failure discarded the handle: %v", err)
+				}
+				if err := session.Prompt("仍可控制", 3*time.Second); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := session.Process.Request("test/fence", jsoncompat.NewObject(), 3*time.Second); err != nil {
+					t.Fatal(err)
+				}
+				if got := recordedLines(t, dir, "prompts.txt"); len(got) != 1 || got[0] != lazyPlaceholder {
+					t.Fatalf("fake prompt ids = %v", got)
+				}
+			} else if err != nil || !session.IsClosed() || manager.Peek(sessBackend) != nil {
+				t.Fatalf("committed hide retained the handle: %v", err)
+			} else if err := session.Process.Notify("test/fence", jsoncompat.NewObject()); err == nil {
+				t.Fatal("committed hide retained a writable process")
+			}
+		})
 	}
 }
