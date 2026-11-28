@@ -91,25 +91,23 @@ var settingsMu sync.RWMutex
 func ReadSettings(dataDir string) *jsoncompat.Object {
 	settingsMu.RLock()
 	defer settingsMu.RUnlock()
-	return readSettings(dataDir)
+	settings, _ := readSettings(dataDir)
+	return settings
 }
 
-func readSettings(dataDir string) *jsoncompat.Object {
+func readSettings(dataDir string) (*jsoncompat.Object, error) {
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		result.Set(pair[0].(string), pair[1])
 	}
-	if raw, err := os.ReadFile(settingsPath(dataDir)); err == nil {
-		if value, err := jsoncompat.Unmarshal(raw); err == nil {
-			if stored := objectOf(value); stored != nil {
-				for _, key := range stored.Keys() {
-					entry, _ := stored.Get(key)
-					result.Set(key, entry)
-				}
-			}
-		}
+	stored, err := readNotificationObject(settingsPath(dataDir))
+	if err != nil {
+		return result, err
 	}
-	return result
+	for _, key := range stored.Keys() {
+		result.Set(key, stored.MustGet(key))
+	}
+	return result, nil
 }
 
 // SaveSettings mirrors save_settings: merge into DEFAULTS keys, validate in
@@ -117,7 +115,10 @@ func readSettings(dataDir string) *jsoncompat.Object {
 func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object, error) {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	prior := readSettings(dataDir)
+	prior, err := readSettings(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		key := pair[0].(string)

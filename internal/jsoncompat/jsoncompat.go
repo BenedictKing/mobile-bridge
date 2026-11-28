@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,6 +90,8 @@ func Unmarshal(data []byte) (any, error) {
 	}
 	if _, err := decoder.Token(); err == nil {
 		return nil, fmt.Errorf("trailing data after JSON value")
+	} else if err != io.EOF {
+		return nil, err
 	}
 	return value, nil
 }
