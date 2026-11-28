@@ -57,7 +57,8 @@ const responseAnnotations=(row,text=row?.text)=>{
 const commandRow=row=>row.role==='activity'&&(/^(commandExecution|CommandExecution)$/.test(row.kind)||row.toolKind==='execute');
 const sleepRow=row=>row.role==='activity'&&row.kind==='sleep';
 const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
-const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row)||subagentRow(row));
+const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
+const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
 const maintenanceRow=row=>row.role==='activity'&&(row.kind==='gatewayMigration'||row.kind==='gatewayCompaction');
 const reasoningRow=row=>row.role==='activity'&&(row.kind==='reasoning'||row.kind==='agentThought');
@@ -157,10 +158,22 @@ const subagentLabel=row=>{
     description=parts.join(' · ');
   }
   let label=timelineText('子 Agent')+(description?' · '+description:'');
-  const status={inProgress:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
+  const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
   if(status)label+=' · '+timelineText(status);
   else if(row.status)label+=' · '+timelineText('状态待同步');
   return label;
+};
+const subagentPreview=(row,text)=>{
+  const full=String(text||''),source=String(row.subagentPrompt||'');
+  let index=source?full.indexOf(source):-1,partial=false;
+  if(index<0&&source){
+    index=full.indexOf(source.slice(0,Math.min(32,source.length)));
+    partial=index>=0&&source.startsWith(full.slice(index));
+  }
+  if(index<0||!partial&&full.slice(index,index+source.length)!==source)return{prompt:'',rest:full};
+  const before=full.slice(0,index).trimEnd(),after=partial?'':full.slice(index+source.length).trimStart();
+  const flattened=source.trim().replace(/\s+/g,' '),chars=[...flattened];
+  return{prompt:chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:before+(before&&after?'\n\n':'')+after};
 };
 
 // Heading label for one row; plan rows surface live completion counts.
@@ -209,7 +222,7 @@ class ChatTimeline {
     this.userIndex=null;
     this.initialTurnId=initialTurnId;
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();
-    this.toolBatches=new Set();this.toolBatchByRow=new Map();
+    this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentBatches=new Set();this.subagentBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
     this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
@@ -247,16 +260,43 @@ class ChatTimeline {
     this.showReasoning=showReasoning;this.showProcess=showProcess;
     const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key).row)),bottom=this.following;
     for(const [key,{node}] of this.nodes)node.hidden=!this.rowVisible(this.rows.get(key).row);
-    for(const batch of this.toolBatches)batch.node.hidden=!this.showProcess;
+    for(const batch of [...this.toolBatches,...this.subagentBatches])batch.node.hidden=!this.showProcess;
     this.restore(anchor,bottom);this.fillRecent();
   }
   syncNewer(){this.newer.hidden=this.following;if(this.following)this.newer.textContent=timelineText('跳转到最后 ↓');}
   jumpBottom(){this.viewport.scrollTop=this.viewport.scrollHeight;this.following=true;this.syncNewer();}
+  batchForRow(key){return this.toolBatchByRow.get(key)||this.subagentBatchByRow.get(key);}
+  arrangeRows(rows){
+    const flow=[],active=[],closed=new Map();
+    for(const row of rows){
+      if(activeSubagentRow(row))active.push(row);
+      else if(this.subagentAfter.has(row.key))closed.set(row.key,row);
+      else flow.push(row);
+    }
+    const placed=new Set(),placing=new Set();
+    const place=row=>{
+      if(placed.has(row.key)||placing.has(row.key))return;
+      placing.add(row.key);
+      const anchor=this.subagentAfter.get(row.key);
+      if(anchor&&closed.has(anchor))place(closed.get(anchor));
+      const index=anchor?flow.findIndex(item=>item.key===anchor):-1;
+      const insertion=anchor?(index<0?flow.length:index+1):0;
+      flow.splice(insertion,0,row);placed.add(row.key);placing.delete(row.key);
+    };
+    for(const row of closed.values())place(row);
+    return [...flow,...active];
+  }
+  trackSubagentTransition(previous,row){
+    if(!previous||!activeSubagentRow(previous)||activeSubagentRow(row)||this.subagentAfter.has(row.key))return;
+    const remaining=[...this.rows.values()].map(entry=>entry.row).filter(item=>item.key!==row.key);
+    const flow=this.arrangeRows(remaining).filter(item=>!activeSubagentRow(item));
+    this.subagentAfter.set(row.key,flow[flow.length-1]?.key??null);
+  }
   restore(anchor,bottom=false){
     if(this.abort.signal.aborted)return;
     if(this.viewportLocked){this.viewport.scrollTop=0;this.lastTop=0;this.anchor=null;this.following=true;return;}
     this.suppress=true;
-    const node=anchor&&(this.toolBatchByRow.get(anchor.key)?.node||this.nodes.get(anchor.key)?.node);
+    const node=anchor&&(this.batchForRow(anchor.key)?.node||this.nodes.get(anchor.key)?.node);
     if(bottom)this.jumpBottom();
     else if(node&&!node.hidden)this.viewport.scrollTop+=node.getBoundingClientRect().top-this.viewport.getBoundingClientRect().top-anchor.offset;
     this.lastTop=this.viewport.scrollTop;
@@ -286,7 +326,7 @@ class ChatTimeline {
   }
   async jumpToUser(key){
     const pages=!this.nodes.get(key)?await this.loadUntilKey(key):0;
-    const target=this.toolBatchByRow.get(key)?.node||this.nodes.get(key)?.node;
+    const target=this.batchForRow(key)?.node||this.nodes.get(key)?.node;
     // 跳到旧消息可能要翻最多 24 轮历史：给一句结果反馈，找不到也要说明，而不是静默无反应。
     if(!target){globalThis.BridgeFeedback?.ok('未找到该条消息，已加载可用历史');return;}
     if(pages)globalThis.BridgeFeedback?.ok('已加载历史消息并跳转');
@@ -391,7 +431,7 @@ class ChatTimeline {
     if(reset){this.deltaRecoveryState=null;this.deltaRecovery=null;}
     else if(!history&&this.deltaRecoveryState&&!this.deltaRecoveryState.applying)return this.recoverDelta({after:this.sequence,epoch:this.epoch,start:this.before||''},page.sequence);
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
     if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;this.renderMeta({...page.meta,files:[...this.files.values()]});}
     if(page.meta?.userIndex)this.userIndex=page.meta.userIndex;
@@ -400,6 +440,7 @@ class ChatTimeline {
     for(const row of page.rows){
       const previous=this.rows.get(row.key);
       if(previous&&previous.sequence>page.sequence)continue;
+      this.trackSubagentTransition(previous?.row,row);
       this.rows.set(row.key,{row,sequence:page.sequence});
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;
@@ -409,9 +450,10 @@ class ChatTimeline {
       if(old)old.node.replaceWith(node);
       this.nodes.set(row.key,{node,stamp});
     }
-    const ordered=[...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order);
+    const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     if(reset||history){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
-    this.syncToolCallBatches(ordered);
+    this.syncActivityBatches(ordered);
+    this.ensureSubagentDetails(ordered);
     this.renderTurnSummaries(ordered);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
@@ -457,8 +499,9 @@ class ChatTimeline {
     }
     // 纯文本追加沿用工具节点所在的位置。空思考首次有正文时才会改变批次边界。
     if((frame.rows||[]).some(delta=>reasoningRow(this.rows.get(delta.key).row))){
-      const ordered=[...this.rows.values()].map(entry=>entry.row).sort((a,b)=>a.order-b.order);
-      this.syncToolCallBatches(ordered);
+      const ordered=this.arrangeRows([...this.rows.values()].map(entry=>entry.row).sort((a,b)=>a.order-b.order));
+      this.syncActivityBatches(ordered);
+      this.ensureSubagentDetails(ordered);
       this.renderTurnSummaries(ordered);
     }
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
@@ -528,6 +571,9 @@ class ChatTimeline {
     const reasoning=reasoningRow(row);
     const body=document.createElement(activity&&!planEntries&&!reasoning?'pre':'div');
     body.className=activity?(planEntries?'activity-body plan-body':reasoning?'activity-body message-body reasoning-body':'activity-body'):'message-body';
+    const subagent=subagentRow(row),collapsed=subagent?document.createElement('div'):null,
+          promptPreview=subagent?document.createElement('div'):null,restPreview=subagent?document.createElement('div'):null;
+    if(subagent){collapsed.className='subagent-collapsed';promptPreview.className='subagent-prompt-preview';restPreview.className='subagent-rest';collapsed.append(promptPreview,restPreview);}
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
@@ -569,6 +615,9 @@ class ChatTimeline {
           const content=compactionContent(row,text);
           heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
           body.textContent=content.text;
+        }else if(subagent){
+          const preview=subagentPreview(row,text);promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
+          restPreview.textContent=preview.rest;restPreview.hidden=!preview.rest;body.textContent=text;
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;
@@ -588,7 +637,7 @@ class ChatTimeline {
       }catch(e){if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
-    more.onclick=load;node.append(body,more);paint();
+    more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,load);if(collapsed)node.append(collapsed);node.append(body,more);paint();
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       if((row.text||'').trim()){
@@ -643,7 +692,7 @@ class ChatTimeline {
       card.dataset.summary='1';
       card.dataset.turnId=String(turnId);
       card.open=expanded.has(String(turnId));
-      (this.toolBatchByRow.get(last.key)?.node||anchor).after(card);
+      (this.batchForRow(last.key)?.node||anchor).after(card);
     }
   }
   toolBatchLabel(rows){
@@ -651,45 +700,57 @@ class ChatTimeline {
     const status={inProgress:'处理中',completed:'已完成',failed:'运行失败',interrupted:'已中断'}[turnStatus]||'工具调用';
     return timelineText(status)+'（'+rows.length+' '+timelineText('次工具调用')+'）';
   }
-  syncToolCallBatches(ordered){
-    const oldByRow=this.toolBatchByRow;
-    this.toolBatchByRow=new Map();
-    const batches=new Set();
-    let run=[];
-    const flush=()=>{
-      if(run.length>=3){
+  subagentBatchLabel(rows){return timelineText('处理中')+'（'+rows.length+' '+timelineText('个子 Agent')+'）';}
+  syncActivityBatches(ordered){
+    const oldTools=this.toolBatchByRow,oldSubagents=this.subagentBatchByRow;
+    this.toolBatchByRow=new Map();this.subagentBatchByRow=new Map();
+    const toolBatches=new Set(),subagentBatches=new Set();
+    let toolRun=[],subagentRun=[];
+    const flushTools=()=>{
+      if(toolRun.length>=3){
         // 用任一重叠行找回原批次，向前补历史和向后追加都能保留展开状态。
-        const existing=run.map(row=>oldByRow.get(row.key)).find(batch=>batch&&!batches.has(batch));
-        const batch=existing||this.createToolBatch();
-        const latest=run[run.length-1];
-        const previousNodes=run.slice(0,-1).map(row=>this.nodes.get(row.key).node);
-        if(batch.previous.children.length!==previousNodes.length||previousNodes.some((node,i)=>batch.previous.children[i]!==node)){
-          batch.previous.replaceChildren(...previousNodes);
-        }
+        const existing=toolRun.map(row=>oldTools.get(row.key)).find(batch=>batch&&!toolBatches.has(batch));
+        const batch=existing||this.createToolBatch(),latest=toolRun[toolRun.length-1];
+        const previousNodes=toolRun.slice(0,-1).map(row=>this.nodes.get(row.key).node);
+        if(batch.previous.children.length!==previousNodes.length||previousNodes.some((node,i)=>batch.previous.children[i]!==node))batch.previous.replaceChildren(...previousNodes);
         const latestNode=this.nodes.get(latest.key).node;
         if(batch.latest.firstChild!==latestNode)batch.latest.replaceChildren(latestNode);
-        batch.rows=run;
-        batch.toggle.textContent=this.toolBatchLabel(run);
-        batch.node.dataset.key=latest.key;
-        batch.node.hidden=!this.showProcess;
-        for(const row of run)this.toolBatchByRow.set(row.key,batch);
-        batches.add(batch);
+        batch.rows=toolRun;batch.toggle.textContent=this.toolBatchLabel(toolRun);batch.node.dataset.key=latest.key;batch.node.hidden=!this.showProcess;
+        for(const row of toolRun)this.toolBatchByRow.set(row.key,batch);
+        toolBatches.add(batch);
       }
-      run=[];
+      toolRun=[];
     };
+    const flushSubagents=()=>{
+      if(subagentRun.length>=2){
+        const existing=subagentRun.map(row=>oldSubagents.get(row.key)).find(batch=>batch&&!subagentBatches.has(batch));
+        const batch=existing||this.createSubagentBatch(),latest=subagentRun[subagentRun.length-1];
+        const nodes=subagentRun.map(row=>this.nodes.get(row.key).node);
+        if(batch.items.children.length!==nodes.length||nodes.some((node,i)=>batch.items.children[i]!==node))batch.items.replaceChildren(...nodes);
+        batch.rows=subagentRun;batch.toggle.textContent=this.subagentBatchLabel(subagentRun);batch.node.dataset.key=latest.key;batch.node.hidden=!this.showProcess;
+        for(const row of subagentRun)this.subagentBatchByRow.set(row.key,batch);
+        subagentBatches.add(batch);
+      }
+      subagentRun=[];
+    };
+    const flush=()=>{flushTools();flushSubagents();};
     for(const row of ordered){
-      if(run.length&&run[0].turnId!==row.turnId)flush();
+      if(toolRun.length&&toolRun[0].turnId!==row.turnId||subagentRun.length&&subagentRun[0].turnId!==row.turnId)flush();
       if(reasoningRow(row)&&!row.text?.trim()&&!row.truncated)continue;
-      if(row.turnId&&!row.backgroundTask&&(toolRow(row)||row.role==='activity'&&row.kind==='fileChange')){
-        run.push(row);
+      if(row.turnId&&!row.backgroundTask&&activeSubagentRow(row)){
+        flushTools();subagentRun.push(row);
+      }else if(subagentRow(row))flush();
+      else if(row.turnId&&!row.backgroundTask&&(toolRow(row)||row.role==='activity'&&row.kind==='fileChange')){
+        flushSubagents();toolRun.push(row);
       }else flush();
     }
     flush();
-    for(const batch of this.toolBatches)if(!batches.has(batch))batch.node.remove();
-    this.toolBatches=batches;
+    for(const batch of this.toolBatches)if(!toolBatches.has(batch))batch.node.remove();
+    for(const batch of this.subagentBatches)if(!subagentBatches.has(batch))batch.node.remove();
+    this.toolBatches=toolBatches;this.subagentBatches=subagentBatches;
     let position=this.container.firstChild;
     for(const row of ordered){
-      const batch=this.toolBatchByRow.get(row.key);
+      const batch=this.batchForRow(row.key);
       if(batch&&row!==batch.rows[0])continue;
       const node=batch?batch.node:this.nodes.get(row.key).node;
       if(node===position)position=position.nextSibling;
@@ -714,6 +775,21 @@ class ChatTimeline {
     };
     node.append(toggle,previous,latest);
     return {node,toggle,previous,latest,rows:[]};
+  }
+  createSubagentBatch(){
+    const node=document.createElement('section');node.className='subagent-batch';
+    const toggle=document.createElement('button');toggle.type='button';toggle.className='subagent-batch-toggle';toggle.setAttribute('aria-expanded','false');
+    const items=document.createElement('div');items.className='subagent-batch-items';items.hidden=true;
+    const batch={node,toggle,items,rows:[]};
+    toggle.onclick=()=>{items.hidden=!items.hidden;toggle.setAttribute('aria-expanded',String(!items.hidden));if(!items.hidden)this.ensureSubagentDetails(batch.rows);};
+    node.append(toggle,items);
+    return batch;
+  }
+  ensureSubagentDetails(rows){
+    for(const row of rows){
+      if(!subagentRow(row)||!row.truncated||this.subagentBatchByRow.get(row.key)?.items.hidden)continue;
+      this.subagentLoaders.get(row.key)?.();
+    }
   }
   async fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;
@@ -758,8 +834,9 @@ class ChatTimeline {
       const attachment=node.querySelector('.timeline-attachments small.muted');
       if(attachment)attachment.textContent=timelineText('附件：')+row.attachments.map(a=>a.name||a.type).join('、');
     }
-    const ordered=[...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order);
+    const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch.rows);
+    for(const batch of this.subagentBatches)batch.toggle.textContent=this.subagentBatchLabel(batch.rows);
     this.renderTurnSummaries(ordered);this.renderUserJump(ordered,this.following);
     this.newer.textContent=timelineText(this.pendingRequests?'有待确认请求 ↓':'有新内容 ↓');
   }

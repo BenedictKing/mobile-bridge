@@ -1530,6 +1530,7 @@ const en={
   "开始压缩": "Start compaction",
   "已向进行中的对话补充指示": "Instructions added to the running conversation",
   "子 Agent": "Subagent",
+  "个子 Agent": "subagents",
   "子 Agent 工具调用": "Subagent tool call",
   "创建子 Agent": "Create subagent",
   "向子 Agent 补充指示": "Add instructions for subagent",
