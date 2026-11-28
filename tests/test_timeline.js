@@ -276,6 +276,26 @@ test('team conversations hide gateway protocol rows without hiding ordinary user
   timeline.dispose();
 });
 
+test('Codex control envelopes stay out of the timeline and user jump index',()=>{
+  const{timeline,ids}=setup();
+  const controls=[
+    '<codex_internal_context source="user_goal">\nUser set goal status: "active".\n</codex_internal_context>',
+    '<codex_internal_context source="goal">\nContinue working toward the active thread goal.',
+    '<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>',
+  ].map((text,index)=>({key:'control-'+index,role:'user',text,editable:true,order:index}));
+  assert.ok(controls.every(row=>timeline.rowVisible(row)===false));
+  const ordinary=[
+    {key:'after',role:'user',text:'<turn_aborted>\n协议示例\n</turn_aborted>\n请保留这段正文'},
+    {key:'mention',role:'user',text:'请解释 <codex_internal_context> 标签'},
+    {key:'assistant',role:'assistant',text:'<turn_aborted>助手正文</turn_aborted>'},
+  ];
+  assert.ok(ordinary.every(row=>timeline.rowVisible(row)===true));
+  timeline.userIndex=[...controls,...ordinary.slice(0,2)];
+  timeline.renderUserJump(ordinary);
+  assert.deepEqual(ids['user-jump-list'].children.map(button=>button.dataset.key),['after','mention']);
+  timeline.dispose();
+});
+
 test('user jump click scrolls to the message and scroll tracking updates the active item',()=>{
   const{timeline,ids}=setup();
   const first=addUser(timeline,ids,'u1','第一条',120),second=addUser(timeline,ids,'u2','第二条',500);
@@ -476,6 +496,28 @@ test('truncated annotations remain raw until all detail pages arrive, then updat
   assert.equal(ids['user-jump-list'].children[0].children[1].textContent,'不需要');
   timeline.read=async()=>({key:row.key,version:'v1',offset:0,text:raw,next:null});
   assert.equal(await timeline.fullText(row),raw);assert.equal(row.text,raw.slice(0,cut));timeline.dispose();
+});
+
+test('Codex error envelopes render their readable message without raw JSON',()=>{
+  const rendered=[],{timeline}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});
+  const upstream='All upstream channels are currently unavailable, url: http://127.0.0.1:3399/v1/responses';
+  const nested='The encrypted content could not be verified. [trace_id=abc code=30000]';
+  const rows=[
+    {key:'outer',role:'error',text:JSON.stringify({message:'unexpected status 503 Service Unavailable: '+upstream,codex_error_info:{http_connection_failed:{http_status_code:503}}})},
+    {key:'nested',role:'error',text:JSON.stringify({message:JSON.stringify({error:{code:'invalid_request_unclassified',message:nested}}),codex_error_info:'other'})},
+  ];
+  for(const row of rows){
+    const node=timeline.renderRow(row,false);
+    assert.equal(node.children[0].textContent,'执行错误');
+    assert.equal(node.className,'message timeline-row error');
+  }
+  assert.deepEqual(rendered,['unexpected status 503 Service Unavailable: '+upstream,nested]);
+  assert.ok(rendered.every(text=>!text.includes('codex_error_info')&&!text.includes('http_status_code')));
+  for(const [index,text] of ['普通执行错误','{"message":','{"codex_error_info":"other"}'].entries()){
+    timeline.renderRow({key:'fallback-'+index,role:'error',text},false);
+    assert.equal(rendered.at(-1),text);
+  }
+  timeline.dispose();
 });
 
 test('Kimi background task notifications render as notices instead of user prompts',()=>{

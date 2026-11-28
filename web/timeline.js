@@ -6,6 +6,25 @@ const timelineText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(s
 const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall|collabAgentToolCall)$/;
 // userIndex contains only user rows and omits role, so recognize its protocol entries by prefix too.
 const internalTeamProtocolRow=row=>(row?.role==='user'||row?.role==null)&&/^\s*\[(?:Team delegation|Team context|Team review|Team historical issue routing|Team issue routing|Team account quotas|Team background tasks)\]/i.test(String(row.text||''));
+// Codex 的目标续跑与中断提醒是模型输入，不是用户发言；闭合标签后另有正文时不作隐藏。
+const codexControlRow=(row,text=row?.text)=>{
+  if(row?.role!=='user'&&row?.role!=null)return false;
+  const match=String(text||'').match(/^\s*<(codex_internal_context|turn_aborted)\b[^>]*>([\s\S]*?)(?:<\/\1>\s*)?$/);
+  return !!match&&!match[2].includes('</'+match[1]+'>');
+};
+// Codex 错误可能把上游 error.message 再编码进外层 message，只提取已有文本，不猜测其他字段。
+const codexErrorText=text=>{
+  let value;try{value=JSON.parse(text);}catch{return text;}
+  if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.message!=='string')return text;
+  let message=value.message;
+  for(let depth=0;depth<2;depth++){
+    let nested;try{nested=JSON.parse(message);}catch{break;}
+    const next=nested?.error?.message??nested?.message;
+    if(typeof next!=='string'||!next.trim())break;
+    message=next;
+  }
+  return message;
+};
 // Kimi 把后台任务事件作为 origin=task 的回合注入，正文是 <notification …> 包裹的纯文本。
 // 按系统通知展示：不当作用户发言，不进入跳转列表，也不提供编辑/分支。
 // 截断预览可能缺少闭合标签，因此只要求开头是通知且闭合标签之后没有其他正文。
@@ -215,6 +234,7 @@ class ChatTimeline {
   capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
   setViewportLocked(locked){this.viewportLocked=!!locked;if(this.viewportLocked){this.viewport.scrollTop=0;this.lastTop=0;this.anchor=null;this.following=true;}}
   rowVisible(row){
+    if(codexControlRow(row))return false;
     if(this.hideInternalTeamMessages&&internalTeamProtocolRow(row))return false;
     if(row.backgroundTask)return true;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
@@ -250,7 +270,7 @@ class ChatTimeline {
     const merged=new Map();
     if(this.userIndex)for(const entry of this.userIndex)merged.set(entry.key,entry);
     for(const row of ordered)if(row.role==='user')merged.set(row.key,row);
-    const rows=[...merged.values()].filter(row=>!taskNotice(row)&&(!this.hideInternalTeamMessages||!internalTeamProtocolRow(row)));
+    const rows=[...merged.values()].filter(row=>!codexControlRow(row)&&!taskNotice(row)&&(!this.hideInternalTeamMessages||!internalTeamProtocolRow(row)));
     this.userJump.hidden=!rows.length;this.userJumpCount.textContent=rows.length?String(rows.length):'';
     this.userJumpList.replaceChildren();this.userJumpButtons.clear();
     for(const [index,row] of rows.entries()){
@@ -549,7 +569,7 @@ class ChatTimeline {
           const content=compactionContent(row,text);
           heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
           body.textContent=content.text;
-        }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));
+        }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
