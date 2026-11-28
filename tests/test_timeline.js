@@ -11,12 +11,25 @@ class FakeClassList{
 }
 class FakeNode{
   constructor(tag='div'){
-    this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.className='';this.classList=new FakeClassList(this);
+    this.tagName=tag.toUpperCase();this.children=[];this.parentNode=null;this.dataset={};this.className='';this.classList=new FakeClassList(this);
     this.attributes={};this.style={};this.hidden=false;this.textContent='';this.scrollTop=0;this.scrollHeight=2000;this.clientHeight=600;
     this.rect={top:100,bottom:700};this.listeners=new Map();
   }
-  append(...nodes){this.children.push(...nodes);}
-  replaceChildren(...nodes){this.children=nodes;}
+  get firstChild(){return this.children[0]||null;}
+  get nextSibling(){if(!this.parentNode)return null;return this.parentNode.children[this.parentNode.children.indexOf(this)+1]||null;}
+  append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
+  insertBefore(node,before){
+    if(node===before)return node;
+    node.remove?.();
+    const index=before==null?-1:this.children.indexOf(before);
+    this.children.splice(index<0?this.children.length:index,0,node);
+    if(typeof node!=='string')node.parentNode=this;
+    return node;
+  }
+  replaceChildren(...nodes){for(const child of this.children)if(typeof child!=='string')child.parentNode=null;this.children=[];this.append(...nodes);}
+  remove(){if(!this.parentNode)return;const index=this.parentNode.children.indexOf(this);if(index>=0)this.parentNode.children.splice(index,1);this.parentNode=null;}
+  replaceWith(node){if(!this.parentNode)return;this.parentNode.insertBefore(node,this);this.remove();}
+  after(...nodes){if(!this.parentNode)return;let next=this.nextSibling;for(const node of nodes){this.parentNode.insertBefore(node,next);next=node.nextSibling;}}
   querySelector(){return null;}
   querySelectorAll(){return [];}
   addEventListener(type,handler){this.listeners.set(type,handler);}
@@ -334,7 +347,7 @@ test('jumping to an unloaded prompt pages history until the node exists',async()
   timeline.read=async()=>({epoch:'e1',sequence:2,before:'b0',hasMore:false,meta:{},
     rows:[{key:'u-old',role:'user',text:'很早的一条消息',order:0}]});
   const originalRender=timeline.renderRow.bind(timeline);
-  timeline.renderRow=(row,open)=>{const node=originalRender(row,open);if(row.key==='u-old')node.rect={top:300,bottom:380};return node;};
+  timeline.renderRow=(row,open)=>{const node=originalRender(row,open);if(row.key==='u-old')node.getBoundingClientRect=()=>({top:300-ids.timeline.scrollTop,bottom:380-ids.timeline.scrollTop});return node;};
   await timeline.jumpToUser('u-old');
   assert.ok(timeline.nodes.has('u-old'),'paged row not loaded');
   assert.equal(ids.timeline.scrollTop,188,'viewport did not scroll to the row');
@@ -592,6 +605,96 @@ test('command rows are collapsed to an accessible status and expand to full text
     assert.equal(opened.open,true,'redraw preserves an open command');
     timeline.dispose();
   }
+});
+
+test('consecutive tool calls collapse into a live batch with the latest call visible',()=>{
+  const{timeline,ids}=setup();timeline.fillRecent=()=>{};
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[1,2,3].map((index)=>({
+    key:'tool-'+index,version:'v1',role:'activity',kind:'toolCall',title:'Read: file-'+index+'.go',text:'content '+index,
+    turnId:'turn-1',turnStatus:'inProgress',order:index,
+  }))},true);
+
+  let batch=ids.messages.children[0],batchState=timeline.toolBatches.values().next().value;
+  assert.equal(batch.className,'tool-call-batch');
+  assert.equal(batchState.toggle.textContent,'处理中（3 次工具调用）');
+  assert.equal(batch.dataset.key,'tool-3');
+  assert.equal(batchState.previous.hidden,true);
+  assert.equal(batchState.latest.children[0].dataset.key,'tool-3');
+  assert.equal(batchState.latest.children[0].tagName,'DETAILS');
+  assert.equal(batchState.latest.children[0].children[0].textContent,'Read');
+
+  batchState.toggle.onclick();
+  assert.equal(batchState.previous.hidden,false);
+  assert.equal(batchState.toggle.attributes['aria-expanded'],'true');
+  assert.equal(batchState.previous.children.length,2);
+
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[{
+    key:'tool-4',version:'v1',role:'activity',kind:'toolCall',title:'Edit: file-4.go',text:'content 4',
+    turnId:'turn-1',turnStatus:'completed',order:4,
+  }]});
+  assert.equal(ids.messages.children[0],batch);
+  assert.equal(batchState.toggle.textContent,'已完成（4 次工具调用）');
+  assert.equal(batchState.toggle.attributes['aria-expanded'],'true','live updates preserve the expanded batch');
+  assert.equal(batchState.previous.children.length,3);
+  assert.equal(batchState.latest.children[0].dataset.key,'tool-4');
+  timeline.applyDelta({epoch:'e',sequence:3,rows:[{key:'tool-4',prevVersion:'v1',version:'v2',append:' delta'}]});
+  assert.equal(batchState.latest.children[0].children[1].textContent,'content 4 delta');
+  timeline.setVisibility({showReasoning:true,showProcess:false});
+  assert.equal(batchState.node.hidden,true,'process visibility hides the whole batch');
+  timeline.setVisibility({showReasoning:true,showProcess:true});
+  assert.equal(batchState.node.hidden,false,'restoring process visibility reveals the batch');
+  timeline.dispose();
+});
+
+test('tool-call batches do not cross turns or include calls separated by a message',()=>{
+  const{timeline,ids}=setup();timeline.fillRecent=()=>{};
+  const rows=[
+    {key:'a1',turnId:'turn-a',order:1},{key:'a2',turnId:'turn-a',order:2},
+    {key:'b1',turnId:'turn-b',order:3},{key:'b2',turnId:'turn-b',order:4},
+    {key:'message',role:'assistant',text:'阶段说明',order:5},
+    {key:'b3',turnId:'turn-b',order:6},{key:'b4',turnId:'turn-b',order:7},{key:'b5',turnId:'turn-b',order:8},
+  ].map(row=>row.key==='message'?row:{
+    ...row,role:'activity',kind:'toolCall',title:'Read: '+row.key,text:row.key,turnStatus:'completed',
+  });
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
+
+  assert.equal(timeline.toolBatches.size,1);
+  const batch=timeline.toolBatches.values().next().value;
+  assert.deepEqual(batch.rows.map(row=>row.key),['b3','b4','b5']);
+  assert.equal(batch.toggle.textContent,'已完成（3 次工具调用）');
+  timeline.dispose();
+});
+
+test('history pagination extends a tool-call batch without dropping its latest row',()=>{
+  const{timeline,ids}=setup();timeline.fillRecent=()=>{};
+  const tool=index=>({key:'tool-'+index,role:'activity',kind:'toolCall',title:'Read: '+index,text:'content '+index,
+    turnId:'turn-1',turnStatus:'completed',order:index});
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[tool(3),tool(4),tool(5)]},true);
+  const first=timeline.toolBatches.values().next().value;
+  first.toggle.onclick();
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[tool(1),tool(2)]},false,true);
+  assert.equal(first.previous.hidden,false);
+
+  assert.equal(ids.messages.children.length,1);
+  const batch=timeline.toolBatches.values().next().value;
+  assert.equal(batch.toggle.textContent,'已完成（5 次工具调用）');
+  assert.deepEqual(batch.rows.map(row=>row.key),['tool-1','tool-2','tool-3','tool-4','tool-5']);
+  assert.equal(batch.latest.children[0].dataset.key,'tool-5');
+  timeline.dispose();
+});
+
+test('Codex history groups commands and file edits across empty reasoning until its text arrives',()=>{
+  const {timeline,ids}=setup();
+  const rows=['commandExecution','reasoning','storedToolEvent','fileChange'].map((kind,index)=>({
+    key:String(index),kind,role:'activity',turnId:'t',order:index,version:'v1',text:kind==='reasoning'?'':'detail',
+  }));
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
+  const visible=()=>ids.messages.children.filter(node=>!node.hidden);
+  assert.equal(visible().length,1);
+  assert.equal(visible()[0].children[2].firstChild.dataset.kind,'fileChange');
+  timeline.applyDelta({epoch:'e',sequence:2,rows:[{key:'1',prevVersion:'v1',version:'v2',append:'有新思路'}]});
+  assert.deepEqual(visible().map(node=>node.dataset.key),['0','1','2','3']);
+  timeline.dispose();
 });
 
 test('command CSS hides all body preview and keeps non-command activities unchanged',()=>{
