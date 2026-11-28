@@ -2,8 +2,8 @@ package acpview
 
 import "github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 
-// NativeSnapshot is one read of an agent's own session store (ZCode's SQLite
-// state): the visible conversation as view-shaped turns plus the session
+// NativeSnapshot is one read of an agent's own session store:
+// the visible conversation as view-shaped turns plus the session
 // title. It is applied wholesale so the view never has to reconcile two
 // sources by message id.
 type NativeSnapshot struct {
@@ -13,6 +13,15 @@ type NativeSnapshot struct {
 	Turns  []*jsoncompat.Object
 	// TurnOrigins preserves provider provenance in turn order for reconciliation.
 	TurnOrigins []string
+}
+
+// LastTurnInProgress reports whether the final entry in the native snapshot is running.
+func (s *NativeSnapshot) LastTurnInProgress() bool {
+	if s == nil || len(s.Turns) == 0 {
+		return false
+	}
+	last := s.Turns[len(s.Turns)-1]
+	return last != nil && last.MustGet("status") == "inProgress"
 }
 
 // ApplyNative replaces the visible turns with a native snapshot and mirrors

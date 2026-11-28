@@ -81,7 +81,7 @@ func (r *TranscriptSource) load(sessionID string, force bool) (*acpview.NativeSn
 		return nil, err
 	}
 	r.signatures[sessionID] = signature
-	r.pending[sessionID] = nativeHistoryActive(snapshot)
+	r.pending[sessionID] = snapshot.LastTurnInProgress()
 	return snapshot, nil
 }
 
@@ -304,12 +304,4 @@ func applyKimiLoopEvent(builder *acpview.NativeBuilder, value any) {
 		failed, _ := event.MustGet("isError").(bool)
 		builder.ToolResult(id, event.MustGet("result"), failed)
 	}
-}
-
-func nativeHistoryActive(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	status, _ := snapshot.Turns[len(snapshot.Turns)-1].MustGet("status").(string)
-	return status == "inProgress"
 }

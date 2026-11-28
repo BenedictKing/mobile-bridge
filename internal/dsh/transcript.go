@@ -118,7 +118,7 @@ func (r *Reader) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 	}
 	r.mu.Lock()
 	r.signatures[sessionID] = signature
-	r.pending[sessionID] = lastTurnInProgress(snapshot)
+	r.pending[sessionID] = snapshot.LastTurnInProgress()
 	r.mu.Unlock()
 	return snapshot, nil
 }
@@ -523,14 +523,6 @@ func attachmentPath(root, attachmentID string) string {
 		return ""
 	}
 	return path
-}
-
-func lastTurnInProgress(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	status, _ := snapshot.Turns[len(snapshot.Turns)-1].MustGet("status").(string)
-	return status == "inProgress"
 }
 
 func nativeTurn(turn *transcriptTurn, status string) *jsoncompat.Object {

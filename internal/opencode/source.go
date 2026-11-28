@@ -126,7 +126,7 @@ func (s *Source) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 		return nil, err
 	}
 	s.signatures[sessionID] = signature
-	s.pending[sessionID] = nativeActive(snapshot)
+	s.pending[sessionID] = snapshot.LastTurnInProgress()
 	return snapshot, nil
 }
 
@@ -269,12 +269,4 @@ func applyPart(builder *acpview.NativeBuilder, part *jsoncompat.Object) {
 			builder.ToolResult(id, state.MustGet("content"), status == "error")
 		}
 	}
-}
-
-func nativeActive(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	status, _ := snapshot.Turns[len(snapshot.Turns)-1].MustGet("status").(string)
-	return status == "inProgress"
 }

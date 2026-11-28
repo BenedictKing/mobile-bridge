@@ -72,7 +72,7 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 		}
 		selected = snapshot
 		selectedSignature = signature
-		selectedPending = nativeHistoryActive(snapshot)
+		selectedPending = snapshot.LastTurnInProgress()
 	}
 	if selected == nil {
 		return nil, nil
@@ -185,12 +185,4 @@ func applyAssistant(builder *acpview.NativeBuilder, content any) {
 			builder.Tool(id, name, block.MustGet("input"))
 		}
 	}
-}
-
-func nativeHistoryActive(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	status, _ := snapshot.Turns[len(snapshot.Turns)-1].MustGet("status").(string)
-	return status == "inProgress"
 }

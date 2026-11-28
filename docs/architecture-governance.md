@@ -126,7 +126,8 @@ Web / Android / iOS → 网关 HTTP API → 会话执行方、账本与历史存
 | 高 | 继续为经核实的 HTTP、Team、运行时和前端依赖方向增加自动化边界检查。 |
 | 已完成 | Web 团队画布直接使用 `team.js` 的 Run 终态集合；Node 画布测试显式注入 fixture，生成副本已同步。 |
 | 已完成 | Team 验证命令的退出码由 `VerifyResult.ExitStatus` 解释。Run 列表、详情和目标证据复用它；目标验收继续单独检查工作区版本绑定。 |
-| 中 | 按实际调用检查 ACP 历史解析、配置和存储公共设施中可安全合并的实现。 |
+| 已完成 | 七个原生历史读取器共用 `acpview.NativeSnapshot.LastTurnInProgress`。Claude 后台任务、ZCode 静默超时、各 provider 的读取缓存继续由原适配器负责。 |
+| 中 | 核对配置和存储公共设施的调用方、失败语义与可合并的实现。 |
 
 ## 批次记录
 

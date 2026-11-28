@@ -183,7 +183,7 @@ func (s *Source) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 		return nil, err
 	}
 	s.signatures[sessionID] = signature
-	s.pending[sessionID] = lastTurnInProgress(snapshot)
+	s.pending[sessionID] = snapshot.LastTurnInProgress()
 	return snapshot, nil
 }
 
@@ -412,10 +412,8 @@ func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage
 		status := turnStatus(turn, usages[turn.id], index == len(turns)-1)
 		snapshot.Turns = append(snapshot.Turns, turnObject(turn, status))
 	}
-	if stale && len(snapshot.Turns) > 0 {
-		if last := snapshot.Turns[len(snapshot.Turns)-1]; turnStatusOf(last) == "inProgress" {
-			last.Set("status", "interrupted")
-		}
+	if stale && snapshot.LastTurnInProgress() {
+		snapshot.Turns[len(snapshot.Turns)-1].Set("status", "interrupted")
 	}
 	if len(snapshot.Turns) > 0 {
 		if plan := planRow(todos); plan != nil {
@@ -426,21 +424,6 @@ func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage
 		}
 	}
 	return snapshot
-}
-
-func turnStatusOf(turn *jsoncompat.Object) string {
-	if turn == nil {
-		return ""
-	}
-	status, _ := turn.MustGet("status").(string)
-	return status
-}
-
-func lastTurnInProgress(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	return turnStatusOf(snapshot.Turns[len(snapshot.Turns)-1]) == "inProgress"
 }
 
 func currentTurn(turns []*nativeTurn, turnID string) *nativeTurn {
