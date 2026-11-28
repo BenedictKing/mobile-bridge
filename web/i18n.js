@@ -1266,6 +1266,8 @@ const en={
   "请先打开此团队的主控聊天": "Open this team's lead chat first",
   "旧 Run 已取消，但空白主控创建失败：": "The old run was cancelled, but creating a fresh lead session failed: ",
   "压缩请求可能已送达，请检查聊天记录后再重试。": "The compaction request may have been delivered. Check the chat before retrying.",
+  "原生压缩的加密上下文已失效，正在自动改用网关转录压缩": "Native compaction failed because its encrypted context became invalid. Switching to gateway transcript compaction…",
+  "自动网关压缩未能完成，请在聊天详情中重试": "Automatic gateway compaction did not complete. Retry in chat details.",
   "返回": "Back",
   "未知的迁移范围": "Unknown migration scope",
   "已迁移到 ": "Migrated to ",

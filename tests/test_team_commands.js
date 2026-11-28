@@ -12,7 +12,7 @@ function extract({team=false,defaultCompact}={}){
   const end=source.indexOf('function compactGateway',start);
   assert.ok(start>=0&&end>start,'composer command block not found in app.js');
   const context={t:value=>value,currentId:'chat',compactChat:{busy:false},currentTeam:team,state:{id:'chat',agent:'kimi',agents:[{kind:'kimi'}]},window:{BridgePresentation:{defaultCompact:()=>defaultCompact}}};
-  vm.runInNewContext(source.slice(start,end)+'\nthis.composerCommandRows=composerCommandRows;this.parseTeamCommand=parseTeamCommand;this.parseCompactCommand=parseCompactCommand;this.parsePlainCommand=parsePlainCommand;this.parseMigrateCommand=parseMigrateCommand;this.runMigrateCommand=runMigrateCommand;this.runGatewayCompact=runGatewayCompact;this.transcriptMaintenanceAvailable=transcriptMaintenanceAvailable;this.compactAvailable=compactAvailable;this.resolveDefaultCompact=resolveDefaultCompact;this.defaultCompactPreference=defaultCompactPreference;this.nativeCompactPrompt=nativeCompactPrompt;',context);
+  vm.runInNewContext(source.slice(start,end)+'\nthis.composerCommandRows=composerCommandRows;this.parseTeamCommand=parseTeamCommand;this.parseCompactCommand=parseCompactCommand;this.parsePlainCommand=parsePlainCommand;this.parseMigrateCommand=parseMigrateCommand;this.runMigrateCommand=runMigrateCommand;this.runGatewayCompact=runGatewayCompact;this.transcriptMaintenanceAvailable=transcriptMaintenanceAvailable;this.compactAvailable=compactAvailable;this.resolveDefaultCompact=resolveDefaultCompact;this.defaultCompactPreference=defaultCompactPreference;this.nativeCompactPrompt=nativeCompactPrompt;this.nativeCompactionDetails=nativeCompactionDetails;this.recoverNativeCompaction=recoverNativeCompaction;',context);
   return context;
 }
 const same=(actual,expected)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected);
@@ -37,6 +37,31 @@ test('bare /compress follows the configured default level',()=>{
   // 显式范围始终覆盖默认档；未知默认档回退 main。
   same(extract({defaultCompact:'bare'}).parseCompactCommand('/compress full'),{kind:'native',scope:'full'});
   same(extract({defaultCompact:'nope'}).defaultCompactPreference(),'main');
+});
+
+test('encrypted native compaction automatically recovers once with equivalent gateway settings',async()=>{
+  const flow=extract(),turnId='01a22136-aaaa-7df3-bd8c-e1f08612a78d';
+  const recovery={turnId,requestId:turnId,prompt:flow.nativeCompactPrompt('main','继续补测试')};
+  same(flow.nativeCompactionDetails(recovery),{scope:'main',instructions:'继续补测试',id:turnId});
+  same(flow.nativeCompactionDetails({...recovery,prompt:'/compact'}),{scope:'main',instructions:'',id:turnId});
+
+  const calls=[],messages=[];
+  flow.toast=message=>messages.push(message);
+  flow.runGatewayCompact=async(...args)=>{calls.push(args);return true;};
+  const view={id:'chat',nativeCompactionRecovery:recovery};
+  assert.equal(await flow.recoverNativeCompaction(view),true);
+  assert.equal(await flow.recoverNativeCompaction(view),false,'重复渲染不得再次创建目标');
+  same(calls,[['main','继续补测试',turnId]]);
+  assert.match(messages[0],/自动改用网关转录压缩/);
+});
+
+test('failed automatic gateway recovery does not retry in a loop',async()=>{
+  const flow=extract(),turnId='01a22136-bbbb-7df3-bd8c-e1f08612a78d';
+  let calls=0;flow.toast=()=>{};flow.runGatewayCompact=async()=>{calls++;return false;};
+  const view={id:'chat',nativeCompactionRecovery:{turnId,requestId:turnId,prompt:flow.nativeCompactPrompt('latest','')}};
+  assert.equal(await flow.recoverNativeCompaction(view),false);
+  assert.equal(await flow.recoverNativeCompaction(view),false);
+  assert.equal(calls,1);
 });
 
 test('native compaction appends optional instructions without changing the bare prompt',()=>{

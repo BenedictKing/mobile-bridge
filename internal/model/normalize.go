@@ -257,12 +257,52 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 	}
 	view.Set("goal", jsoncompat.Clone(goal))
 	view.Set("turns", result)
+	if recovery := nativeCompactionRecovery(result); recovery != nil {
+		view.Set("nativeCompactionRecovery", recovery)
+	}
 	view.Set("requests", PendingRequests(state))
 	view.Set("historyComplete", historyComplete)
 	if usage := normalizeTokenUsage(state); usage != nil {
 		view.Set("usage", usage)
 	}
 	return view
+}
+
+func nativeCompactionRecovery(turns *jsoncompat.Array) *jsoncompat.Object {
+	if turns == nil || len(turns.Items) == 0 {
+		return nil
+	}
+	turn := obj(turns.Items[len(turns.Items)-1])
+	if turn == nil || turn.MustGet("status") != "failed" {
+		return nil
+	}
+	failure := strings.ToLower(string(jsoncompat.EncodeCompact(turn.MustGet("error"))))
+	if !strings.Contains(failure, "encrypted content") ||
+		(!strings.Contains(failure, "could not be verified") &&
+			!strings.Contains(failure, "could not be decrypted") &&
+			!strings.Contains(failure, "could not be parsed")) {
+		return nil
+	}
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	if messages == nil {
+		return nil
+	}
+	for index := len(messages.Items) - 1; index >= 0; index-- {
+		message := obj(messages.Items[index])
+		if message == nil || message.MustGet("role") != "user" {
+			continue
+		}
+		prompt := strings.TrimSpace(jsoncompat.PyStr(message.MustGet("text")))
+		if prompt != "/compact" && !strings.HasPrefix(prompt, "/compact ") {
+			continue
+		}
+		recovery := jsoncompat.NewObject()
+		recovery.Set("turnId", turn.MustGet("id"))
+		recovery.Set("requestId", turn.MustGet("id"))
+		recovery.Set("prompt", prompt)
+		return recovery
+	}
+	return nil
 }
 
 func normalizeTokenUsage(state *jsoncompat.Object) *jsoncompat.Object {

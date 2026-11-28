@@ -8,6 +8,41 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/timeline"
 )
 
+func TestNativeCompactionEncryptedFailureExposesLatestRecovery(t *testing.T) {
+	failed := normalizeFixture(t, `{
+		"turnId":"01a22136-aaaa-7df3-bd8c-e1f08612a78d",
+		"status":"failed",
+		"error":{"message":"The encrypted content gAAA...FS8= could not be verified. Reason: Encrypted content could not be decrypted or parsed."},
+		"items":[{"id":"compact","type":"userMessage","content":[{"type":"text","text":"/compact 保留主要历史、当前目标、关键决策和最新结果，重点压缩执行过程与工具输出。\n\n压缩完成后，请按以下用户指示继续：\n继续补测试"}]}]
+	}`)
+	state := jsoncompat.NewObject()
+	state.Set("turns", &jsoncompat.Array{Items: []any{failed}})
+	view := NormalizeState(state, true)
+	recovery := obj(view.MustGet("nativeCompactionRecovery"))
+	if recovery == nil || recovery.MustGet("turnId") != failed.MustGet("turnId") ||
+		recovery.MustGet("requestId") != failed.MustGet("turnId") ||
+		!strings.Contains(recovery.MustGet("prompt").(string), "继续补测试") {
+		t.Fatalf("原生压缩恢复标记错误: %s", jsoncompat.EncodeCompact(view))
+	}
+
+	completed := normalizeFixture(t, `{"turnId":"later","status":"completed","items":[{"id":"answer","type":"agentMessage","text":"后续已成功"}]}`)
+	state.Set("turns", &jsoncompat.Array{Items: []any{failed, completed}})
+	if got := NormalizeState(state, true).MustGet("nativeCompactionRecovery"); got != nil {
+		t.Fatalf("较早失败不应触发恢复: %s", jsoncompat.EncodeCompact(got))
+	}
+
+	failed.Set("error", normalizeFixture(t, `{"message":"ordinary failure"}`))
+	state.Set("turns", &jsoncompat.Array{Items: []any{failed}})
+	if got := NormalizeState(state, true).MustGet("nativeCompactionRecovery"); got != nil {
+		t.Fatalf("普通压缩错误不应触发加密恢复: %s", jsoncompat.EncodeCompact(got))
+	}
+	failed.Set("error", normalizeFixture(t, `{"message":"The encrypted content could not be decrypted or parsed"}`))
+	failed.Set("items", &jsoncompat.Array{Items: []any{normalizeFixture(t, `{"id":"ordinary","type":"userMessage","content":[{"type":"text","text":"继续"}]}`)}})
+	if got := NormalizeState(state, true).MustGet("nativeCompactionRecovery"); got != nil {
+		t.Fatalf("非压缩回合不应触发恢复: %s", jsoncompat.EncodeCompact(got))
+	}
+}
+
 func TestContextCompactionUsesCompletionFlagAndParentTurn(t *testing.T) {
 	for _, scenario := range []struct {
 		name, turn, fields, status, label string
