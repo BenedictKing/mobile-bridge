@@ -440,9 +440,10 @@ func applyServeFlags(args []string) error {
 }
 
 func configureClaudeTranscript(manager *acpruntime.Manager, root, mediaDir string) {
-	reader := claude.TranscriptReader(root, mediaDir)
-	manager.Native = reader
-	manager.NativeTranscript = reader
+	reader := claude.NewTranscriptReader(root, mediaDir)
+	manager.Native = reader.Load
+	manager.NativeTranscript = reader.Load
+	manager.NativeReset = reader.Reset
 }
 
 func runGateway(args []string) {
@@ -915,7 +916,9 @@ func runGateway(args []string) {
 			return codebuddy.ListSessions(home)
 		}
 		manager.NativeListExclusive = true
-		manager.NativeTranscript = codebuddy.TranscriptReader(home)
+		cbReader := codebuddy.NewTranscriptReader(home)
+		manager.NativeTranscript = cbReader.Load
+		manager.NativeReset = cbReader.Reset
 		// CodeBuddy CLI writes session-meta on every session/load, so the
 		// startup preload restamped the recent chats as just-used after each
 		// restart. The transcript's last message/tool event time is the real

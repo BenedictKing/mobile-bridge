@@ -32,13 +32,38 @@ type historyReader struct {
 
 // TranscriptReader loads Claude's persisted main-chain events without starting
 // claude-agent-acp. A nil snapshot means the file is unchanged or has no turns.
+//
+// Deprecated: use NewTranscriptReader to also obtain Reset for NativeReset wiring.
 func TranscriptReader(root string, mediaDirs ...string) func(string) (*acpview.NativeSnapshot, error) {
+	return NewTranscriptReader(root, mediaDirs...).load
+}
+
+// NewTranscriptReader returns a reader whose Load and Reset methods can be
+// wired to manager.NativeTranscript and manager.NativeReset respectively.
+// Without Reset, a session closed by the idle sweeper and then re-opened will
+// hit the unchanged-signature cache and report "未找到可读取的原生会话历史".
+func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 	reader := &historyReader{index: &transcriptIndex{root: root},
 		signatures: map[string][2]int64{}, pending: map[string]bool{}}
 	if len(mediaDirs) > 0 {
 		reader.mediaDir = mediaDirs[0]
 	}
-	return reader.load
+	return reader
+}
+
+// Load is the exported entry point for manager.NativeTranscript / manager.Native.
+func (r *historyReader) Load(sessionID string) (*acpview.NativeSnapshot, error) {
+	return r.load(sessionID)
+}
+
+// Reset clears the per-session signature cache so the next Load re-reads the
+// file unconditionally. Required for manager.NativeReset: without it a session
+// removed from m.sessions by the idle sweeper will return nil on re-open.
+func (r *historyReader) Reset(sessionID string) {
+	r.mu.Lock()
+	delete(r.signatures, sessionID)
+	delete(r.pending, sessionID)
+	r.mu.Unlock()
 }
 
 func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) {

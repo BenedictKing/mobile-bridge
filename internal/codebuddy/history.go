@@ -30,10 +30,32 @@ type historyReader struct {
 
 // TranscriptReader loads CodeBuddy's message transcripts without starting the
 // CLI. Newer meta-only copies never hide a copy that contains real turns.
+//
+// Deprecated: use NewTranscriptReader to also obtain Reset for NativeReset wiring.
 func TranscriptReader(home string) func(string) (*acpview.NativeSnapshot, error) {
-	reader := &historyReader{index: &transcriptIndex{root: ProjectsDir(home)},
+	return NewTranscriptReader(home).load
+}
+
+// NewTranscriptReader returns a reader whose Load and Reset methods can be
+// wired to manager.NativeTranscript and manager.NativeReset respectively.
+func NewTranscriptReader(home string) *historyReader {
+	return &historyReader{index: &transcriptIndex{root: ProjectsDir(home)},
 		signatures: map[string]string{}, pending: map[string]bool{}}
-	return reader.load
+}
+
+// Load is the exported entry point for manager.NativeTranscript / manager.Native.
+func (r *historyReader) Load(sessionID string) (*acpview.NativeSnapshot, error) {
+	return r.load(sessionID)
+}
+
+// Reset clears the per-session signature cache so the next Load re-reads the
+// file unconditionally. Required for manager.NativeReset: without it a session
+// removed from m.sessions by the idle sweeper will return nil on re-open.
+func (r *historyReader) Reset(sessionID string) {
+	r.mu.Lock()
+	delete(r.signatures, sessionID)
+	delete(r.pending, sessionID)
+	r.mu.Unlock()
 }
 
 func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) {
