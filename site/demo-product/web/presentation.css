@@ -949,7 +949,7 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 
 /* 用户消息定位统一悬浮在聊天区域右上角，不再挤占手机输入区上方空间。 */
 .chat{position:relative}
-.user-jump{position:absolute;z-index:4;top:76px;right:max(16px,env(safe-area-inset-right));display:block;width:auto;max-width:min(320px,calc(100% - 32px));max-height:calc(100% - 84px);margin:0;border:1px solid var(--line);border-radius:var(--r-md);background:color-mix(in srgb,var(--raised) 94%,transparent);box-shadow:var(--shadow-2);color:var(--muted);font-size:12px;overflow:hidden}
+.user-jump{position:absolute;z-index:4;top:8px;right:max(16px,env(safe-area-inset-right));display:block;width:auto;max-width:min(320px,calc(100% - 32px));max-height:calc(100% - 16px);margin:0;border:1px solid var(--line);border-radius:var(--r-md);background:color-mix(in srgb,var(--raised) 94%,transparent);box-shadow:var(--shadow-2);color:var(--muted);font-size:12px;overflow:hidden}
 .user-jump[open]{align-self:stretch}
 .user-jump>summary{display:flex;align-items:center;gap:8px;min-height:40px;padding:9px 12px;cursor:pointer;list-style-position:inside;color:var(--text);font-weight:600;white-space:nowrap}
 .user-jump-count{margin-left:auto;color:var(--muted);font-size:11px;font-weight:400}
@@ -961,7 +961,7 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 .user-jump-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 大屏用户消息定位悬浮在会话右侧，保持原有阅读布局。 */
 @media(min-width:721px){
-  .user-jump{position:absolute;z-index:4;top:76px;right:14px;width:210px;max-height:calc(100% - 250px);margin:0}
+  .user-jump{position:absolute;z-index:4;top:8px;right:14px;width:210px;margin:0}
   .user-jump:not([open]){width:auto;max-height:none}
   .user-jump-list{max-height:min(48vh,460px)}
   .user-jump-item{min-height:36px}

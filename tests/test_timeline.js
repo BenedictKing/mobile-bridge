@@ -318,9 +318,11 @@ test('user jump click scrolls to the message and scroll tracking updates the act
 });
 
 test('user jump floats at the top right on phones and large screens',()=>{
+  const html=readFileSync(require.resolve('../web/index.html'),'utf8');
+  assert.match(html,/<div class="timeline-shell">\s*<details id="user-jump"/);
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.chat\{position:relative\}/);
-  assert.match(css,/\.user-jump\{position:absolute;z-index:4;top:76px;right:max\(16px,env\(safe-area-inset-right\)\)/);
+  assert.match(css,/\.user-jump\{position:absolute;z-index:4;top:8px;right:max\(16px,env\(safe-area-inset-right\)\)/);
   assert.match(css,/\.user-jump\{[^}]*margin:0/);
   assert.match(css,/\.composer\{position:relative;padding:6px 0 max\(8px,env\(safe-area-inset-bottom\)\)/);
   assert.match(css,/\.composer-options\.is-open\{display:grid\}/);

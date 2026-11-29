@@ -242,7 +242,7 @@ test('hidden projects stay out of reloaded local lists without hiding remote pat
 
 test('working status sits top left and Goal sits bottom left above the timeline',()=>{
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
-  const shell=html.match(/<div class="timeline-shell">[\s\S]*?<details id="user-jump"/)[0];
+  const shell=html.match(/<div class="timeline-shell">[\s\S]*?<form id="composer"/)[0];
   assert(shell.indexOf('id="timeline"')<shell.indexOf('class="timeline-overlay"'));
   assert(shell.indexOf('class="timeline-overlay"')<shell.indexOf('id="working"'));
   assert(shell.indexOf('id="working"')<shell.indexOf('id="newer"'));

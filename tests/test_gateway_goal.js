@@ -111,6 +111,7 @@ function goalComposer({active=false,host='local'}={}){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const goalStart=source.indexOf('function parseGoalCommand'),goalEnd=source.indexOf('function compactInstructions',goalStart);
   const submitStart=source.indexOf("$('composer').onsubmit="),submitEnd=source.indexOf("$('message').onkeydown",submitStart);
+  const steerGuard=source.slice(source.indexOf('function canSteerCurrentTurn('),source.indexOf('function syncSendButton()'));
   const nodes={composer:new Node('form'),message:new Node('textarea'),'work-mode':new Node('select'),'send-mode':new Node('select'),send:new Node('button'),'send-error':new Node()};
   nodes['work-mode'].option=Object.assign(new Node('option'),{disabled:active,hidden:false});nodes['send-mode'].value='send';
   const values=new Map(),calls=[],drafts=new ComposerDrafts(new MemoryStorage(),'instance');
@@ -119,14 +120,14 @@ function goalComposer({active=false,host='local'}={}){
     sending:false,currentId:'chat',currentHost:host,currentTeam:null,state:{host,status:active?'active':'idle',capabilities:['goals'],goalRuntimeAvailable:true},
     closeSkillSuggestions(){},parseCompactCommand:()=>null,parseMigrateCommand:()=>null,attachments:{ready:()=>true,ids:()=>[],setLocked(){},clear(){}},
     invalidSkills:new Set(),selectedSkills:new Set(),sessionStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},
-    workModes:{selection:null,value:()=>nodes['work-mode'].value,render(){},submitted(){}},
+    workModes:{selection:null,value:mode=>mode==='steer'?null:nodes['work-mode'].value,render(){},submitted(){}},
     chatKey:()=> host+'|chat',sessionUrl:()=> '/api/sessions/chat/send?host='+host,uuid:()=> 'request-1',
     composerDrafts:drafts,
     saveDraft(){return drafts.save('chat',host,{text:nodes.message.value,selectionStart:0,selectionEnd:0,workMode:nodes['work-mode'].value,skills:[]});},
     api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},toast(){},syncSendButton(){},
   };
   context.window.BridgePendingCommands=new PendingCommands(new MemoryStorage(),context.sessionStorage);
-  vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+source.slice(submitStart,submitEnd),context);
+  vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+steerGuard+'\n'+source.slice(submitStart,submitEnd),context);
   return{nodes,calls,context};
 }
 
@@ -213,7 +214,7 @@ test('pending goal creation cannot be dismissed before confirmation',()=>{
 function maintenanceComposer(command,run){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const helperStart=source.indexOf('async function runComposerMaintenance'),helperEnd=source.indexOf('function renderState',helperStart);
-  const submitStart=source.indexOf('function syncSendButton()'),submitEnd=source.indexOf("$('message').onkeydown",submitStart);
+  const submitStart=source.indexOf('function canSteerCurrentTurn('),submitEnd=source.indexOf("$('message').onkeydown",submitStart);
   const nodes={composer:new Node('form'),message:new Node('textarea'),'work-mode':new Node('select'),'send-mode':new Node('select'),send:new Node('button'),'send-label':new Node('span'),'send-error':new Node()};
   const values=new Map([['draft:local|chat','/migrate kimi']]),toasts=[];
   const context={
@@ -287,4 +288,19 @@ test('running composer sends through the queue without a send-mode menu',async()
   assert.equal(html.includes('id="send-menu-button"'),false);
   assert.equal(html.includes('id="send-mode-menu"'),false);
   assert.match(html,/<span id="send-label">发送<\/span>/);
+});
+
+test('explicit steer sends to a live Codex turn and keeps a disconnected draft',async()=>{
+  const {nodes,calls,context}=goalComposer({active:true});
+  Object.assign(context.state,{agent:'codex',connected:false,executionOwner:'desktop',capabilities:['steer']});
+  nodes.message.value='补充本轮';
+  const event={preventDefault(){},submitter:{id:'steer-current'}};
+  await nodes.composer.onsubmit(event);
+  assert.equal(calls.length,0);
+  assert.equal(nodes.message.value,'补充本轮');
+  context.state.connected=true;
+  await nodes.composer.onsubmit(event);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].body.mode,'steer');
+  assert.ok(!calls[0].body.workMode);
 });

@@ -33,7 +33,7 @@ function setup({text='检查登录流程',directory=teams,request,send,queue=fal
     teamRequest:async path=>request?request(path):{teams:directory},
     api:async(path,body)=>{calls.push({path,body});return send?send(path,body):{status:'accepted',inputId:body.id,teamId:'project-team'};},
   };
-  const syncStart=source.indexOf('function syncSendButton(){'),syncEnd=source.indexOf("$('composer').onsubmit=",syncStart);
+  const syncStart=source.indexOf('function canSteerCurrentTurn('),syncEnd=source.indexOf("$('composer').onsubmit=",syncStart);
   const start=source.indexOf('let teamDispatchSource='),end=source.indexOf('function createTeamDashboardShell',start);
   assert.ok(syncStart>=0&&syncEnd>syncStart&&start>=0&&end>start);
   vm.runInNewContext(source.slice(syncStart,syncEnd)+'\n'+source.slice(start,end),context);

@@ -85,3 +85,34 @@ func TestSessionStoreHistoryGuardsAndParsesRollout(t *testing.T) {
 		t.Fatalf("unexpected history: %s", jsoncompat.EncodeCompact(history))
 	}
 }
+
+func TestSharedDaemonUserThreadDiscovery(t *testing.T) {
+	home := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(home, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, originator TEXT, source TEXT, thread_source TEXT, updated_at INTEGER DEFAULT 0);
+		INSERT INTO threads (id, originator, source, thread_source) VALUES
+		('human', 'mobile_bridge', 'vscode', 'user'),
+		('review', 'mobile_bridge', 'vscode', 'guardian_review'),
+		('child', 'mobile_bridge', 'vscode', 'subagent'),
+		('nested', 'mobile_bridge', '{"subagent":"review"}', 'user'),
+		('unknown', 'mobile_bridge', 'vscode', NULL),
+		('foreign', 'other', 'vscode', 'user')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewSessionStore(home)
+	rows, err := store.List("", 10, 0, false)
+	if err != nil || len(rows) != 1 || rows[0].MustGet("id") != "human" {
+		t.Fatalf("shared daemon list = %v, %v", rows, err)
+	}
+	for _, id := range []string{"human", "review", "child", "nested", "unknown", "foreign"} {
+		_, err := store.Get(id)
+		if (err == nil) != (id == "human") {
+			t.Errorf("Get(%q) returned %v", id, err)
+		}
+	}
+}

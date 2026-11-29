@@ -198,6 +198,10 @@ func listPlan(columns map[string]bool, query string, limit, offset int, archived
 	}
 	if columns["originator"] {
 		owner := "originator IN (" + userFacingOriginators + ")"
+		if columns["thread_source"] {
+			owner += " OR (originator = ? AND thread_source = 'user')"
+			args = append(args, sharedBridgeOriginator)
+		}
 		if columns["source"] {
 			owner += " OR (originator IS NULL AND source IN (" + userFacingSources + "))"
 		}
@@ -261,13 +265,14 @@ func (s *SessionStore) Get(threadID string) (*jsoncompat.Object, error) {
 func userFacingRow(object *jsoncompat.Object) (*jsoncompat.Object, error) {
 	originator, _ := object.MustGet("originator").(string)
 	source, _ := object.MustGet("source").(string)
-	if !userFacingThread(originator, source) {
+	threadSource, _ := object.MustGet("thread_source").(string)
+	if !userFacingThread(originator, source, threadSource) {
 		return nil, errors.New("不是用户会话")
 	}
 	if sourceText, ok := object.MustGet("source").(string); ok && strings.Contains(sourceText, `"subagent"`) {
 		return nil, errors.New("不是用户会话")
 	}
-	if threadSource, ok := object.MustGet("thread_source").(string); ok && threadSource == "subagent" {
+	if threadSource == "subagent" {
 		return nil, errors.New("不是用户会话")
 	}
 	return object, nil
@@ -280,9 +285,14 @@ const userFacingOriginators = "'Codex Desktop', 'codex_work_desktop', 'codex_mob
 // userFacingSources 是 originator 为空（旧记录）时放行的 source 取值。
 const userFacingSources = "'vscode', 'cli', 'exec'"
 
+// A shared daemon can persist its gateway client's name for other clients' threads.
+const sharedBridgeOriginator = "mobile_bridge"
+
 // userFacingThread 与 List 的 owner 条件保持一致。
-func userFacingThread(originator, source string) bool {
+func userFacingThread(originator, source, threadSource string) bool {
 	switch originator {
+	case sharedBridgeOriginator:
+		return threadSource == "user"
 	case "Codex Desktop", "codex_work_desktop", "codex_mobile_bridge",
 		"mobile_bridge_go", "codex_cli_rs", "codex-tui", "codex_exec":
 		return true
