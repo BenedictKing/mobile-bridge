@@ -548,10 +548,12 @@ function updateWorktreeRow(){
 $('new-chat-project').onchange=()=>{
   const custom=newChatCustomSelected();
   $('new-chat-custom-row').hidden=!custom;
-  $('new-chat-path').textContent=custom?$('new-chat-custom-path').value.trim():(newChatProjects.find(p=>p.key===$('new-chat-project').value)?.cwd||'');
+  $('new-chat-filter-row').hidden=custom;
+  $('new-chat-filter').disabled=custom;
+  $('new-chat-path').hidden=custom;
+  $('new-chat-path').textContent=custom?'':(newChatProjects.find(p=>p.key===$('new-chat-project').value)?.cwd||'');
   updateWorktreeRow();updateNewChatPin();
 };
-$('new-chat-custom-path').oninput=()=>{if(newChatCustomSelected())$('new-chat-path').textContent=$('new-chat-custom-path').value.trim();};
 $('new-chat-worktree').onchange=()=>{localStorage.setItem('new-chat-worktree',$('new-chat-worktree').checked?'1':'0');updateWorktreeRow();};
 $('new-chat-worktree-base').onchange=()=>localStorage.setItem('new-chat-worktree-base',$('new-chat-worktree-base').value);
 $('new-chat-agent').onchange=updateNewChatDesc;

@@ -27,7 +27,7 @@ function loadNewChat(data,create){
   const nodes={},calls=[];
   for(const id of [
     'new-chat-error','new-chat-submit','new-chat-worktree-row','new-chat-worktree-base-row',
-    'new-chat-project','new-chat-path','new-chat-dialog','new-chat-filter','new-chat-pin','new-chat-remove',
+    'new-chat-project','new-chat-path','new-chat-dialog','new-chat-filter','new-chat-filter-row','new-chat-pin','new-chat-remove',
     'new-chat-title','new-chat-agent-row','new-chat-agent','new-chat-execution-row','new-chat-execution','new-chat-worktree',
     'new-chat-worktree-base','new-chat-custom-row','new-chat-custom-path','new-chat-desc',
     'new-chat-form','search','archived','new-chat','welcome-new-chat',
@@ -66,6 +66,9 @@ test('custom directory stays available without saved projects',async()=>{
   assert.equal(nodes['new-chat-project'].options.length,1);
   assert.equal(nodes['new-chat-project'].value,customKey);
   assert.equal(nodes['new-chat-custom-row'].hidden,false);
+  assert.equal(nodes['new-chat-filter-row'].hidden,true);
+  assert.equal(nodes['new-chat-filter'].disabled,true);
+  assert.equal(nodes['new-chat-path'].hidden,true);
   assert.equal(nodes['new-chat-pin'].hidden,true);
   assert.equal(nodes['new-chat-submit'].disabled,false);
   assert.equal(nodes['new-chat-error'].textContent,'');
@@ -75,18 +78,25 @@ test('filtering out saved projects shows a usable custom directory field',async(
   const {nodes,calls,open,customKey}=loadNewChat(savedData);
   await open();
   assert.equal(nodes['new-chat-custom-row'].hidden,true);
+  assert.equal(nodes['new-chat-filter-row'].hidden,false);
+  assert.equal(nodes['new-chat-filter'].disabled,false);
+  assert.equal(nodes['new-chat-path'].hidden,false);
   assert.equal(nodes['new-chat-path'].textContent,'/work');
 
   nodes['new-chat-filter'].value='/tmp/movie-maker';nodes['new-chat-filter'].oninput();
   assert.equal(nodes['new-chat-project'].value,customKey);
   assert.equal(nodes['new-chat-custom-row'].hidden,false);
+  assert.equal(nodes['new-chat-filter-row'].hidden,true);
+  assert.equal(nodes['new-chat-filter'].disabled,true);
+  assert.equal(nodes['new-chat-path'].hidden,true);
   assert.equal(nodes['new-chat-path'].textContent,'');
   assert.equal(nodes['new-chat-pin'].hidden,true);
   assert.equal(nodes['new-chat-remove'].hidden,true);
   assert.equal(nodes['new-chat-worktree-row'].hidden,false);
 
-  nodes['new-chat-custom-path'].value=' /tmp/movie-maker ';nodes['new-chat-custom-path'].oninput();
-  assert.equal(nodes['new-chat-path'].textContent,'/tmp/movie-maker');
+  nodes['new-chat-custom-path'].value=' /tmp/movie-maker ';
+  assert.equal(nodes['new-chat-path'].textContent,'');
+  assert.equal(nodes['new-chat-path'].hidden,true);
   nodes['new-chat-filter'].value='';nodes['new-chat-filter'].oninput();
   assert.equal(nodes['new-chat-project'].value,customKey);
   assert.equal(nodes['new-chat-custom-row'].hidden,false);
@@ -96,6 +106,24 @@ test('filtering out saved projects shows a usable custom directory field',async(
   const created=calls.find(call=>call.path==='/api/sessions');
   assert.equal(created.body.project,'/tmp/movie-maker');
   assert.equal(created.body.cwd,'/tmp/movie-maker');
+});
+
+test('switching back from a custom directory restores search and the saved path',async()=>{
+  const {nodes,open,customKey}=loadNewChat(savedData);
+  await open();
+  nodes['new-chat-project'].value=customKey;nodes['new-chat-project'].onchange();
+  nodes['new-chat-custom-path'].value='/tmp/custom';
+  assert.equal(nodes['new-chat-filter-row'].hidden,true);
+  assert.equal(nodes['new-chat-filter'].disabled,true);
+  assert.equal(nodes['new-chat-path'].hidden,true);
+  assert.equal(nodes['new-chat-path'].textContent,'');
+
+  nodes['new-chat-project'].value='codex:abc';nodes['new-chat-project'].onchange();
+  assert.equal(nodes['new-chat-custom-row'].hidden,true);
+  assert.equal(nodes['new-chat-filter-row'].hidden,false);
+  assert.equal(nodes['new-chat-filter'].disabled,false);
+  assert.equal(nodes['new-chat-path'].hidden,false);
+  assert.equal(nodes['new-chat-path'].textContent,'/work');
 });
 
 test('filtering to another saved project updates its path and worktree availability',async()=>{
