@@ -136,7 +136,7 @@ internal/team 只能通过自身声明的端口访问提交队列、会话及工
 
 ### ADR-009 HTTP 组合入口与基础包依赖方向
 
-internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil、runnotification、submission 不依赖其他 internal 包；model 只依赖 jsoncompat/textutil，timeline、command、auth 只依赖 jsoncompat。该清单按当前生产 import 固化，由 Go AST 门禁检查。
+internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil、runnotification、submission 不依赖其他 internal 包；model 只依赖 jsoncompat/textutil，timeline、command、auth 只依赖 jsoncompat。ACP 投影 acpview 只依赖 jsoncompat、planstore、textutil；ACP 运行时 acpruntime 只依赖 acp、acpadapter、acpview、agentmedia、atomicfile、command、jsoncompat、planstore、subagents、textutil。该清单按当前生产 import 固化，由 Go AST 门禁检查。
 
 ## 优化任务池
 
@@ -145,7 +145,7 @@ internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil
 | 已完成 | 官网快照已刷新，`check:web` 对缺失、多余或过期资源报错；ego-browser 确认 Android 演示可切换到团队场景，浏览器 shim 已加载且没有打开原生对话框。 |
 | 已完成一部分 | Resolver 不再泄漏 ACP Manager；Team 仍使用 ACP Session 的同步、取消、快照和回应能力。仅在成员执行方扩展后再评估通用会话端口。 |
 | 已完成 | Go 测试约束 ACP 原生历史适配器的唯一装配入口与共享依赖白名单，阻止跨 provider 和向其他业务包反向依赖。 |
-| 高 | 继续为经核实的 HTTP、Team、运行时和前端依赖方向增加自动化边界检查。 |
+| 已完成 | Go AST 门禁固定 HTTP 装配入口、Team 与 ACP 运行时/投影的 internal 依赖白名单、历史适配器唯一入口及共享依赖；`check:web` 验证共享终态契约和官网生成快照。新增跨包依赖须经所有者核实后纳入清单。 |
 | 已完成 | Web 团队画布直接使用 `team.js` 的 Run 终态集合；Node 画布测试显式注入 fixture，生成副本已同步。 |
 | 已完成 | Team 验证命令的退出码由 `VerifyResult.ExitStatus` 解释。Run 列表、详情和目标证据复用它；目标验收继续单独检查工作区版本绑定。 |
 | 已完成 | 七个原生历史读取器共用 `acpview.NativeSnapshot.LastTurnInProgress`。Claude 后台任务、ZCode 静默超时、各 provider 的读取缓存继续由原适配器负责。 |
@@ -162,7 +162,7 @@ internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil
 | 已完成 | Gateway 的 Go 源码边界门禁固定 internal/team 的内部依赖白名单，并用允许、拒绝及外部依赖样例验证规则。 |
 | 已完成 | 手机收件箱内置 Provider 桶清单由 notifications 包私有值持有，不再通过可变导出切片暴露；新 Provider 仍按账本事件动态添加。 |
 | 已完成 | GoalOutcome 状态标签由 Team 的只读查询函数提供，HTTP 聚合不再读取可变导出 map；未知状态仍返回空标签。 |
-| 已完成 | AST 架构门禁固定 Team、HTTP 组合入口及 jsoncompat/model/timeline/command/auth 等底层包的已验证依赖方向，并覆盖允许与拒绝的 import 样本。 |
+| 已完成 | AST 架构门禁固定 Team、HTTP 组合入口、ACP 运行时与投影、历史适配器及 jsoncompat/model/timeline/command/auth 等底层包的已验证依赖方向，并覆盖允许与拒绝的 import 样本。 |
 | 已修复 | Issue scope hash 改变时，当前投影清除旧条件判断、确认、关闭和工作区证据，保留契约定义及幂等操作记录；旧持久历史只在新的目标操作发生时更新。 |
 | 待确认 | 规划器 complete 是否可替代 Issue 范围的用户验收；不同 Issue 结果聚合为 Run 总结时，各状态的优先级和 next action 应如何定义。现有规则见[目标结果契约](team-run-outcome-contract.md)，待产品语义明确后执行。 |
 

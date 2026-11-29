@@ -106,6 +106,10 @@ func packageDependencyViolation(internalPrefix, importer, dependency string) str
 		allowed = []string{}
 	case "model":
 		allowed = []string{"jsoncompat", "textutil"}
+	case "acpview":
+		allowed = []string{"jsoncompat", "planstore", "textutil"}
+	case "acpruntime":
+		allowed = []string{"acp", "acpadapter", "acpview", "agentmedia", "atomicfile", "command", "jsoncompat", "planstore", "subagents", "textutil"}
 	case "timeline", "command", "auth":
 		allowed = []string{"jsoncompat"}
 	default:
@@ -142,6 +146,14 @@ func TestPackageDependencyRules(t *testing.T) {
 		{internal + "team", "github.com/google/uuid", true},
 		{internal + "model", internal + "jsoncompat", true},
 		{internal + "model", internal + "textutil", true},
+		{internal + "acpview", internal + "planstore", true},
+		{internal + "acpview", internal + "acpruntime", false},
+		{internal + "acpruntime", internal + "acp", true},
+		{internal + "acpruntime", internal + "acpadapter", true},
+		{internal + "acpruntime", internal + "acpview", true},
+		{internal + "acpruntime", internal + "planstore", true},
+		{internal + "acpruntime", internal + "team", false},
+		{internal + "acpruntime", internal + "acpagents", false},
 		{internal + "command", internal + "jsoncompat", true},
 		{internal + "auth", internal + "jsoncompat", true},
 		{internal + "jsoncompat", "fmt", true},
