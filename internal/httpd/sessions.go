@@ -1065,7 +1065,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 		// instructions as a turn-wide replacement, not an additive channel,
 		// so injecting there would clobber desktop-configured instructions.
 		if mode != "steer" {
-			extra = h.server.conventionExtras(extra)
+			extra = h.server.conventionExtras(text, extra)
 		}
 		callErr := session.PromptWithBlocks(text, extra, 3600*time.Second, attachmentFiles...)
 		if callErr == nil {

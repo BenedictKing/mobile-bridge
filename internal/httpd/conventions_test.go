@@ -283,4 +283,33 @@ func TestACPArtifactConventionInjection(t *testing.T) {
 	if promptCount := len(strings.Split(strings.TrimSpace(recorded(t, dir, "prompts.txt")), "\n")); promptCount != 2 {
 		t.Fatalf("steer fell through to a prompt: %d recorded", promptCount)
 	}
+
+	// Native slash commands are parsed by Claude Code itself. A second text
+	// block turns /compact into an ordinary model prompt instead of compaction.
+	for _, command := range []string{
+		"/compact",
+		"/compact 保留主要历史和当前目标。\n\n压缩完成后，请按以下用户指示继续：\n继续补测试",
+	} {
+		body, marshalErr := json.Marshal(map[string]string{"text": command})
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if sent := request(http.MethodPost, "/api/sessions/km-conv/send", string(body)); sent.Code != http.StatusOK {
+			t.Fatalf("native compact status=%d body=%s", sent.Code, sent.Body.String())
+		}
+		compactBlocks := blocks("prompts.txt")
+		if len(compactBlocks) != 1 || blockText(t, compactBlocks[0]) != command {
+			t.Fatalf("native compact must stay one untouched text block: %v", compactBlocks)
+		}
+	}
+
+	// The exemption is command-aware, not a prefix match on arbitrary prose.
+	if sent := request(http.MethodPost, "/api/sessions/km-conv/send", `{"text":"/compactness"}`); sent.Code != http.StatusOK {
+		t.Fatalf("compact lookalike status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	lookalikeBlocks := blocks("prompts.txt")
+	if len(lookalikeBlocks) != 2 || blockText(t, lookalikeBlocks[0]) != "/compactness" ||
+		blockText(t, lookalikeBlocks[1]) != conventions.ArtifactPathHint {
+		t.Fatalf("ordinary lookalike prompt lost its convention: %v", lookalikeBlocks)
+	}
 }

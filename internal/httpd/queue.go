@@ -663,8 +663,9 @@ func (s *Server) dispatchACPSubmission(threadID string, resolution acpResolution
 		}
 	}
 	// Queued messages are phone-initiated turns too: same result-visibility
-	// convention as the direct send path.
-	extra = s.conventionExtras(extra)
+	// convention as the direct send path. Native compaction stays untouched
+	// here as well, including a direct send requeued after a write failure.
+	extra = s.conventionExtras(text, extra)
 	if promptErr := session.PromptWithBlocks(text, extra, 3600*time.Second, files...); promptErr != nil {
 		if promptNotSubmitted(promptErr) || strings.Contains(promptErr.Error(), "当前已有任务正在运行") {
 			// The request never reached the writer, or the agent refused it
