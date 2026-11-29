@@ -365,7 +365,6 @@ main{background:var(--page);overflow:hidden}
 .team-lead-choice{display:block;width:100%;min-height:44px;margin:8px 0;padding:12px 14px;text-align:left;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--text)}
 .team-lead-choice:hover{background:var(--active)}
 .team-lead-picker .plain{margin-top:8px}
-.chat-detail-meta{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:16px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 #details-title{font-size:16px;line-height:1.65;color:var(--text);overflow-wrap:anywhere}
 #chat-meta{overflow-wrap:anywhere}
 .appearance-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
