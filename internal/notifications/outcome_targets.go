@@ -23,65 +23,125 @@ func completionDigest(host, id, event string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Python 的 outcome 本身没有目标。已有回执与仍待发的 completion 记录
-// 都能证明原收件人，包括在升级前已经被替换的目标。
-func historicalTargets(deliveries, completions, config *jsoncompat.Object) map[string][]string {
-	index := make(map[string][]string)
+// Python 的 outcome 不含目标。可定位的坏记录须与从未留下线索的事件区分。
+type outcomeHistory struct {
+	targets       map[string][]string
+	damagedEvents map[string]bool
+	damagedChats  map[[2]string]bool
+}
+
+func historicalTargets(deliveries, completions, config *jsoncompat.Object) *outcomeHistory {
+	history := &outcomeHistory{
+		targets:       make(map[string][]string),
+		damagedEvents: make(map[string]bool),
+		damagedChats:  make(map[[2]string]bool),
+	}
 	legacyNtfy := make(map[string]bool)
 	for _, key := range deliveries.Keys() {
-		target, digest, ok := splitDeliveryKey(key)
-		if ok {
-			index[digest] = append(index[digest], target)
-		} else if len(key) == 64 {
-			legacyNtfy[key] = true
+		if len(key) < 64 {
+			continue
+		}
+		digest := key[len(key)-64:]
+		if _, err := hex.DecodeString(digest); err != nil {
+			continue
+		}
+		prefix := key[:len(key)-64]
+		target, tagged := strings.CutSuffix(prefix, ":")
+		validKey := prefix == "" || (tagged && validHistoricalTarget(target))
+		switch {
+		case !validKey || digest != strings.ToLower(digest) || !validHistoricalReceipt(deliveries.MustGet(key)):
+			history.damagedEvents[strings.ToLower(digest)] = true
+		case prefix == "":
+			legacyNtfy[digest] = true
+		default:
+			history.targets[digest] = append(history.targets[digest], target)
 		}
 	}
 	for _, key := range completions.Keys() {
-		var identity []string
-		if json.Unmarshal([]byte(key), &identity) != nil {
-			continue
-		}
-		// 最早的 ntfy-only completion 键只有 [host, id]。
-		var target string
-		switch len(identity) {
-		case 3:
-			target = identity[2]
-			if !validOutcomeTarget(target) {
-				continue
-			}
-		case 2: // 首轮汇总所有带地址的记录后，再绑定裸键。
-		default:
+		chat, target, valid := pendingIdentity(key)
+		if chat == [2]string{} {
 			continue
 		}
 		record := objectOf(completions.MustGet(key))
-		if record == nil {
+		var pending *jsoncompat.Array
+		if record != nil {
+			pending, _ = record.MustGet("pending").(*jsoncompat.Array)
+		}
+		if pending == nil {
+			history.damagedChats[chat] = true
 			continue
 		}
-		if pending, ok := record.MustGet("pending").(*jsoncompat.Array); ok {
-			for _, value := range pending.Items {
-				if event, ok := value.(string); ok {
-					digest := completionDigest(identity[0], identity[1], event)
-					if target == "" {
-						legacyNtfy[digest] = true
-					} else {
-						index[digest] = append(index[digest], target)
-					}
-				}
+		for _, value := range pending.Items {
+			event, ok := value.(string)
+			if !ok || event == "" {
+				history.damagedChats[chat] = true
+				break
+			}
+			digest := completionDigest(chat[0], chat[1], event)
+			switch {
+			case !valid:
+				history.damagedEvents[digest] = true
+			case target == "":
+				legacyNtfy[digest] = true
+			default:
+				history.targets[digest] = append(history.targets[digest], target)
 			}
 		}
 	}
 	topic, _ := config.MustGet("topic").(string)
 	ntfy, _ := Destination(config, "ntfy")
 	for digest := range legacyNtfy {
-		targets := index[digest]
+		targets := history.targets[digest]
 		hasNtfy := slices.ContainsFunc(targets, func(t string) bool { return strings.HasPrefix(t, "ntfy:") })
 		if topic != "" && !hasNtfy {
 			targets = append(targets, ntfy)
 		}
 		// 即使主题已经移除，裸键仍证明事件曾属于 ntfy。
-		index[digest] = targets
+		history.targets[digest] = targets
 	}
-	return index
+	return history
+}
+
+// 即使目标字段损坏，仍可通过完整的前两个 JSON 字符串确定聊天。
+func pendingIdentity(key string) (chat [2]string, target string, valid bool) {
+	d := json.NewDecoder(strings.NewReader(key))
+	if start, _ := d.Token(); start != json.Delim('[') {
+		return [2]string{}, "", false
+	}
+	for i := range chat {
+		if err := d.Decode(&chat[i]); err != nil || chat[i] == "" {
+			return [2]string{}, "", false
+		}
+	}
+	if d.More() {
+		if err := d.Decode(&target); err != nil || !validHistoricalTarget(target) {
+			return chat, "", false
+		}
+	}
+	end, err := d.Token()
+	return chat, target, err == nil && end == json.Delim(']') && strings.TrimSpace(key[d.InputOffset():]) == ""
+}
+
+func validHistoricalTarget(target string) bool {
+	return validOutcomeTarget(target) && target == strings.ToLower(target)
+}
+
+func validHistoricalReceipt(value any) bool {
+	row := objectOf(value)
+	if row == nil {
+		return false
+	}
+	if _, ok := row.MustGet("delivered").(bool); !ok {
+		return false
+	}
+	for _, field := range []string{"next", "time", "attempts"} {
+		if value, present := row.Get(field); present {
+			if _, ok := value.(json.Number); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validOutcomeTarget(target string) bool {
@@ -93,17 +153,9 @@ func validOutcomeTarget(target string) bool {
 	return err == nil
 }
 
-func splitDeliveryKey(key string) (target, digest string, ok bool) {
-	pos := strings.LastIndexByte(key, ':')
-	if pos < 0 || len(key)-pos-1 != 64 || !validOutcomeTarget(key[:pos]) {
-		return "", "", false
-	}
-	return key[:pos], key[pos+1:], true
-}
-
 func (l *OutcomeLedger) prepare(rows, deliveries, channels, config, policies *jsoncompat.Object, now time.Time) ([]completionFact, bool, error) {
 	var facts []completionFact
-	var history map[string][]string
+	var history *outcomeHistory
 	changed := false
 	for _, key := range slices.Clone(rows.Keys()) {
 		row := objectOf(rows.MustGet(key))
@@ -147,7 +199,10 @@ func (l *OutcomeLedger) prepare(rows, deliveries, channels, config, policies *js
 				}
 				history = historicalTargets(deliveries, completions, config)
 			}
-			oldTargets, known := history[f.digest]
+			if history.damagedEvents[f.digest] || history.damagedChats[[2]string{f.host, f.id}] {
+				continue
+			}
+			oldTargets, known := history.targets[f.digest]
 			f.targets = slices.Clone(oldTargets)
 			// 旧 outcome 若在首次发送前中断，只有当时的配置可供绑定。
 			if !known {

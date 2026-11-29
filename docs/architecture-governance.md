@@ -163,6 +163,8 @@ internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil
 | 已完成 | 手机收件箱内置 Provider 桶清单由 notifications 包私有值持有，不再通过可变导出切片暴露；新 Provider 仍按账本事件动态添加。 |
 | 已完成 | GoalOutcome 状态标签由 Team 的只读查询函数提供，HTTP 聚合不再读取可变导出 map；未知状态仍返回空标签。 |
 | 已完成 | AST 架构门禁固定 Team、HTTP 组合入口及 jsoncompat/model/timeline/command/auth 等底层包的已验证依赖方向，并覆盖允许与拒绝的 import 样本。 |
+| 已修复 | Issue scope hash 改变时，当前投影清除旧条件判断、确认、关闭和工作区证据，保留契约定义及幂等操作记录；旧持久历史只在新的目标操作发生时更新。 |
+| 待确认 | 规划器 complete 是否可替代 Issue 范围的用户验收；不同 Issue 结果聚合为 Run 总结时，各状态的优先级和 next action 应如何定义。现有规则见[目标结果契约](team-run-outcome-contract.md)，待产品语义明确后执行。 |
 
 ## 批次记录
 

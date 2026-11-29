@@ -382,6 +382,17 @@ func goalRecordForScope(record *GoalRecord, scope GoalScope) *GoalRecord {
 	if len(record.Contract.Criteria) > 0 && record.Contract.Criteria[0].ID == "original" {
 		record.Contract.Criteria[0].Text = scope.Text
 	}
+	for i := range record.Contract.Criteria {
+		record.Contract.Criteria[i].State = "unknown"
+		record.Contract.Criteria[i].EvidenceRefs = nil
+	}
+	record.EvidenceHash = ""
+	record.WorkspaceHead = ""
+	record.WorkspaceDiff = ""
+	record.AssessedBy = ""
+	record.AssessedAt = time.Time{}
+	record.Reason = ""
+	record.Closed = false
 	return record
 }
 
