@@ -445,6 +445,17 @@ func (v *View) ApplyConfig(options *jsoncompat.Array, modes *jsoncompat.Object) 
 	}
 }
 
+// isSubagentCall decides whether extracted metadata identifies a real
+// subagent dispatch. A lone description is not enough: command tools
+// (Claude/CodeBuddy Bash) carry {command, description} and must stay tool
+// rows; a lone prompt is not enough either (WebFetch carries {url, prompt}).
+func isSubagentCall(metadata *jsoncompat.Object) bool {
+	if jsoncompat.Truthy(metadata.MustGet("subagentId")) || jsoncompat.Truthy(metadata.MustGet("subagentType")) {
+		return true
+	}
+	return jsoncompat.Truthy(metadata.MustGet("subagentDescription")) && jsoncompat.Truthy(metadata.MustGet("subagentPrompt"))
+}
+
 func orArray(list *jsoncompat.Array) *jsoncompat.Array {
 	if list == nil {
 		return &jsoncompat.Array{}
@@ -652,11 +663,11 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		}
 		message.Set("output", output)
 		message.Set("status", statusMap(getDefault(update, "status", nil)))
-		if metadata.Len() > 0 {
-			for _, key := range metadata.Keys() {
-				value, _ := metadata.Get(key)
-				message.Set(key, value)
-			}
+		for _, key := range metadata.Keys() {
+			value, _ := metadata.Get(key)
+			message.Set(key, value)
+		}
+		if isSubagentCall(metadata) {
 			message.Set("kind", "subagent")
 		}
 		appendContentAttachments(message, update.MustGet("content"))
@@ -693,7 +704,7 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 			value, _ := metadata.Get(key)
 			message.Set(key, value)
 		}
-		if id, ok := message.MustGet("subagentId").(string); ok && id != "" {
+		if isSubagentCall(message) {
 			message.Set("kind", "subagent")
 		}
 		summary := QuestionSummary(update.MustGet("rawInput"))

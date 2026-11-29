@@ -208,3 +208,28 @@ func TestToolCallPreservesStructuredExecuteKind(t *testing.T) {
 		t.Fatalf("更新后工具类型与状态应保留: %s", jsoncompat.EncodeCompact(message))
 	}
 }
+
+func TestOnlySubagentDispatchesAreClassifiedAsSubagents(t *testing.T) {
+	cases := []struct {
+		name, input, want string
+	}{
+		{"bash with description", `{"command":"ls","description":"List files"}`, "toolCall"},
+		{"webfetch prompt", `{"url":"https://example.com","prompt":"summarize"}`, "toolCall"},
+		{"agent without type", `{"description":"Find routes","prompt":"search the repo"}`, "subagent"},
+		{"agent with type", `{"description":"Find routes","prompt":"search","subagent_type":"Explore"}`, "subagent"},
+		{"agent id", `{"agentId":"sa-1"}`, "subagent"},
+	}
+	for _, tc := range cases {
+		view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+		view.BeginTurn("检查")
+		view.OnUpdate(notification(t,
+			`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Tool","status":"in_progress","rawInput":`+tc.input+`}`))
+		view.OnUpdate(notification(t,
+			`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawInput":`+tc.input+`}`))
+		messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+		message, _ := messages.Items[1].(*jsoncompat.Object)
+		if message.MustGet("kind") != tc.want {
+			t.Errorf("%s: kind = %v, want %s", tc.name, message.MustGet("kind"), tc.want)
+		}
+	}
+}
