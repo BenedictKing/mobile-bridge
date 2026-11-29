@@ -44,6 +44,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 )
 
 // MiniMax OAuth/signature constants, aligned with api.rs (which mirrors the
@@ -462,7 +464,7 @@ func (m *Manager) writeMinimaxSlot(acc *Account, newEpoch bool) error {
 		payload += ","
 	}
 	payload += jsonString(minimaxRecordKey(region)) + ":" + record + `}}`
-	if err := atomicWrite(filepath.Join(minimaxNSHome(region), "auth.json"), []byte(prettyJSON(payload)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(filepath.Join(minimaxNSHome(region), "auth.json"), []byte(prettyJSON(payload)+"\n")); err != nil {
 		return fmt.Errorf("写入 auth.json 失败: %w", err)
 	}
 
@@ -471,7 +473,7 @@ func (m *Manager) writeMinimaxSlot(acc *Account, newEpoch bool) error {
 		`,"buildEnv":"prod","region":` + jsonString(region) +
 		`,"expiresAtMs":` + strconv.FormatInt(expiresMS, 10) +
 		`,"generation":` + strconv.FormatInt(generation, 10) + `}`
-	if err := atomicWrite(minimaxAuthStatePath(region), []byte(prettyJSON(state)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(minimaxAuthStatePath(region), []byte(prettyJSON(state)+"\n")); err != nil {
 		return fmt.Errorf("写入 auth-state.json 失败: %w", err)
 	}
 
@@ -486,7 +488,7 @@ func (m *Manager) writeMinimaxSlot(acc *Account, newEpoch bool) error {
 		return err
 	}
 	scopeDir := minimaxCliAuthScopeDir(region)
-	if err := atomicWrite(filepath.Join(scopeDir, "local-runtime.auth.json"), []byte(prettyJSON(projection)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(filepath.Join(scopeDir, "local-runtime.auth.json"), []byte(prettyJSON(projection)+"\n")); err != nil {
 		return fmt.Errorf("写入 cli-auth 投影失败: %w", err)
 	}
 	// The previous account's verified identity cache is invalid for the new
@@ -494,19 +496,19 @@ func (m *Manager) writeMinimaxSlot(acc *Account, newEpoch bool) error {
 	_ = os.Remove(filepath.Join(scopeDir, "account-identity.json"))
 	scope := `{"version":1,"updatedAtMs":` + strconv.FormatInt(nowMS, 10) +
 		`,"region":` + jsonString(region) + `,"buildEnv":"prod"}`
-	if err := atomicWrite(filepath.Join(scopeDir, "cli-auth.scope.json"), []byte(prettyJSON(scope)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(filepath.Join(scopeDir, "cli-auth.scope.json"), []byte(prettyJSON(scope)+"\n")); err != nil {
 		return fmt.Errorf("写入 cli-auth.scope.json 失败: %w", err)
 	}
 	shared := `{"version":1,"region":` + jsonString(region) +
 		`,"buildEnv":"prod","authFingerprint":` + jsonString(fingerprint) +
 		`,"updatedAtMs":` + strconv.FormatInt(nowMS, 10) + `}`
-	if err := atomicWrite(minimaxSharedProjectionPath(), []byte(prettyJSON(shared)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(minimaxSharedProjectionPath(), []byte(prettyJSON(shared)+"\n")); err != nil {
 		return fmt.Errorf("写入 shared-projection.json 失败: %w", err)
 	}
 	if err := ensurePrivateChain(minimaxHome()); err != nil {
 		return err
 	}
-	if err := atomicWrite(minimaxRootProjectionPath(), []byte(prettyJSON(projection)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(minimaxRootProjectionPath(), []byte(prettyJSON(projection)+"\n")); err != nil {
 		return fmt.Errorf("写入根投影失败: %w", err)
 	}
 
@@ -532,7 +534,7 @@ func (m *Manager) setMinimaxRegionPreference(region string, nowMS int64) error {
 	if err := ensurePrivateChain(minimaxHome(), "preferences"); err != nil {
 		return err
 	}
-	if err := atomicWrite(minimaxRegionPrefPath(), []byte(prettyJSON(compact)+"\n"), 0o600); err != nil {
+	if err := atomicfile.WriteWithParents(minimaxRegionPrefPath(), []byte(prettyJSON(compact)+"\n")); err != nil {
 		return fmt.Errorf("写入 region 偏好失败: %w", err)
 	}
 	return nil

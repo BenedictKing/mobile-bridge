@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/google/uuid"
 )
@@ -527,7 +528,7 @@ func (s *ScheduleStore) SaveSchedule(schedule *TeamSchedule) error {
 	stored := schedule.Clone()
 	stored.Version = next
 	dump := s.schedulesDumpWithLocked(schedule.TeamID, stored)
-	if err := atomicWriteFile(s.path, append(jsoncompat.EncodePythonIndent2(dump), '\n')); err != nil {
+	if err := atomicfile.WriteWithParents(s.path, append(jsoncompat.EncodePythonIndent2(dump), '\n')); err != nil {
 		return fmt.Errorf("team-schedules.json 写入失败: %w", err)
 	}
 	if !exists {
@@ -555,7 +556,7 @@ func (s *ScheduleStore) DeleteSchedule(teamID string, version uint64) error {
 			dump.Set(existingID, entry.jsonObject())
 		}
 	}
-	if err := atomicWriteFile(s.path, append(jsoncompat.EncodePythonIndent2(dump), '\n')); err != nil {
+	if err := atomicfile.WriteWithParents(s.path, append(jsoncompat.EncodePythonIndent2(dump), '\n')); err != nil {
 		return fmt.Errorf("team-schedules.json 写入失败: %w", err)
 	}
 	delete(s.entries, teamID)

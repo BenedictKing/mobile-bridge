@@ -68,7 +68,7 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 	}
 	r.mu.Lock()
 	r.signatures[sessionID] = signature
-	r.pending[sessionID] = nativeHistoryActive(snapshot) || backgroundHistoryPending(snapshot)
+	r.pending[sessionID] = snapshot.LastTurnInProgress() || backgroundHistoryPending(snapshot)
 	r.mu.Unlock()
 	return snapshot, nil
 }
@@ -204,14 +204,6 @@ func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
 		}
 	}
 	return false
-}
-
-func nativeHistoryActive(snapshot *acpview.NativeSnapshot) bool {
-	if snapshot == nil || len(snapshot.Turns) == 0 {
-		return false
-	}
-	status, _ := snapshot.Turns[len(snapshot.Turns)-1].MustGet("status").(string)
-	return status == "inProgress"
 }
 
 func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks map[string]string) string {

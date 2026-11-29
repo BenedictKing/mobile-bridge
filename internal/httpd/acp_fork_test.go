@@ -17,6 +17,29 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
+func TestValidEditedMessageUsesUnicodeCharacterLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"empty", "", false},
+		{"whitespace", " \t\n", false},
+		{"ASCII limit", strings.Repeat("a", editedMessageMaxRunes), true},
+		{"ASCII over", strings.Repeat("a", editedMessageMaxRunes+1), false},
+		{"CJK limit", strings.Repeat("界", editedMessageMaxRunes), true},
+		{"CJK over", strings.Repeat("界", editedMessageMaxRunes+1), false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := validEditedMessage(test.text); got != test.want {
+				t.Fatalf("validEditedMessage returned %t for %d runes / %d bytes, want %t",
+					got, len([]rune(test.text)), len(test.text), test.want)
+			}
+		})
+	}
+}
+
 // acpForkAgent is a python ACP fixture for the synthesized branch routes:
 // session/new mints unique "fk-<n>" ids (counted), session/prompt logs the
 // prompt text (NUL-separated) and streams one agent message chunk so the

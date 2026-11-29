@@ -131,24 +131,34 @@ func TestProjectTeamSkipsWarmupForEagerAgent(t *testing.T) {
 	}
 }
 
-// TestSessionDeleteHidesLazyAliases: deleting a warmed chat by its placeholder
-// must also hide the backend id the agent lists afterwards — otherwise the row
-// pops straight back into the chat list.
+// Both IDs of a warmed chat must disappear even without a creation record.
 func TestSessionDeleteHidesLazyAliases(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", true, teamsWarmupAgent)
-	env.server.Hidden = LoadHiddenSessions(filepath.Join(env.dataDir, "hidden-sessions.json"))
-	env.manager.Canonical = func(id string) string {
-		if id == env.sessionID {
-			return "sess_backend"
-		}
-		return ""
-	}
-	response := env.request(http.MethodPost, "/api/sessions/"+env.sessionID+"/delete?host=local", `{}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("删除会话失败: %d %s", response.Code, response.Body.String())
-	}
-	if !env.server.Hidden.Hidden(env.sessionID) || !env.server.Hidden.Hidden("sess_backend") {
-		t.Fatalf("别名未一起隐藏: placeholder=%v backend=%v",
-			env.server.Hidden.Hidden(env.sessionID), env.server.Hidden.Hidden("sess_backend"))
+	for _, by := range []string{"placeholder", "backend"} {
+		t.Run(by, func(t *testing.T) {
+			env := newTeamTestEnv(t, "queued", true, teamsWarmupAgent)
+			env.server.Hidden = LoadHiddenSessions(filepath.Join(env.dataDir, "hidden-sessions.json"))
+			const backend = "sess_backend"
+			env.manager.Canonical = func(id string) string {
+				if id == env.sessionID {
+					return backend
+				}
+				return ""
+			}
+			id := env.sessionID
+			if by == "backend" {
+				id = backend
+			}
+			remove := sessionDeleteClient(t, env.server, env.token, env.csrf)
+			if status, body := remove(id); status != http.StatusOK || body["mode"] != "hidden" {
+				t.Fatalf("删除会话失败: HTTP %d %v", status, body)
+			}
+			if !env.server.Hidden.Hidden(env.sessionID) || !env.server.Hidden.Hidden(backend) {
+				t.Fatalf("别名未一起隐藏: placeholder=%v backend=%v",
+					env.server.Hidden.Hidden(env.sessionID), env.server.Hidden.Hidden(backend))
+			}
+			if !env.session.IsClosed() {
+				t.Fatal("隐藏后，原 ACP 句柄仍然打开")
+			}
+		})
 	}
 }

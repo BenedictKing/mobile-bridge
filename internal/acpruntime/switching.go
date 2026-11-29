@@ -60,11 +60,11 @@ func (m *Manager) ignoredForSwitch(id string, ignore map[string]bool) bool {
 	if ignore[id] {
 		return true
 	}
-	if canonical := m.canonicalUnlocked(id); canonical != "" && ignore[canonical] {
+	if canonical := m.canonicalID(id); canonical != "" && ignore[canonical] {
 		return true
 	}
 	for candidate := range ignore {
-		if m.canonicalUnlocked(candidate) == id {
+		if m.canonicalID(candidate) == id {
 			return true
 		}
 	}

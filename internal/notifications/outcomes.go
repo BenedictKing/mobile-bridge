@@ -1,237 +1,255 @@
 package notifications
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
+	"log"
+	"net/url"
 	"os"
-	"sort"
-	"sync"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 const outcomeRetention = 7 * 24 * time.Hour
-const outcomeLimit = 2000
 
+// OutcomeLedger 的唯一生产调用方是网关的旧账本补发循环。
 type OutcomeLedger struct {
-	DataDir  string
-	mu       sync.Mutex
-	outcomes map[string]*jsoncompat.Object
-}
+	dataDir      string
+	FallbackBase func() string
+	AgentLabel   func(host, threadID string) string
 
-type Worker struct {
-	Ledger    *OutcomeLedger
-	Interval  time.Duration
-	Stop      chan struct{}
-	Done      chan struct{}
-	Delivered func(host, threadID, event string) bool
-	Enabled   func(host, threadID string) bool
-	Publisher *Publisher
-}
-
-func (l *OutcomeLedger) StartWorker(interval time.Duration, delivered func(string, string, string) bool, enabled func(string, string) bool) *Worker {
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	worker := &Worker{Ledger: l, Interval: interval, Stop: make(chan struct{}), Done: make(chan struct{}), Delivered: delivered, Enabled: enabled}
-	go worker.run()
-	return worker
-}
-
-func (l *OutcomeLedger) StartPublisher(interval time.Duration, publisher *Publisher, enabled func(string, string) bool) *Worker {
-	worker := l.StartWorker(interval, nil, enabled)
-	worker.Publisher = publisher
-	return worker
-}
-
-func (w *Worker) run() {
-	defer close(w.Done)
-	w.reconcile()
-	ticker := time.NewTicker(w.Interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			w.reconcile()
-		case <-w.Stop:
-			return
-		}
-	}
-}
-
-func (w *Worker) reconcile() {
-	if w.Publisher != nil {
-		_ = w.Ledger.ReconcilePublish(time.Now(), w.Publisher, w.Enabled)
-		return
-	}
-	_ = w.Ledger.Reconcile(time.Now(), w.Delivered, w.Enabled)
-}
-func (w *Worker) Close() {
-	select {
-	case <-w.Stop:
-	default:
-		close(w.Stop)
-	}
-	<-w.Done
+	// 原地保存失败后，下一轮先补存，再读取新配置或开始投递。
+	unsavedOutcomes   *jsoncompat.Object
+	unsavedDeliveries *jsoncompat.Object
 }
 
 func NewOutcomeLedger(dataDir string) *OutcomeLedger {
-	ledger := &OutcomeLedger{DataDir: dataDir, outcomes: map[string]*jsoncompat.Object{}}
-	ledger.load()
-	return ledger
-}
-func (l *OutcomeLedger) path() string { return l.DataDir + "/notification-outcomes.json" }
-
-func (l *OutcomeLedger) Record(host, threadID, event, title string, at time.Time) error {
-	if host == "" || threadID == "" || event == "" {
-		return errors.New("通知 outcome 标识无效")
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.outcomes == nil {
-		l.outcomes = map[string]*jsoncompat.Object{}
-	}
-	key := outcomeKey(host, threadID, event)
-	row := jsoncompat.NewObject()
-	row.Set("kind", "completion")
-	row.Set("host", host)
-	row.Set("id", threadID)
-	row.Set("event", event)
-	row.Set("title", title)
-	row.Set("at", at.Unix())
-	l.outcomes[key] = row
-	l.trimLocked()
-	return l.saveLocked()
+	return &OutcomeLedger{dataDir: dataDir}
 }
 
-func (l *OutcomeLedger) Reconcile(now time.Time, delivered func(host, threadID, event string) bool, enabled func(host, threadID string) bool) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	changed := false
-	for key, row := range l.outcomes {
-		stamp := numberValue(row.MustGet("at"))
-		host, _ := row.MustGet("host").(string)
-		threadID, _ := row.MustGet("id").(string)
-		event, _ := row.MustGet("event").(string)
-		if stamp <= 0 || now.Sub(time.Unix(stamp, 0)) > outcomeRetention || (enabled != nil && !enabled(host, threadID)) || (delivered != nil && delivered(host, threadID, event)) {
-			delete(l.outcomes, key)
-			changed = true
+func (l *OutcomeLedger) StartPublisher(ctx context.Context, interval time.Duration, publisher *Publisher) <-chan struct{} {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			if err := l.flushPending(); err != nil {
+				log.Printf("关停时保存旧版完成通知账本失败: %v", err)
+			}
+		}()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			if err := l.reconcile(ctx, time.Now(), publisher); err != nil {
+				log.Printf("旧版完成通知对账失败（下轮重试）: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return done
+}
+
+func (l *OutcomeLedger) read(name string) (*jsoncompat.Object, error) {
+	return readNotificationObject(filepath.Join(l.dataDir, name))
+}
+
+func (l *OutcomeLedger) write(name string, rows *jsoncompat.Object) error {
+	return os.WriteFile(filepath.Join(l.dataDir, name), append(jsoncompat.EncodePythonIndent2(rows), '\n'), 0o600)
+}
+
+const (
+	outcomeFile  = "notification-outcomes.json"
+	deliveryFile = "notification-delivery.json"
+)
+
+func (l *OutcomeLedger) saveOutcomes(rows *jsoncompat.Object) error {
+	l.unsavedOutcomes = rows
+	if err := l.write(outcomeFile, rows); err != nil {
+		return err
+	}
+	l.unsavedOutcomes = nil
+	return nil
+}
+
+func (l *OutcomeLedger) saveDeliveries(deliveries *jsoncompat.Object) error {
+	l.unsavedDeliveries = deliveries
+	if err := l.write(deliveryFile, deliveries); err != nil {
+		return err
+	}
+	l.unsavedDeliveries = nil
+	return nil
+}
+
+func (l *OutcomeLedger) flushPending() error {
+	if l.unsavedDeliveries != nil {
+		// 原地写入也可能在截断之后失败。用本轮已读的完整账本恢复异类行与回执。
+		if err := l.saveDeliveries(l.unsavedDeliveries); err != nil {
+			return err
 		}
 	}
-	if changed {
-		return l.saveLocked()
+	if l.unsavedOutcomes != nil {
+		return l.saveOutcomes(l.unsavedOutcomes)
 	}
 	return nil
 }
 
-func (l *OutcomeLedger) ReconcilePublish(now time.Time, publisher *Publisher, enabled func(string, string) bool) error {
-	config := ReadSettings(l.DataDir)
-	channels := Channels(config)
-	keys := []string{}
-	l.mu.Lock()
-	for key, row := range l.outcomes {
-		stamp := numberValue(row.MustGet("at"))
-		host, _ := row.MustGet("host").(string)
-		threadID, _ := row.MustGet("id").(string)
-		if stamp <= 0 || now.Sub(time.Unix(stamp, 0)) > outcomeRetention || (enabled != nil && !enabled(host, threadID)) {
-			delete(l.outcomes, key)
-			continue
-		}
-		keys = append(keys, key)
-	}
-	l.mu.Unlock()
-	for _, key := range keys {
-		l.mu.Lock()
-		row := l.outcomes[key]
-		l.mu.Unlock()
-		if row == nil {
-			continue
-		}
-		event, _ := row.MustGet("event").(string)
-		title, _ := row.MustGet("title").(string)
-		success := false
-		for _, channel := range channels.Keys() {
-			if err := publisher.Publish(config, channel, title, "任务已完成（"+event+"）", ""); err == nil {
-				success = true
-			}
-		}
-		if success {
-			l.mu.Lock()
-			delete(l.outcomes, key)
-			l.mu.Unlock()
-		}
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.saveLocked()
-}
-
-func (l *OutcomeLedger) Snapshot() *jsoncompat.Object {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	result := jsoncompat.NewObject()
-	for key, row := range l.outcomes {
-		result.Set(key, jsoncompat.Clone(row))
-	}
-	return result
-}
-
-func (l *OutcomeLedger) load() {
-	raw, err := os.ReadFile(l.path())
-	if err != nil {
-		return
-	}
-	value, err := jsoncompat.Unmarshal(raw)
-	if err != nil {
-		return
-	}
-	object, _ := value.(*jsoncompat.Object)
-	if object == nil {
-		return
-	}
-	for _, key := range object.Keys() {
-		if row, ok := object.MustGet(key).(*jsoncompat.Object); ok {
-			l.outcomes[key] = row
-		}
-	}
-}
-func (l *OutcomeLedger) saveLocked() error {
-	if err := os.MkdirAll(l.DataDir, 0o700); err != nil {
+func (l *OutcomeLedger) reconcile(ctx context.Context, now time.Time, publisher *Publisher) error {
+	if err := l.flushPending(); err != nil {
 		return err
 	}
-	return os.WriteFile(l.path(), append(jsoncompat.EncodePythonIndent2(l.snapshotLocked()), '\n'), 0o600)
+	rows, err := l.read(outcomeFile)
+	if err != nil || rows.Len() == 0 {
+		return err
+	}
+	config, err := ReadSettingsChecked(l.dataDir)
+	if err != nil {
+		return err
+	}
+	policies, err := NewPolicyManager(l.dataDir).ReadSnapshot()
+	if err != nil {
+		return err
+	}
+	deliveries, err := l.read(deliveryFile)
+	if err != nil {
+		return err
+	}
+
+	channels := Channels(config)
+	facts, changed, err := l.prepare(rows, deliveries, channels, config, policies, now)
+	if err != nil {
+		return err
+	}
+	// 为整批旧事实先保存原收件人。即使在两条事实或两个通道之间重启，
+	// 换 topic、Device Key 或新增通道也不会把旧事实转发给新收件人。
+	if changed {
+		if err := l.saveOutcomes(rows); err != nil {
+			return err
+		}
+	}
+
+	stamp := unixFraction(now)
+	for _, fact := range facts {
+		for _, channel := range channels.Keys() {
+			target := channels.MustGet(channel).(string)
+			if !slices.Contains(fact.targets, target) {
+				continue
+			}
+			key := target + ":" + fact.digest
+			receipt, err := fact.receipt(deliveries, target)
+			if err != nil {
+				return err
+			}
+			if receipt != nil && (receipt.MustGet("delivered") == true || seconds(receipt.MustGet("next")) > stamp) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			// 上一个外部请求期间用户可能关闭提醒、换收件人或隐藏标题。
+			current, err := ReadSettingsChecked(l.dataDir)
+			if err != nil {
+				return err
+			}
+			active, err := NewPolicyManager(l.dataDir).ReadSnapshot()
+			if err != nil {
+				return err
+			}
+			if _, enabled := Effective(active, fact.host, fact.id); !enabled {
+				rows.Delete(fact.key)
+				if err := l.saveOutcomes(rows); err != nil {
+					return err
+				}
+				break
+			}
+			if Channels(current).MustGet(channel) != target {
+				continue
+			}
+			title, body, click := l.message(current, fact)
+			if ctx.Err() != nil {
+				return nil
+			}
+			sendErr := publisher.Publish(current, channel, title, body, click)
+			result := jsoncompat.NewObject()
+			result.Set("delivered", sendErr == nil)
+			result.Set("time", jsonSeconds(stamp))
+			if sendErr != nil {
+				attempts := 1
+				if receipt != nil {
+					attempts += int(numberValue(receipt.MustGet("attempts")))
+				}
+				result.Set("attempts", attempts)
+				result.Set("next", jsonSeconds(stamp+runNotifyBackoff("completion", attempts).Seconds()))
+			}
+			deliveries.Set(key, result)
+			if err := l.saveDeliveries(deliveries); err != nil {
+				return err
+			}
+		}
+	}
+	changed = false
+	for _, fact := range facts {
+		if fact.settled(config, deliveries) {
+			rows.Delete(fact.key)
+			changed = true
+		}
+	}
+	if changed {
+		return l.saveOutcomes(rows)
+	}
+	return nil
 }
-func (l *OutcomeLedger) snapshotLocked() *jsoncompat.Object {
-	result := jsoncompat.NewObject()
-	keys := make([]string, 0, len(l.outcomes))
-	for key := range l.outcomes {
-		keys = append(keys, key)
+
+func (l *OutcomeLedger) message(config *jsoncompat.Object, fact completionFact) (title, body, click string) {
+	label := "Codex"
+	if l.AgentLabel != nil {
+		if agent := l.AgentLabel(fact.host, fact.id); agent != "" {
+			label = agent
+		}
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		result.Set(key, l.outcomes[key])
+	body = "有 1 次运行已完成，请打开聊天查看。"
+	if config.MustGet("includeTitle") == true {
+		chat := []rune(fact.title)
+		if len(chat) == 0 {
+			chat = []rune("聊天")
+		}
+		body = string(chat[:min(len(chat), 120)]) + "\n" + body
 	}
-	return result
+	base, _ := config.MustGet("clickBase").(string)
+	if base == "" && l.FallbackBase != nil {
+		base = l.FallbackBase()
+	}
+	if base != "" {
+		quote := func(value string) string { return strings.ReplaceAll(url.QueryEscape(value), "+", "%20") }
+		click = strings.TrimRight(base, "/") + "/#" + quote(fact.id) + "~" + quote(fact.host)
+	}
+	return label + " 运行已完成", body, click
 }
-func (l *OutcomeLedger) trimLocked() {
-	if len(l.outcomes) <= outcomeLimit {
-		return
-	}
-	keys := make([]string, 0, len(l.outcomes))
-	for key := range l.outcomes {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return numberValue(l.outcomes[keys[i]].MustGet("at")) < numberValue(l.outcomes[keys[j]].MustGet("at"))
-	})
-	for _, key := range keys[:len(keys)-outcomeLimit] {
-		delete(l.outcomes, key)
-	}
+
+func unixFraction(t time.Time) float64 {
+	return float64(t.Unix()) + float64(t.Nanosecond())/1e9
 }
-func outcomeKey(host, threadID, event string) string {
-	return string(jsoncompat.EncodePythonDefault(&jsoncompat.Array{Items: []any{"completion", host, threadID, event}}))
+
+func seconds(value any) float64 {
+	n, _ := value.(json.Number)
+	v, _ := n.Float64()
+	return v
 }
+
+func jsonSeconds(v float64) json.Number {
+	return json.Number(strconv.FormatFloat(v, 'f', -1, 64))
+}
+
 func numberValue(value any) int64 {
 	switch number := value.(type) {
 	case json.Number:

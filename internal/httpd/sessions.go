@@ -297,6 +297,10 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		return false
 	}
 	threadID, action := match[1], match[2]
+	if action != "delete" && h.server.hiddenSession(threadID) {
+		h.fail(http.StatusNotFound, errorBody(acpruntime.ErrSessionHidden.Error()))
+		return true
+	}
 	if write && isThreadCommand(action) {
 		unlock, err := h.server.lockThreadCommand(h.request.Context(), threadID)
 		if err != nil {
@@ -374,7 +378,10 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			}
 			acpKind = agentParam
 		}
-	} else if resolution := h.server.resolveACPMode(threadID, !write); resolution.manager != nil {
+	} else if resolution := h.server.resolveACPMode(threadID, !write); resolution.err == acpruntime.ErrSessionHidden {
+		h.fail(http.StatusNotFound, errorBody(resolution.err.Error()))
+		return true
+	} else if resolution.manager != nil {
 		acpKind, acpManager = resolution.kind, resolution.manager
 		if resolution.err != nil {
 			// 手机端打开会话全靠这条链路；409 本身不可见，不落日志排障只能靠猜。

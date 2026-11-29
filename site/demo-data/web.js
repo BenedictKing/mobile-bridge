@@ -6,6 +6,10 @@ const T=window.demoText;
 const ids=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333'];
 const teamId='website-team',runId='run-2417';
 const now=Date.now();
+const projects=[
+ {key:'local|website',name:'website',cwd:'/projects/website',host:'local'},
+ {key:'local|ops',name:'ops',cwd:'/projects/ops',host:'local'}
+];
 const sessions=[
  {id:ids[0],host:'local',hostLabel:T('此电脑','This computer'),title:T('团队：首页改版排期','Team: homepage revision'),cwd:'/projects/website',projectName:'website',projectKey:'local|website',agent:'codex',recency:now-2*60000},
  {id:ids[1],host:'local',hostLabel:T('此电脑','This computer'),title:T('首页改版：导航与首屏','Homepage: navigation and hero'),cwd:'/projects/website',projectName:'website',projectKey:'local|website',agent:'claude',recency:now-38*60000},
@@ -64,7 +68,8 @@ const accountsData={accounts:[
   {id:'backup',name:T('备用账号','Backup account'),kind:'chatgpt',email:'backup@example.com',planType:'Plus',details:{usage:{status:'ready',checkedAt:now/1000,limits:[{name:'Codex',windows:[{windowDurationMins:300,remainingPercent:44},{windowDurationMins:10080,remainingPercent:69}]}],resetCredits:{availableCount:1,credits:null}}}},
   {id:'api',name:T('自建 API','Self-hosted API'),kind:'api',baseUrl:'https://api.example.com/v1',model:'gemini-2.5-pro'}
 ],current:{status:'ready',kind:'chatgpt',id:'official',name:T('工作账号','Work account')},activeId:'official',switch:{phase:'idle'},canSwitch:true,codexHome:'/Users/demo/.codex'};
-const response=data=>new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
+let notificationPolicyDefaults={requests:true,completion:false};
+const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const unsupported=()=>new Response(JSON.stringify({error:T('此操作未在演示中开放；不会修改真实数据。','This action is unavailable in the demo; no real data is changed.')}),{status:400});
 const view=id=>({...sessions.find(session=>session.id===id),...meta.get(id)});
 const page=id=>{const seq=sequence++;lastSequence.set(id,seq);return {epoch:'demo',sequence:seq,rows:(rows.get(id)||[]).map((row,index)=>({...row,order:index,version:String(index)})),hasMore:false,before:null,files:[],meta:view(id)};};
@@ -73,8 +78,24 @@ window.fetch=async(input,options={})=>{
  const url=new URL(input,location.href),p=url.pathname,body=typeof options.body==='string'?JSON.parse(options.body):{},match=/sessions\/([^/]+)/.exec(p),id=match?.[1]||ids[0],m=meta.get(id)||meta.get(ids[0]);
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
  if(p==='/api/auth')return response({authenticated:true,csrf:'demo',instanceId:'demo',passwordless:false,transport:'poll',computer:{name:'demo · Mac',platform:'Darwin'}});
- if(p==='/api/projects')return response({projects:[{key:'local|website',name:'website',cwd:'/projects/website',host:'local'},{key:'local|ops',name:'ops',cwd:'/projects/ops',host:'local'}]});
- if(p==='/api/sessions'&&options.method==='POST'){const created=crypto.randomUUID();sessions.unshift({...sessions[0],id:created,title:body.title||T('新聊天','New chat')});meta.set(created,{...baseMeta(sessions[0]),requests:[],submissions:[]});rows.set(created,[]);return response({id:created,host:'local',message:T('聊天已创建','Chat created')});}
+ if(p==='/api/projects')return response({projects,codexCLISupported:true});
+ if(p==='/api/sessions'&&options.method==='POST'){
+  let project=projects.find(item=>body.cwd?item.cwd===body.cwd:item.key===body.project);
+  if(!project&&body.cwd){
+   const cwd=body.cwd;
+   project={key:'local|'+cwd,name:cwd.split(/[/\\]/).filter(Boolean).pop()||cwd,cwd,host:'local'};
+   projects.push(project);
+  }
+  if(!project)return unsupported();
+  const id=crypto.randomUUID(),executionTarget=body.execution==='cli'?'cli':'desktop';
+  const session={id,host:'local',hostLabel:T('此电脑','This computer'),agent:'codex',executionTarget,
+   title:body.title||T('新聊天','New chat'),cwd:project.cwd,projectKey:project.key,
+   projectName:project.name,recency:Date.now()};
+  sessions.unshift(session);
+  meta.set(id,{...baseMeta(session),requests:[],submissions:[]});
+  rows.set(id,[]);
+  return response({...session,message:T('聊天已创建','Chat created')});
+ }
  if(p==='/api/sessions')return response({sessions:sessions.filter(session=>session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
  if(p==='/api/activity'){
   if(body.visible)unread.delete(body.visible.replace(/^local\|/,''));
@@ -94,6 +115,13 @@ window.fetch=async(input,options={})=>{
  if(p==='/api/jev')return response({configured:true,apiKeyMasked:'sk-…4f2a',baseUrl:'https://api.example.com/v1',model:'jev-guard-1',proxy:'',autoApprove:true,autoContinue:false,threshold:0.6,policy:[{name:'commandExecution',polarity:'negative'},{name:'fileChange',polarity:'negative'},{name:'read',polarity:'positive'}]});
  if(p==='/api/jev/trial')return response({ok:true,riskLabel:body.preset==='fileChange'?'low':'elevated',confidence:0.74,reversible:0.9,reason:'',summary:T('只读命令可自动放行；写操作与推送仍会等待确认。','Read-only commands pass automatically; writes and pushes still wait for approval.')});
  if(p==='/api/conventions')return response({artifactPaths:true});
+ if(p==='/api/notifications/policy/defaults'){
+  if(!options.method||options.method==='GET')return response(notificationPolicyDefaults);
+  if(options.method!=='POST')return response({error:T('通知策略只支持读取和保存','Use GET or POST for notification policy.')},405);
+  if(typeof body?.requests!=='boolean'||typeof body?.completion!=='boolean')return response({error:T('通知开关格式不正确','Invalid notification switches.')},400);
+  notificationPolicyDefaults={requests:body.requests,completion:body.completion};
+  return response(notificationPolicyDefaults);
+ }
  if(p==='/api/notifications/defaults')return response({requests:true,completion:false});
  if(p==='/api/pool/kimi')return response({accounts:[{id:'kimi-1',label:'Kimi 主号',active:true,status:'active',quota:{membership:{tier:'Andante'},windows:[{windowDurationMins:300,remainingPercent:64}]}}],autoSwitch:true,history:[]});
  if(p==='/api/pool/zcode')return response({accounts:[{id:'zcode-1',label:'z.ai 账号',active:true,status:'active',quota:{resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1}}}],autoSwitch:true,history:[]});

@@ -433,6 +433,18 @@ type VerifyResult struct {
 	extra *jsoncompat.Object
 }
 
+// ExitStatus 将已有验证记录的退出码转换为交付证据状态。
+func (v *VerifyResult) ExitStatus() string {
+	switch v.ExitCode {
+	case 0:
+		return "passed"
+	case -1:
+		return "unknown"
+	default:
+		return "failed"
+	}
+}
+
 // Task 是 Run 内的一个执行单元（§4.3）。Result 是结果文本本体；
 // ResultDetail 携带 §6.5 要求的引用字段（sessionId/turnId/…），随 Run
 // 持久化，供 salvage 快照与重启对账使用。BaseRevision 是 isolated_worktree

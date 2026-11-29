@@ -85,7 +85,7 @@ func TestTranscriptReaderSettlesInterruptedTail(t *testing.T) {
 			t.Fatalf("turn %d status=%q, want interrupted", index, status)
 		}
 	}
-	if nativeHistoryActive(snapshot) {
+	if snapshot.LastTurnInProgress() {
 		t.Fatal("interrupted tail must not read as active")
 	}
 	marker := snapshot.Turns[1].MustGet("messages").(*jsoncompat.Array)
@@ -119,7 +119,7 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 	if err != nil || snapshot == nil {
 		t.Fatalf("snapshot=%v err=%v", snapshot, err)
 	}
-	if nativeHistoryActive(snapshot) {
+	if snapshot.LastTurnInProgress() {
 		t.Fatal("local command output must not read as an active turn")
 	}
 	if snapshot.Title != "修复回补" || len(snapshot.Turns) != 2 {
@@ -257,11 +257,11 @@ func TestTranscriptReaderSettlesStaleTailAfterSixMinutes(t *testing.T) {
 	}
 	read := TranscriptReader(root)
 	active, err := read(id)
-	if err != nil || active == nil || !nativeHistoryActive(active) {
+	if err != nil || active == nil || !active.LastTurnInProgress() {
 		t.Fatalf("first transcript read should retain the active tail: snapshot=%v err=%v", active, err)
 	}
 	settled, err := read(id)
-	if err != nil || settled == nil || nativeHistoryActive(settled) {
+	if err != nil || settled == nil || settled.LastTurnInProgress() {
 		t.Fatalf("unchanged transcript older than six minutes should settle: snapshot=%v err=%v", settled, err)
 	}
 	if status, _ := settled.Turns[len(settled.Turns)-1].MustGet("status").(string); status != "interrupted" {

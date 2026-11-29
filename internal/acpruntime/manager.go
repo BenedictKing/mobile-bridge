@@ -316,6 +316,7 @@ type Manager struct {
 
 	mu         sync.Mutex
 	sessions   map[string]*Session
+	hidden     func(string) bool
 	generation uint64
 	now        func() float64
 	// opening single-flights concurrent Open calls per session id: every
@@ -323,7 +324,7 @@ type Manager struct {
 	// connection-per-open steals the session's update routing from the
 	// surviving session (the host routes by sessionId to the last
 	// registrant), leaving the opened chat permanently empty.
-	opening map[string]chan struct{}
+	opening map[string]sessionOpen
 	// attaching single-flights the read-only→live upgrade per session id so
 	// a burst of mutations cannot spawn parallel wrappers.
 	attaching map[string]chan struct{}
@@ -334,13 +335,20 @@ type Manager struct {
 	listAt   time.Time
 }
 
+type sessionOpen struct {
+	done chan struct{}
+	cwd  string
+}
+
+var ErrSessionHidden = errors.New("找不到这个会话")
+
 func New(executable string) *Manager {
-	return &Manager{Executable: executable, sessions: map[string]*Session{}, opening: map[string]chan struct{}{}, attaching: map[string]chan struct{}{}, now: func() float64 { return float64(time.Now().UnixMilli()) / 1000 },
+	return &Manager{Executable: executable, sessions: map[string]*Session{}, opening: map[string]sessionOpen{}, attaching: map[string]chan struct{}{}, now: func() float64 { return float64(time.Now().UnixMilli()) / 1000 },
 		InitializeTimeout: 10 * time.Second, ListTTL: 30 * time.Second}
 }
 
 func NewCommand(command []string) *Manager {
-	return &Manager{Command: append([]string{}, command...), sessions: map[string]*Session{}, opening: map[string]chan struct{}{}, attaching: map[string]chan struct{}{}, now: func() float64 { return float64(time.Now().UnixMilli()) / 1000 },
+	return &Manager{Command: append([]string{}, command...), sessions: map[string]*Session{}, opening: map[string]sessionOpen{}, attaching: map[string]chan struct{}{}, now: func() float64 { return float64(time.Now().UnixMilli()) / 1000 },
 		InitializeTimeout: 10 * time.Second, ListTTL: 30 * time.Second}
 }
 
@@ -584,7 +592,7 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 		}
 		rowID := id
 		if !listed[rowID] {
-			rowID = m.canonicalLocked(id)
+			rowID = m.canonicalID(id)
 		}
 		index, exists := listedRows[rowID]
 		if !exists {
@@ -614,7 +622,7 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 		if listed[id] {
 			continue
 		}
-		if canonical := m.canonicalLocked(id); canonical != "" && listed[canonical] {
+		if canonical := m.canonicalID(id); canonical != "" && listed[canonical] {
 			continue
 		}
 		row := jsoncompat.NewObject()
@@ -634,7 +642,7 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 		if id == "" || listed[id] {
 			continue
 		}
-		if canonical := m.canonicalLocked(id); canonical != "" && listed[canonical] {
+		if canonical := m.canonicalID(id); canonical != "" && listed[canonical] {
 			continue
 		}
 		listed[id] = true
@@ -643,7 +651,7 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 	return rows
 }
 
-func (m *Manager) canonicalLocked(id string) string {
+func (m *Manager) canonicalID(id string) string {
 	if m.Canonical == nil || id == "" {
 		return ""
 	}
@@ -664,9 +672,9 @@ func (m *Manager) Knows(id string) bool {
 	m.mu.Lock()
 	_, live := m.sessions[id]
 	if !live {
-		if key := m.openKey(id); key != id {
-			_, live = m.sessions[key]
-		}
+		key := m.openKey(id)
+		_, live = m.sessions[key]
+		live = live || m.openingLocked(key).done != nil
 	}
 	m.mu.Unlock()
 	if live {
@@ -685,7 +693,7 @@ func (m *Manager) Knows(id string) bool {
 	if _, listed := m.listIDs[id]; listed {
 		return true
 	}
-	canonical := m.canonicalUnlocked(id)
+	canonical := m.canonicalID(id)
 	if canonical == "" {
 		return false
 	}
@@ -698,24 +706,38 @@ func (m *Manager) Knows(id string) bool {
 // first turn. Deleting a chat must hide every alias, or the row comes back
 // under whichever id the agent's own list uses.
 func (m *Manager) Aliases(id string) []string {
-	if id == "" {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.aliasesLocked(id)
+}
+
+func (m *Manager) aliasesLocked(id string) []string {
+	if id == "" || m.Canonical == nil {
 		return nil
 	}
+	key := m.openKey(id)
 	aliases := []string{}
-	if canonical := m.canonicalLocked(id); canonical != "" && canonical != id {
-		aliases = append(aliases, canonical)
+	seen := map[string]bool{id: true}
+	add := func(other string) {
+		if other != "" && !seen[other] && m.openKey(other) == key {
+			seen[other] = true
+			aliases = append(aliases, other)
+		}
 	}
-	if m.Created == nil {
-		return aliases
+	if key != id {
+		aliases = append(aliases, key)
+		seen[key] = true
 	}
 	for _, row := range m.Created.Rows(m.Kind) {
 		other, _ := row.MustGet("sessionId").(string)
-		if other == "" || other == id {
-			continue
-		}
-		if m.canonicalLocked(other) == id {
-			aliases = append(aliases, other)
-		}
+		add(other)
+	}
+	// Materialization can precede the optional creation record.
+	for liveID := range m.sessions {
+		add(liveID)
+	}
+	for openingID := range m.opening {
+		add(openingID)
 	}
 	return aliases
 }
@@ -732,6 +754,12 @@ func (m *Manager) HasListCache() bool {
 func (m *Manager) CwdFor(id string) string {
 	m.mu.Lock()
 	session := m.sessions[id]
+	if session == nil && len(m.opening) != 0 {
+		if pending := m.openingLocked(m.openKey(id)); pending.done != nil {
+			m.mu.Unlock()
+			return pending.cwd
+		}
+	}
 	m.mu.Unlock()
 	if session != nil {
 		return session.Cwd
@@ -744,7 +772,7 @@ func (m *Manager) CwdFor(id string) string {
 		m.listMu.Unlock()
 		return cwd
 	}
-	canonical := m.canonicalUnlocked(id)
+	canonical := m.canonicalID(id)
 	cwd := m.listIDs[canonical]
 	m.listMu.Unlock()
 	if cwd != "" {
@@ -761,16 +789,6 @@ func (m *Manager) CwdFor(id string) string {
 	return ""
 }
 
-func (m *Manager) canonicalUnlocked(id string) string {
-	if m.Canonical == nil || id == "" {
-		return ""
-	}
-	if len(id) >= 5 && id[:5] == "sess_" {
-		return ""
-	}
-	return m.Canonical(id)
-}
-
 // openKey normalizes a requested session id onto the id the agent itself must
 // be addressed by. Lazy agents (zcode) hand out a placeholder from
 // session/new and materialize the backend sess_* id on the first prompt;
@@ -779,10 +797,38 @@ func (m *Manager) canonicalUnlocked(id string) string {
 // handle keyed by the canonical id. Unknown or unmaterialized placeholders
 // keep the requested id (they may still load, exactly as before).
 func (m *Manager) openKey(id string) string {
-	if canonical := m.canonicalUnlocked(id); canonical != "" && canonical != id {
+	if canonical := m.canonicalID(id); canonical != "" && canonical != id {
 		return canonical
 	}
 	return id
+}
+
+// CanonicalID returns the backend id when the provider has materialized a
+// placeholder, or "" when there is no mapping.
+func (m *Manager) CanonicalID(id string) string { return m.canonicalID(id) }
+
+// SetHiddenLookup binds the gateway's committed hide ledger to handle admission.
+func (m *Manager) SetHiddenLookup(hidden func(string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hidden = hidden
+}
+
+func (m *Manager) hiddenLocked(id, key string) bool {
+	return m.hidden != nil && (m.hidden(id) || (key != id && m.hidden(key)))
+}
+
+// A placeholder can materialize while its session/load is still in flight.
+func (m *Manager) openingLocked(key string) sessionOpen {
+	if pending := m.opening[key]; pending.done != nil || m.Canonical == nil {
+		return pending
+	}
+	for id, pending := range m.opening {
+		if m.openKey(id) == key {
+			return pending
+		}
+	}
+	return sessionOpen{}
 }
 
 // liveAliasLocked returns a live handle registered under another id that
@@ -791,18 +837,11 @@ func (m *Manager) openKey(id string) string {
 // prompt. Reusing that handle is what keeps concurrent opens of the two ids
 // on one wrapper. Callers hold m.mu.
 func (m *Manager) liveAliasLocked(key string) *Session {
-	if m.Created == nil {
+	if m.Canonical == nil {
 		return nil
 	}
-	for _, row := range m.Created.Rows(m.Kind) {
-		other, _ := row.MustGet("sessionId").(string)
-		if other == "" || other == key {
-			continue
-		}
-		if m.canonicalLocked(other) != key {
-			continue
-		}
-		if session := m.sessions[other]; session != nil && !session.IsClosed() {
+	for other, session := range m.sessions {
+		if other != key && session != nil && !session.IsClosed() && m.openKey(other) == key {
 			return session
 		}
 	}
@@ -874,9 +913,13 @@ func (m *Manager) open(id, cwd string, timeout time.Duration, history bool) (*Se
 	// One canonical key per underlying session: session/load, prompts and the
 	// handle registry all address the backend id, whichever alias the caller
 	// (team binding, list row, queue entry) holds.
-	key := m.openKey(id)
 	for {
 		m.mu.Lock()
+		key := m.openKey(id)
+		if m.hiddenLocked(id, key) {
+			m.mu.Unlock()
+			return nil, ErrSessionHidden
+		}
 		if session := m.sessions[key]; session != nil && !session.IsClosed() {
 			m.mu.Unlock()
 			return session, nil
@@ -885,17 +928,17 @@ func (m *Manager) open(id, cwd string, timeout time.Duration, history bool) (*Se
 			m.mu.Unlock()
 			return session, nil
 		}
-		if done, ok := m.opening[key]; ok {
+		if pending := m.openingLocked(key); pending.done != nil {
 			// Another caller is opening this id; wait and re-check instead of
 			// opening a parallel handle. Through an Agent Host every open is a
 			// new connection that re-registers the sessionId routing, so a
 			// parallel open steals the survivor's update stream.
 			m.mu.Unlock()
-			<-done
+			<-pending.done
 			continue
 		}
 		done := make(chan struct{})
-		m.opening[key] = done
+		m.opening[key] = sessionOpen{done: done, cwd: cwd}
 		m.mu.Unlock()
 
 		var fresh *Session
@@ -978,11 +1021,22 @@ func (m *Manager) Attach(id, cwd string, timeout time.Duration) (*Session, error
 // current one. Readers never observe a half-loaded session.
 func (m *Manager) Reconcile(id, cwd string, timeout time.Duration) (*Session, error) {
 	key := m.openKey(id)
+	m.mu.Lock()
+	hidden := m.hiddenLocked(id, key)
+	m.mu.Unlock()
+	if hidden {
+		return nil, ErrSessionHidden
+	}
 	fresh, err := m.openControlled(key, cwd, timeout)
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
+	if m.hiddenLocked(id, key) {
+		m.mu.Unlock()
+		fresh.Close()
+		return nil, ErrSessionHidden
+	}
 	old := m.sessions[key]
 	if old != nil {
 		old.mu.Lock()
@@ -3352,27 +3406,38 @@ func (m *Manager) skillCatalog(session *Session, rawQuery string, wanted []strin
 	return result
 }
 
-// Drop closes one live session handle and forgets it (session delete/hide);
-// the agent's own stored session is not touched. A later Open re-reads it.
-func (m *Manager) Drop(id string) {
-	key := m.openKey(id)
+// Drop commits the alias group under the admission lock, then drains opens
+// admitted before the commit. A nil save just releases the session.
+func (m *Manager) Drop(id string, save func(...string) error) ([]string, error) {
 	m.mu.Lock()
-	session := m.sessions[key]
-	if session == nil {
-		session = m.liveAliasLocked(key)
+	ids := append([]string{id}, m.aliasesLocked(id)...)
+	if save != nil {
+		if err := save(ids...); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 	}
-	if session != nil {
-		delete(m.sessions, session.ID)
+	var dropped []*Session
+	for _, alias := range ids {
+		for _, done := range [...]chan struct{}{m.opening[alias].done, m.attaching[alias]} {
+			if done != nil {
+				m.mu.Unlock()
+				<-done
+				m.mu.Lock()
+			}
+		}
+		if session := m.sessions[alias]; session != nil {
+			delete(m.sessions, alias)
+			dropped = append(dropped, session)
+		}
 	}
 	m.mu.Unlock()
-	// A deleted chat must not come back with an old gauge or list row if its
-	// id is reused (lazy agents may have recorded it under the placeholder id
-	// too).
-	m.Usage.Forget(m.Kind, id)
-	m.Created.Forget(m.Kind, id)
-	if session != nil {
-		m.Usage.Forget(m.Kind, session.ID)
-		m.Created.Forget(m.Kind, session.ID)
+	for _, alias := range ids {
+		m.Usage.Forget(m.Kind, alias)
+		m.Created.Forget(m.Kind, alias)
+	}
+	for _, session := range dropped {
 		session.Close()
 	}
+	return ids, nil
 }

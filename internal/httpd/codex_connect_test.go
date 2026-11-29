@@ -4,6 +4,7 @@ package httpd
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -182,6 +183,40 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 	}}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close(); listener.Close() })
+}
+
+func TestQueueDoesNotReplayHiddenSessionAfterReload(t *testing.T) {
+	fixture := newOrdinaryCLIFixture(t, false, false)
+	env := fixture.env
+	handoff := env.request(http.MethodPost, "/api/sessions/"+env.threadID+"/execution", `{"target":"cli"}`)
+	if handoff.Code != http.StatusOK {
+		t.Fatalf("fixture did not acquire CLI thread: %s", handoff.Body.String())
+	}
+	queuePath := env.server.Queue.path
+	const id = "1aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	if _, _, err := env.server.Queue.enqueue(env.threadID, id, "hidden pending", "queue", "", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	hiddenPath := filepath.Join(t.TempDir(), "hidden-sessions.json")
+	raw, err := json.Marshal([]string{env.threadID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hiddenPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env.server.Hidden = LoadHiddenSessions(hiddenPath)
+	env.server.Queue, err = LoadSubmissions(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.server.safeDispatchQueuedPass()
+	if got := fixture.sends.Load(); got != 0 {
+		t.Fatalf("dispatched %d hidden submissions", got)
+	}
+	if entry := env.server.Queue.get(env.threadID, id); entry != nil && entry.Status != SubQueued {
+		t.Fatalf("hidden submission was claimed: %+v", entry)
+	}
 }
 
 func TestOrdinaryCodexCLIExplicitHandoffAndRecovery(t *testing.T) {

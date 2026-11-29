@@ -131,7 +131,7 @@ func aggregateGoals(outcomes []team.GoalOutcome) team.GoalOutcome {
 	if met > 0 && met < len(outcomes) && out.Status == "unsatisfied" {
 		out.Status = "partial"
 	}
-	out.Label = team.GoalOutcomeLabels[out.Status]
+	out.Label = team.GoalOutcomeLabel(out.Status)
 	if out.Closed {
 		out.Label = "已关闭"
 		out.Reason = "已结束目标追踪；不代表目标已达成。"

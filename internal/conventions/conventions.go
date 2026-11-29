@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -100,15 +101,8 @@ func (s *Settings) Update(input *jsoncompat.Object) (*jsoncompat.Object, error) 
 
 // saveLocked writes atomically: tmp file + rename, 0600, trailing newline.
 func (s *Settings) saveLocked(desired bool) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
 	stored := jsoncompat.NewObject()
 	stored.Set("artifactPaths", desired)
 	payload := append(jsoncompat.EncodePythonIndent2(stored), '\n')
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return atomicfile.WriteWithParents(s.path, payload)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,79 @@ const (
 
 func mobileRegisterBody(deviceID, kind, token string) map[string]any {
 	return map[string]any{"deviceId": deviceID, "kind": kind, "token": token}
+}
+
+// A directory at the ledger's destination makes rename fail while the
+// provider configuration and the temporary file's parent stay accessible.
+func blockMobileLedgerReplace(t *testing.T, path string) func() {
+	t.Helper()
+	saved := filepath.Join(t.TempDir(), "saved.json")
+	if err := os.Rename(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(saved, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMobilePushRegisterSaveFailureRetry(t *testing.T) {
+	secondToken := strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, owner, id, token string
+		unregister             bool
+		wantCount              int
+	}{
+		{"register", "second", testDeviceID2, secondToken, false, 2},
+		{"update", "first", testDeviceID, secondToken, false, 1},
+		{"transfer", "second", testDeviceID2, testAPNSToken, false, 1},
+		{"unregister", "first", testDeviceID, testAPNSToken, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			push, feed, _ := mobilePushFixture(t, true)
+			if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "first", "o"); err != nil {
+				t.Fatal(err)
+			}
+			before := push.DevicesJSON()
+			body := mobileRegisterBody(tc.id, "apns", tc.token)
+			body["enabled"] = !tc.unregister
+			restore := blockMobileLedgerReplace(t, push.path())
+			_, err := push.Register(body, tc.owner, "o")
+			var linkErr *os.LinkError
+			if !errors.As(err, &linkErr) || linkErr.Op != "rename" || !strings.HasPrefix(err.Error(), "推送设备替换失败: ") {
+				t.Fatalf("blocked replacement: %v", err)
+			}
+			if got := push.DevicesJSON(); !reflect.DeepEqual(got, before) {
+				t.Errorf("failed save changed the published devices: keys=%v", sortedDeviceKeys(got))
+			}
+			restore()
+			result, err := push.Register(body, tc.owner, "o")
+			if err != nil || result["registered"] != !tc.unregister {
+				t.Fatalf("retry result=%v err=%v", result, err)
+			}
+			devices := push.DevicesJSON()
+			if len(devices) != tc.wantCount {
+				t.Fatalf("retry device count=%d want %d", len(devices), tc.wantCount)
+			}
+			if !tc.unregister {
+				device := devices[pushDeviceKey(tc.owner, tc.id, "apns")]
+				if device == nil || device.Owner != tc.owner || device.Token != tc.token {
+					t.Fatalf("retry device=%+v", device)
+				}
+			}
+			if disk := NewMobilePush(push.dir, feed).DevicesJSON(); !reflect.DeepEqual(disk, devices) {
+				t.Errorf("reloaded devices differ from retry: keys=%v", sortedDeviceKeys(disk))
+			}
+		})
+	}
 }
 
 func TestMobilePushRegisterValidation(t *testing.T) {
@@ -189,6 +263,39 @@ func (s *mobileFakeSender) deliveries() []string {
 	return append([]string(nil), s.sent...)
 }
 
+func TestMobilePushDeliveredCursorSurvivesSaveFailure(t *testing.T) {
+	push, feed, _ := mobilePushFixture(t, true)
+	if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+		t.Fatal(err)
+	}
+	sender := &mobileFakeSender{}
+	push.Sender(sender)
+	appendMobile(t, feed, []string{"first"}, "thread", "local", "request", "")
+	restore := blockMobileLedgerReplace(t, push.path())
+	push.Drain(nil, nil)
+	key := pushDeviceKey("owner", testDeviceID, "apns")
+	if got := push.DevicesJSON()[key].Cursor; got != 1 {
+		t.Errorf("cursor after delivery=%d, want 1", got)
+	}
+	restore()
+	if got := NewMobilePush(push.dir, feed).DevicesJSON()[key].Cursor; got != 0 {
+		t.Fatalf("persisted cursor after failed save=%d, want 0", got)
+	}
+	push.Drain(nil, nil)
+	if got := NewMobilePush(push.dir, feed).DevicesJSON()[key].Cursor; got != 1 {
+		t.Fatalf("receipt still missing after storage recovered: cursor=%d", got)
+	}
+	appendMobile(t, feed, []string{"second"}, "thread", "local", "request", "")
+	push.Drain(nil, nil)
+	want := []string{testAPNSToken[:8] + "@1", testAPNSToken[:8] + "@2"}
+	if got := sender.deliveries(); !reflect.DeepEqual(got, want) {
+		t.Errorf("deliveries=%v want %v", got, want)
+	}
+	if got := NewMobilePush(push.dir, feed).DevicesJSON()[key].Cursor; got != 2 {
+		t.Fatalf("persisted cursor after recovery=%d, want 2", got)
+	}
+}
+
 func TestMobilePushDrainAdvancesPerDeviceCursor(t *testing.T) {
 	push, feed, _ := mobilePushFixture(t, true)
 	if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner-a", "o"); err != nil {
@@ -222,6 +329,76 @@ func TestMobilePushDrainAdvancesPerDeviceCursor(t *testing.T) {
 		if device.Cursor != 2 {
 			t.Fatalf("device %s cursor=%d", key, device.Cursor)
 		}
+	}
+}
+
+func TestMutedCompletionAdvancesAlertCursorAndEndsLiveActivity(t *testing.T) {
+	push, feed, _ := mobilePushFixture(t, true)
+	if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+		t.Fatal(err)
+	}
+	const activityToken = "bbbbbbaaaa111122223333444455556666777788889999aaabbbcccdddeeefff"
+	body := mobileRegisterBody(testDeviceID2, "activity", activityToken)
+	body["thread"] = testDeviceID
+	if _, err := push.Register(body, "owner", "o"); err != nil {
+		t.Fatal(err)
+	}
+	sender := &mobileFakeSender{}
+	push.Sender(sender)
+	appendMobile(t, feed, []string{"completion"}, testDeviceID, "local", "completion", "")
+	policy := NewPolicyManager(push.dir)
+	push.drainConfigured(nil)
+	if got := sender.deliveries(); !reflect.DeepEqual(got, []string{activityToken[:8] + "@1"}) {
+		t.Fatalf("muted completion should only end the registered activity: %v", got)
+	}
+	devices := push.DevicesJSON()
+	if len(devices) != 1 || devices[pushDeviceKey("owner", testDeviceID, "apns")].Cursor != 1 {
+		t.Fatalf("muted notification cursor or live activity not settled")
+	}
+	if err := os.WriteFile(policy.path(), []byte(`{"completion":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendMobile(t, feed, []string{"new"}, testDeviceID, "local", "completion", "")
+	push.drainConfigured(nil)
+	if got := sender.deliveries(); !reflect.DeepEqual(got, []string{activityToken[:8] + "@1", testAPNSToken[:8] + "@2"}) {
+		t.Fatalf("delivery after enabling completion: %v", got)
+	}
+}
+
+func TestUnreadableConfigurationDefersDeliveryWithoutAdvancing(t *testing.T) {
+	for _, broken := range []string{"notifications.json", "notification-policies.json"} {
+		t.Run(broken, func(t *testing.T) {
+			push, feed, _ := mobilePushFixture(t, true)
+			if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+				t.Fatal(err)
+			}
+			sender := &mobileFakeSender{}
+			push.Sender(sender)
+			const policy = `{"requests":false,"completion":true}`
+			write := func(name, data string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(push.dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("notification-policies.json", policy)
+			write(broken, "{} garbage")
+			appendMobile(t, feed, []string{"one"}, "chat", "local", "request", "")
+			appendMobile(t, feed, []string{"two"}, "chat", "local", "completion", "")
+			enabled := func() bool { return MobileInboxEnabled(push.dir) }
+			push.drainConfigured(enabled)
+			key := pushDeviceKey("owner", testDeviceID, "apns")
+			if cursor := push.DevicesJSON()[key].Cursor; cursor != 0 || len(sender.deliveries()) != 0 {
+				t.Fatalf("unreadable preferences consumed a notification: cursor=%d", cursor)
+			}
+			write("notification-policies.json", policy)
+			write("notifications.json", `{"mobileEnabled":true}`)
+			push.drainConfigured(enabled)
+			push.drainConfigured(enabled)
+			if got := sender.deliveries(); !reflect.DeepEqual(got, []string{testAPNSToken[:8] + "@2"}) {
+				t.Fatalf("deliveries after recovery: %v", got)
+			}
+		})
 	}
 }
 

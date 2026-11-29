@@ -1,6 +1,6 @@
 # 实现说明
 
-当前 Go 网关的总体结构及关键状态见 [项目级运行图册](docs/system-runtime-diagrams.md)；团队编排的组件、执行/恢复流程与持久状态转换见 [团队编排运行图册](docs/team-runtime-diagrams.md)。两份图册均与规划文档中的后续能力分开。各功能域的现行特性契约见 [特性文档总索引](docs/specs/README.md)。
+当前 Go 网关的总体结构及关键状态见 [项目级运行图册](docs/system-runtime-diagrams.md)；团队编排的组件、执行/恢复流程与持久状态转换见 [团队编排运行图册](docs/team-runtime-diagrams.md)。两份图册均与规划文档中的后续能力分开。各功能域的现行特性契约见 [特性文档总索引](docs/specs/README.md)。持续架构治理状态、依赖基线与优化任务见[架构治理台账](docs/architecture-governance.md)。
 
 团队执行状态与用户目标达成分别判定，具体见 [Run 执行状态与目标达成契约](docs/team-run-outcome-contract.md)。`goal_reviewed` 随 Run journal 保存按事项范围的完成条件、证据绑定和用户判断；Task.completed / Run.completed 仅表示执行事实，事项 resolved 需要当前目标的有效确认。
 
@@ -133,6 +133,8 @@ Windows 自动发现用户目录中的 App 运行时、常见安装目录、MSIX
 
 `web/lazy.js` 统一管理非首屏资源：生产 HTML 的非执行 JSON 清单把延迟组的原始 URL 映射到同次装配的哈希 URL。账号面板在点击入口后初始化，Markdown/KaTeX 与 Diff 在打开聊天前加载，Dagre 和团队画布在团队会话打开前初始化，Swarm 在进入 Run 详情后按需加载；普通团队 Lead 深链也经过画布初始化，图布局保留无图形库时的列表回退。加载器按依赖顺序去重，失败项可在下次进入时重试，不清空已成功的资源，也不触发任何业务写请求。既有脚本仍保持经典全局/CommonJS 兼容层，没有把本轮拆包等同于框架或 ES Module 全量重写。开发期可用锁定的 TypeScript 依赖解析全部自有 JS，并对以 `@ts-check` 显式纳入的文件执行 `checkJs`；新加载器、`SessionActivity` 与 `PendingCommands` 已纳入，既有动态模块按类型收敛进度逐步增加。该检查不进入 Go 构建或网关运行链路。
 
+`web/team.js` 是 `TEAM_TERMINAL_RUN_STATUSES` 的唯一来源，`web/lazy.js` 保证团队画布在其后加载。`web/team-canvas.js` 直接读取此集合，不维护终态回退副本。`tests/test_lazy_assets.js` 固定主脚本顺序和延迟画布入口。
+
 聊天内容、事件流、长轮询和附件接口均需要登录。文件访问仅允许当前聊天引用的本地工作目录或 visualizations 文件，并校验解析后的真实路径及大小；例外是运行时事件产生的 ImageView 条目（桌面截图可在工作目录之外），其路径按事件记录受信。远端文件不映射到 本机文件系统。
 
 ## 模块
@@ -161,6 +163,12 @@ Windows 自动发现用户目录中的 App 运行时、常见安装目录、MSIX
 | `internal/agentmedia` | ACP 实时与 Claude 原生历史的内联图片落盘、内容去重和编码剥离 |
 | `internal/uploads`、`web/`、`android/` | 附件、网页与 Android WebView |
 | `deploy/nas/` | NAS HTTPS 反代教程及可选 Docker 入口 |
+
+`internal/team.RunTerminal` 是 Run 是否到达执行终态的唯一谓词。HTTP 投影、输入队列和 Lead 上下文都调用此谓词；`internal/team.terminalRun` 是同一包内的实现。暂停与等待输入不属于执行终态。恢复资格、事件映射和目标是否达成仍由各自状态规则判断。
+
+`team.SessionResolver` 返回会话归属是否已知、当前 ACP Session 和打开错误。HTTP 适配器拥有 Agent Manager 的选择与开启流程；Team 不需要 Manager 类型来区分未知归属和暂时不可用。
+
+ACP 原生历史读取器（`internal/claude`、`codebuddy`、`dsh`、`kimi`、`mcode`、`opencode`、`zcode`）由 `cmd/gateway` 装配。它们只依赖共享投影、媒体、JSON 和展示文本包，不互相依赖，也不反向依赖 HTTP、Team 或 ACP runtime。
 
 ## 多 Agent 适配
 

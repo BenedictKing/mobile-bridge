@@ -846,13 +846,14 @@ $('notify-form').onsubmit=async event=>{
   finally{if(request===notificationRequest&&id===currentId&&host===currentHost){$('notify-button').disabled=false;$('notify-save').disabled=false;}}
 };
 let notificationDefaultsRequest=0,notificationDirty=false;
+const notificationPolicyDefaultsPath='/api/notifications/policy/defaults';
 window.loadNotificationDefaults=async()=>{
   const request=++notificationDefaultsRequest;
   for(const id of ['notification-requests','notification-completions'])$(id).disabled=true;
   $('notification-settings-error').textContent='';
   if($('app').hidden)return;
   try{
-    const result=await api('/api/notifications/defaults');if(request!==notificationDefaultsRequest)return;
+    const result=await api(notificationPolicyDefaultsPath);if(request!==notificationDefaultsRequest)return;
     $('notification-requests').checked=result.requests;$('notification-completions').checked=result.completion;
     for(const id of ['notification-requests','notification-completions'])$(id).disabled=false;
     notificationDirty=false;
@@ -861,7 +862,7 @@ window.loadNotificationDefaults=async()=>{
 async function saveNotificationDefaults(){
   const body={requests:$('notification-requests').checked,completion:$('notification-completions').checked};
   for(const id of ['notification-requests','notification-completions'])$(id).disabled=true;
-  try{await api('/api/notifications/defaults',body);if(currentId)await loadNotificationState();}
+  try{await api(notificationPolicyDefaultsPath,body);if(currentId)await loadNotificationState();}
   catch(error){await window.loadNotificationDefaults();$('notification-settings-error').textContent=t(error.message);return false;}
   await window.loadNotificationDefaults();
   return true;

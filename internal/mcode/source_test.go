@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
@@ -68,4 +70,48 @@ func TestSourceReadsNativeSession(t *testing.T) {
 	if again, err := source.Load("ses-1"); err != nil || again != nil {
 		t.Fatalf("unchanged load=%v err=%v", again, err)
 	}
+}
+
+func TestSourceInterruptsUnchangedPendingTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, path := openFixture(t)
+		if _, err := db.Exec(`INSERT INTO local_runtime_sessions VALUES ('ses-1', '原生标题', '/work', ?, NULL, 0, 'visible', 'conversation')`, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO local_runtime_message_rows VALUES
+			(1, 'ses-1', 'u1', 'user', 1, '{"role":"user","content":"第一问"}'),
+			(2, 'ses-1', 'a1', 'assistant', 2, '{"role":"assistant","content":"答完了"}'),
+			(3, 'ses-1', 'u2', 'user', 3, '{"role":"user","content":"第二问"}')`); err != nil {
+			t.Fatal(err)
+		}
+		source, err := OpenSource(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Close()
+
+		checkTurns := func(wantTail string) {
+			t.Helper()
+			snapshot, err := source.Load("ses-1")
+			if err != nil || snapshot == nil || len(snapshot.Turns) != 2 {
+				t.Fatalf("Load for %s tail: want two turns, got snapshot=%v err=%v", wantTail, snapshot, err)
+			}
+			if got := snapshot.Turns[0].MustGet("status"); got != "completed" {
+				t.Fatalf("first turn status=%v, want completed", got)
+			}
+			if got := snapshot.Turns[1].MustGet("status"); got != wantTail {
+				t.Fatalf("last turn status=%v, want %s", got, wantTail)
+			}
+		}
+		checkTurns("inProgress")
+		synctest.Sleep(15*time.Minute - time.Millisecond)
+		if again, err := source.Load("ses-1"); err != nil || again != nil {
+			t.Fatalf("unchanged load before timeout=%v err=%v", again, err)
+		}
+		synctest.Sleep(2 * time.Millisecond)
+		checkTurns("interrupted")
+		if again, err := source.Load("ses-1"); err != nil || again != nil {
+			t.Fatalf("unchanged load after interruption=%v err=%v", again, err)
+		}
+	})
 }

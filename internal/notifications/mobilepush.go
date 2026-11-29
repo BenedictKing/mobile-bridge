@@ -10,15 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 // InvalidPushToken marks a device token the provider no longer knows
@@ -61,10 +59,11 @@ type MobilePush struct {
 	sessionValid func(string) bool
 	now          func() float64
 
-	mu        sync.Mutex
-	devices   map[string]*PushDevice
-	activity  map[[2]string]*activityState
-	pushHooks []func()
+	mu            sync.Mutex
+	devices       map[string]*PushDevice
+	receiptsDirty bool // delivery advanced in memory but its last save failed
+	activity      map[[2]string]*activityState
+	pushHooks     []func()
 }
 
 type activityState struct {
@@ -145,18 +144,11 @@ func (p *MobilePush) load() {
 	p.devices = devices
 }
 
-func (p *MobilePush) saveLocked() error {
-	raw, err := json.MarshalIndent(p.devices, "", "  ")
-	if err != nil {
-		return fmt.Errorf("推送设备编码失败: %w", err)
+func (p *MobilePush) saveLocked(devices map[string]*PushDevice) error {
+	if err := writeMobileLedger(p.path(), "推送设备", devices); err != nil {
+		return err
 	}
-	tmp := p.path() + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("推送设备写入失败: %w", err)
-	}
-	if err := os.Rename(tmp, p.path()); err != nil {
-		return fmt.Errorf("推送设备替换失败: %w", err)
-	}
+	p.receiptsDirty = false
 	return nil
 }
 
@@ -179,10 +171,12 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	defer p.mu.Unlock()
 	if enabled, ok := body["enabled"].(bool); ok && !enabled {
 		if _, existed := p.devices[key]; existed {
-			delete(p.devices, key)
-			if err := p.saveLocked(); err != nil {
+			next := maps.Clone(p.devices)
+			delete(next, key)
+			if err := p.saveLocked(next); err != nil {
 				return nil, err
 			}
+			p.devices = next
 		}
 		return map[string]any{"registered": false}, nil
 	}
@@ -221,9 +215,10 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	}
 	// A token belongs to one login. Re-registration replaces an older
 	// session's device with the same token.
-	for old, device := range p.devices {
+	next := maps.Clone(p.devices)
+	for old, device := range next {
 		if old != key && device.Token == token {
-			delete(p.devices, old)
+			delete(next, old)
 		}
 	}
 	previous := p.devices[key]
@@ -237,10 +232,11 @@ func (p *MobilePush) Register(body map[string]any, owner, origin string) (map[st
 	device := &PushDevice{Owner: owner, Token: token, Kind: kind,
 		SourceIcon: body["sourceIcon"] == true, Origin: origin, Thread: thread, Host: host,
 		Updated: p.now(), Cursor: previous.Cursor, StreamID: feed.StreamID, Next: 0}
-	p.devices[key] = device
-	if err := p.saveLocked(); err != nil {
+	next[key] = device
+	if err := p.saveLocked(next); err != nil {
 		return nil, err
 	}
+	p.devices = next
 	return map[string]any{"registered": true}, nil
 }
 
@@ -287,6 +283,7 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 		sender = &ProviderPushSender{}
 	}
 	p.mu.Lock()
+	p.flushReceiptsLocked()
 	snapshot := make([]struct {
 		key    string
 		device *PushDevice
@@ -304,7 +301,8 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 		remove := p.sessionValid != nil && !p.sessionValid(device.Owner)
 		changed := remove
 		if !remove && p.now() >= device.Next {
-			feed := p.feed.Read(device.Cursor, allowed)
+			// Read every sequence so skipping a muted alert also advances the cursor.
+			feed := p.feed.Read(device.Cursor, nil)
 			if device.StreamID != feed.StreamID {
 				device.Cursor = feed.Cursor
 				device.StreamID = feed.StreamID
@@ -315,7 +313,8 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 						ClientID: original.ClientID, Unread: original.Unread, StreamID: device.StreamID}
 					matches := device.Kind != "activity" ||
 						(view.ThreadID == device.Thread && view.Host == device.Host)
-					if !matches || (allowed != nil && !allowed(view.MobileEvent)) || p.now()-view.CreatedAt > 3600 {
+					muted := device.Kind != "activity" && allowed != nil && !allowed(view.MobileEvent)
+					if !matches || muted || p.now()-view.CreatedAt > 3600 {
 						device.Cursor = view.Sequence
 						changed = true
 						continue
@@ -359,7 +358,7 @@ func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool)
 					Kind: "state", Host: device.Host, ThreadID: device.Thread, CreatedAt: state.CreatedAt,
 					Phase: state.Phase},
 					Provider: "codex"}
-				if (p.sessionValid == nil || p.sessionValid(device.Owner)) && (allowed == nil || allowed(event.MobileEvent)) {
+				if p.sessionValid == nil || p.sessionValid(device.Owner) {
 					if err := sender.Send(config, device, event); err != nil {
 						var invalid *InvalidPushToken
 						if errors.As(err, &invalid) {
@@ -400,14 +399,24 @@ func (p *MobilePush) commitDevice(key string, device *PushDevice, remove bool) {
 	} else {
 		p.devices[key] = device
 	}
-	if err := p.saveLocked(); err != nil {
+	// Delivery may already have succeeded. Keep the in-memory progress so a
+	// failed receipt write does not replay it on the next drain.
+	p.receiptsDirty = true
+	p.flushReceiptsLocked()
+}
+
+func (p *MobilePush) flushReceiptsLocked() {
+	if !p.receiptsDirty {
+		return
+	}
+	if err := p.saveLocked(p.devices); err != nil {
 		log.Printf("推送设备落盘失败: %v", err)
 	}
 }
 
 // StartWorker drains on an interval until Stop closes. Wake pushes an extra
 // tick so a fresh event reaches devices without waiting a full interval.
-func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, allowed func(*MobileEvent) bool) (stop chan struct{}, done chan struct{}) {
+func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool) (stop chan struct{}, done chan struct{}) {
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -426,7 +435,7 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, al
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			p.Drain(enabled, allowed)
+			p.drainConfigured(enabled)
 			select {
 			case <-ticker.C:
 			case <-waker:
@@ -436,6 +445,18 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool, al
 		}
 	}()
 	return stop, done
+}
+
+func (p *MobilePush) drainConfigured(enabled func() bool) {
+	if enabled != nil && !enabled() {
+		return
+	}
+	policies, err := NewPolicyManager(p.dir).ReadSnapshot()
+	if err != nil {
+		log.Printf("手机推送策略读取失败，下轮重试: %v", err)
+		return
+	}
+	p.Drain(nil, MobileFilter(policies))
 }
 
 // Wake fires the workers' immediate-drain hook (called on Append).
@@ -460,48 +481,6 @@ func (p *MobilePush) DevicesJSON() map[string]*PushDevice {
 	return out
 }
 
-// MobileInboxEnabled reads the companion inbox switch from notifications.json.
-// It overlays the settings file instead of extending the parity-tested
-// defaults list: absent means enabled (upstream DEFAULTS ships mobileEnabled
-// true), so fresh gateways deliver to the inbox without configuration.
-func MobileInboxEnabled(dataDir string) bool {
-	raw, err := os.ReadFile(settingsPath(dataDir))
-	if err != nil {
-		return true
-	}
-	value, err := jsoncompat.Unmarshal(raw)
-	if err != nil {
-		return true
-	}
-	stored := objectOf(value)
-	if stored == nil {
-		return true
-	}
-	if enabled, ok := stored.MustGet("mobileEnabled").(bool); ok {
-		return enabled
-	}
-	return true
-}
-
-// SetMobileInboxEnabled overlays the switch into notifications.json, keeping
-// every other stored field byte-stable.
-func SetMobileInboxEnabled(dataDir string, enabled bool) error {
-	stored := jsoncompat.NewObject()
-	if raw, err := os.ReadFile(settingsPath(dataDir)); err == nil {
-		if value, err := jsoncompat.Unmarshal(raw); err == nil {
-			if existing := objectOf(value); existing != nil {
-				stored = existing
-			}
-		}
-	}
-	stored.Set("mobileEnabled", enabled)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(settingsPath(dataDir), append(jsoncompat.EncodePythonIndent2(stored), '\n'), 0o600)
-}
-
-// sortedDeviceKeys keeps persistence deterministic.
 func sortedDeviceKeys(devices map[string]*PushDevice) []string {
 	keys := make([]string, 0, len(devices))
 	for key := range devices {

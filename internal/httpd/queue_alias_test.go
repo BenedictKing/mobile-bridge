@@ -298,3 +298,47 @@ func recordedFileLines(dir, name string) []string {
 	}
 	return lines
 }
+
+func TestACPQueueSettleChecksLegacyBackendHide(t *testing.T) {
+	for _, hiddenID := range []string{queueBackend, "sess_other"} {
+		t.Run(hiddenID, func(t *testing.T) {
+			dir := t.TempDir()
+			server, manager := newLazyQueueServer(t, dir, false)
+			t.Cleanup(manager.Close)
+			live, err := manager.Create(queuePlaceholder, dir, "热会话", 3*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := `{"` + queuePlaceholder + `":{"zcodeSid":"` + queueBackend + `"}}`
+			if err := os.WriteFile(filepath.Join(dir, "acp-lazy-sessions.json"), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := server.Hidden.hide(hiddenID); err != nil {
+				t.Fatal(err)
+			}
+			const id = "7aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+			if _, _, err := server.Queue.enqueue(queuePlaceholder, id, "settle", "queue", "", nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			server.Hidden = LoadHiddenSessions(server.Hidden.path)
+			server.Queue = mustLoadSubmissions(t, server.Queue.path)
+			server.QueueSettleACP("zcode", live)
+			// The fake processes its input in order, so the reply fences every prompt.
+			if _, err := live.Process.Request("test/fence", jsoncompat.NewObject(), 3*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			entry := server.Queue.get(queuePlaceholder, id)
+			prompts := recordedFileLines(dir, "prompts.txt")
+			if hiddenID == queueBackend {
+				if entry == nil || entry.Status != SubQueued || len(prompts) != 0 {
+					t.Fatalf("hidden settle: entry=%+v prompts=%v", entry, prompts)
+				}
+			} else if entry == nil || entry.Status != SubAccepted || len(prompts) != 1 || prompts[0] != queuePlaceholder+" settle" {
+				t.Fatalf("visible settle: entry=%+v prompts=%v", entry, prompts)
+			}
+			if loads := recordedFileLines(dir, "loads.txt"); len(loads) != 0 {
+				t.Fatalf("settle reloaded its live handle: %v", loads)
+			}
+		})
+	}
+}

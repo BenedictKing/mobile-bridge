@@ -11,14 +11,12 @@ package notifications
 //
 // 文件布局：{dataDir}/team-run-notifications.json，顶层是行键 map（照
 // outcomes.go 先例）额外存 watermark（unix 秒，优雅关停时刻——启动补发扫描
-// 的水位）。写盘必须临时文件+rename（照 team/store.go atomicWriteFile 的
-// 语义；评审纠正：outcomes.go 的 saveLocked 是裸 os.WriteFile 非原子，
-// 不可照抄）。
+// 的水位）。行与水位在同一次文件替换中发布。
 
 import (
 	"errors"
-	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,18 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-)
-
-// Run 通知类别（键的 kind 段；前四类是 Run 终态，waiting_input/stall 可随
-// Run 生命周期反复出现）。
-const (
-	RunNotifyCompleted    = "completed"
-	RunNotifyFailed       = "failed"
-	RunNotifyCancelled    = "cancelled"
-	RunNotifyStopped      = "stopped"
-	RunNotifyWaitingInput = "waiting_input"
-	RunNotifyStall        = "stall"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 )
 
 const (
@@ -60,7 +49,7 @@ const (
 // （一次 Run 可能多次停靠）与 stall（每段停滞各一次）送达后可重臂；终态
 // 四类一经送达永久去重。
 func runNotifyRecurring(kind string) bool {
-	return kind == RunNotifyWaitingInput || kind == RunNotifyStall
+	return kind == runnotification.RunNotifyWaitingInput || kind == runnotification.RunNotifyStall
 }
 
 // runNotificationRow 是一条 Run 通知的账本行。DeliveredAt>0 表示已送达
@@ -78,23 +67,41 @@ type runNotificationRow struct {
 	DeliveredAt int64
 }
 
+// 同键待发刷新沿用原行，稍后写入时仍可取得期间产生的回执或退避。
+// 新事实与已送达后的重臂各自持有新行，入账前不在可投递的 rows 中。
+type runNotificationWrite struct {
+	target   *runNotificationRow
+	title    string
+	body     string
+	at       int64
+	sourceAt time.Time // 关停补记按 Run 事实时间过滤，历史补记的入账时刻可能更晚。
+}
+
 // RunNotificationLedger 是 Run 通知账本。Record 幂等（同键待发不重置退避；
 // 终态类已送达不再发、反复类已送达按新事件重臂）；Reconcile 按 channel
 // 重试直至送达。
 type RunNotificationLedger struct {
 	DataDir string
 
-	mu        sync.Mutex
-	rows      map[string]*runNotificationRow
-	watermark int64
-	wake      chan struct{}
+	reconcileMu   sync.Mutex // 同一轮投递跨越解锁区间，同一账本串行对账。
+	mu            sync.Mutex
+	rows          map[string]*runNotificationRow
+	unwritten     map[string]runNotificationWrite // 生产入口负责重试的事实，按 run+kind 合并。
+	backfillFrom  time.Time                       // 超出内存上限的最早事实，留在重启扫描窗口内。
+	watermark     int64
+	receiptsDirty bool // 已执行投递产生的回执或退避，等待下次成功写盘。
+	wake          chan struct{}
 }
 
 // NewRunNotificationLedger 加载（或初始化）Run 通知账本。文件缺失按空账本
 // 启动；解析失败（非原子写遗留的半文件等）按空账本启动并留痕——丢痕迹的
 // 代价是同类通知可能重发一次，远好于拒绝启动。
 func NewRunNotificationLedger(dataDir string) *RunNotificationLedger {
-	ledger := &RunNotificationLedger{DataDir: dataDir, rows: map[string]*runNotificationRow{}}
+	ledger := &RunNotificationLedger{
+		DataDir:   dataDir,
+		rows:      map[string]*runNotificationRow{},
+		unwritten: map[string]runNotificationWrite{},
+	}
 	ledger.load()
 	return ledger
 }
@@ -103,42 +110,96 @@ func (l *RunNotificationLedger) path() string {
 	return filepath.Join(l.DataDir, "team-run-notifications.json")
 }
 
-// Record 把一次 Run 通知事实写入账本（键=JSON["run",runId,kind]）：
+// Record 同步写入已发生的 Run 通知事实。首次写失败返回该错误，并保留
+// 事实供 worker 的下次对账补写。只有已入账行可投递。键=JSON["run",runId,kind]。
 //   - 无行：新建待发行（立即到期）；
 //   - 待发中：刷新标题/正文但不重置退避（幂等重记，事件落账点可能重复回调）；
 //   - 已送达：终态四类 no-op（重启补发扫描的去重依据）；waiting_input/stall
 //     视为新一段事实重臂（一次 Run 可多次停靠/多段停滞）。
 func (l *RunNotificationLedger) Record(runID, teamID, kind, title, body string, at time.Time) error {
-	if runID == "" || kind == "" {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.recordLocked(RunBackfillCandidate{
+		RunID: runID, TeamID: teamID, Kind: kind, Title: title, Body: body, UpdatedAt: at,
+	}, at)
+}
+
+func (l *RunNotificationLedger) recordLocked(fact RunBackfillCandidate, at time.Time) error {
+	if fact.RunID == "" || fact.Kind == "" {
 		return errors.New("Run 通知标识无效")
 	}
-	l.mu.Lock()
-	key := runNotifyKey(runID, kind)
-	switch row := l.rows[key]; {
-	case row == nil:
-		l.rows[key] = &runNotificationRow{
-			RunID: runID, TeamID: teamID, Kind: kind,
-			Title: title, Body: body, At: at.Unix(),
-		}
-	case row.DeliveredAt > 0 && !runNotifyRecurring(kind):
-		l.mu.Unlock()
+	key := runNotifyKey(fact.RunID, fact.Kind)
+	row := l.rows[key]
+	if row != nil && row.DeliveredAt > 0 && !runNotifyRecurring(fact.Kind) {
 		return nil
-	case row.DeliveredAt > 0:
-		l.rows[key] = &runNotificationRow{
-			RunID: runID, TeamID: teamID, Kind: kind,
-			Title: title, Body: body, At: at.Unix(),
-		}
-	default:
-		row.Title = title
-		row.Body = body
-		row.At = at.Unix()
 	}
-	l.trimLocked()
-	err := l.saveLocked()
-	wake := l.wake
-	l.mu.Unlock()
-	poke(wake)
-	return err
+	if row == nil || row.DeliveredAt > 0 {
+		row = &runNotificationRow{RunID: fact.RunID, TeamID: fact.TeamID, Kind: fact.Kind}
+	}
+	write := runNotificationWrite{target: row, title: fact.Title, body: fact.Body, at: at.Unix(), sourceAt: fact.UpdatedAt}
+	if err := l.writeRecordsLocked(map[string]runNotificationWrite{key: write}, l.watermark); err != nil {
+		if prev, ok := l.unwritten[key]; ok && prev.sourceAt.Before(write.sourceAt) {
+			write.sourceAt = prev.sourceAt
+		}
+		l.unwritten[key] = write
+		l.limitUnwrittenLocked()
+		return err
+	}
+	delete(l.unwritten, key)
+	poke(l.wake)
+	return nil
+}
+
+// 采用账本相同的按时间裁剪规则；即使故障持续，水位也不能越过溢出的事实。
+func (l *RunNotificationLedger) limitUnwrittenLocked() {
+	if len(l.unwritten) <= runNotifyLimit {
+		return
+	}
+	var oldest string
+	for key, write := range l.unwritten {
+		if oldest == "" || write.at < l.unwritten[oldest].at || (write.at == l.unwritten[oldest].at && key < oldest) {
+			oldest = key
+		}
+	}
+	at := l.unwritten[oldest].sourceAt
+	if l.backfillFrom.IsZero() {
+		log.Printf("team run 通知待写达到 %d 个键，较早事实留在重启补记窗口", runNotifyLimit)
+	}
+	if l.backfillFrom.IsZero() || at.Before(l.backfillFrom) {
+		l.backfillFrom = at
+	}
+	delete(l.unwritten, oldest)
+}
+
+// 在一次原子替换中提交整批本地写入。收到成功后才替换行内容，保持在途
+// Publish 所持的事实指针有效；失败时旧行、回执和待写集合均不变。
+func (l *RunNotificationLedger) writeRecordsLocked(writes map[string]runNotificationWrite, watermark int64) error {
+	if len(writes) == 0 {
+		return l.commitLocked(l.rows, watermark)
+	}
+	rows := maps.Clone(l.rows)
+	for key, write := range writes {
+		row := *write.target
+		row.Title, row.Body, row.At = write.title, write.body, write.at
+		rows[key] = &row
+	}
+	trimRunRows(rows, writes)
+	if err := l.commitLocked(rows, watermark); err != nil {
+		return err
+	}
+	for key, write := range writes {
+		*write.target = *rows[key]
+		rows[key] = write.target
+	}
+	return nil
+}
+
+func (l *RunNotificationLedger) flushUnwrittenLocked(watermark int64) error {
+	if err := l.writeRecordsLocked(l.unwritten, watermark); err != nil {
+		return err
+	}
+	clear(l.unwritten)
+	return nil
 }
 
 // Delivered 报告该 Run 该类别的送达痕迹是否仍在（7 天内）——启动补发扫描
@@ -150,14 +211,15 @@ func (l *RunNotificationLedger) Delivered(runID, kind string) bool {
 	return row != nil && row.DeliveredAt > 0
 }
 
-// SetWatermark 把水位盖到 at（网关优雅关停时刻）。重启后的补发扫描只考虑
-// watermark−5min 之后更新的 Run；崩溃无优雅关停时水位陈旧，扫描窗口变宽，
-// 由送达痕迹兜底去重。
+// SetWatermark 将剩余待写事实与关停水位一同保存。发生过容量裁剪时，
+// 水位最多推进到最早溢出事实，重启扫描仍覆盖其 UpdatedAt。
 func (l *RunNotificationLedger) SetWatermark(at time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.watermark = at.Unix()
-	return l.saveLocked()
+	if !l.backfillFrom.IsZero() && l.backfillFrom.Before(at) {
+		at = l.backfillFrom
+	}
+	return l.flushUnwrittenLocked(at.Unix())
 }
 
 // Watermark 返回当前水位（从未优雅关停过为零值时间——注意 time.Unix(0,0)
@@ -205,11 +267,16 @@ func (l *RunNotificationLedger) Backfill(now time.Time, margin time.Duration, ca
 		if candidate.UpdatedAt.Before(threshold) {
 			continue
 		}
-		if l.Delivered(candidate.RunID, candidate.Kind) {
+		l.mu.Lock()
+		key := runNotifyKey(candidate.RunID, candidate.Kind)
+		_, live := l.unwritten[key]
+		if row := l.rows[key]; live || (row != nil && row.DeliveredAt > 0) {
+			l.mu.Unlock()
 			continue
 		}
-		if err := l.Record(candidate.RunID, candidate.TeamID, candidate.Kind,
-			candidate.Title, candidate.Body, now); err != nil {
+		err := l.recordLocked(candidate, now)
+		l.mu.Unlock()
+		if err != nil {
 			log.Printf("team run %s 通知补记失败（%s）: %v", candidate.RunID, candidate.Kind, err)
 			continue
 		}
@@ -225,28 +292,22 @@ func (l *RunNotificationLedger) Backfill(now time.Time, margin time.Duration, ca
 // 尝试也不计失败（用户关闭通知期间保持待发，开启后随下轮发出）。痕迹与
 // 超期未决行按保留期清理。
 func (l *RunNotificationLedger) Reconcile(now time.Time, publisher *Publisher) error {
+	l.reconcileMu.Lock()
+	defer l.reconcileMu.Unlock()
 	config := ReadSettings(l.DataDir)
 	channels := Channels(config)
 	clickBase, _ := config.MustGet("clickBase").(string)
 	nowUnix := now.Unix()
 	l.mu.Lock()
-	changed := false
-	for key, row := range l.rows {
-		if row.DeliveredAt > 0 {
-			if now.Sub(time.Unix(row.DeliveredAt, 0)) > runNotifyRetention {
-				delete(l.rows, key)
-				changed = true
-			}
-			continue
-		}
-		if row.At > 0 && now.Sub(time.Unix(row.At, 0)) > runNotifyRetention {
-			delete(l.rows, key)
-			changed = true
-		}
+	var writeErr error
+	if len(l.unwritten) > 0 {
+		writeErr = l.flushUnwrittenLocked(l.watermark)
 	}
-	due := []string{}
+	var due, expired []string
 	for key, row := range l.rows {
-		if row.DeliveredAt == 0 && row.NextAttempt <= nowUnix {
+		if row.expired(now) {
+			expired = append(expired, key)
+		} else if _, waiting := l.unwritten[key]; !waiting && row.DeliveredAt == 0 && row.NextAttempt <= nowUnix {
 			due = append(due, key)
 		}
 	}
@@ -256,38 +317,59 @@ func (l *RunNotificationLedger) Reconcile(now time.Time, publisher *Publisher) e
 		for _, key := range due {
 			l.mu.Lock()
 			row := l.rows[key]
-			l.mu.Unlock()
-			if row == nil || row.DeliveredAt != 0 {
-				continue // 并发清理/送达（如 Backfill 同轮重记）。
+			_, waiting := l.unwritten[key]
+			if waiting || row == nil || row.DeliveredAt != 0 || row.NextAttempt > nowUnix || row.expired(now) {
+				l.mu.Unlock()
+				continue
 			}
-			click := RunClickURL(clickBase, row.TeamID, row.RunID)
+			payload := *row
+			l.mu.Unlock()
+			click := RunClickURL(clickBase, payload.TeamID, payload.RunID)
 			delivered := false
 			for _, channel := range channels.Keys() {
-				if err := publisher.Publish(config, channel, row.Title, row.Body, click); err == nil {
+				if err := publisher.Publish(config, channel, payload.Title, payload.Body, click); err == nil {
 					delivered = true
 				}
 			}
 			l.mu.Lock()
-			if current := l.rows[key]; current != nil && current.DeliveredAt == 0 {
+			// 只确认原来那次事实；即使旧行在途被裁剪，待写刷新仍可持有它。
+			if l.rows[key] == row || l.unwritten[key].target == row {
 				if delivered {
-					current.DeliveredAt = nowUnix
-					current.Attempts = 0
-					current.NextAttempt = 0
+					row.DeliveredAt = nowUnix
+					row.Attempts = 0
+					row.NextAttempt = 0
 				} else {
-					current.Attempts++
-					current.NextAttempt = nowUnix + int64(runNotifyBackoff(current.Kind, current.Attempts)/time.Second)
+					row.Attempts++
+					row.NextAttempt = nowUnix + int64(runNotifyBackoff(row.Kind, row.Attempts)/time.Second)
 				}
-				changed = true
+				l.receiptsDirty = true
 			}
 			l.mu.Unlock()
 		}
 	}
-	if changed {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		return l.saveLocked()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rows := l.rows
+	if len(expired) > 0 {
+		rows = maps.Clone(rows)
+		for _, key := range expired {
+			if row := rows[key]; row != nil && row.expired(now) {
+				delete(rows, key)
+			}
+		}
 	}
-	return nil
+	if !l.receiptsDirty && len(rows) == len(l.rows) {
+		return writeErr
+	}
+	return errors.Join(writeErr, l.commitLocked(rows, l.watermark))
+}
+
+func (row *runNotificationRow) expired(now time.Time) bool {
+	at := row.At
+	if row.DeliveredAt > 0 {
+		at = row.DeliveredAt
+	}
+	return at > 0 && now.Sub(time.Unix(at, 0)) > runNotifyRetention
 }
 
 // RunClickURL 组装 Run 通知的 deep link（clickBase+'/#run='+teamId+'/'+runId）。
@@ -320,7 +402,7 @@ func runNotifyBackoff(kind string, attempts int) time.Duration {
 	if delay > 5*time.Minute {
 		delay = 5 * time.Minute
 	}
-	if kind == RunNotifyStall && delay < runNotifyStallFloor {
+	if kind == runnotification.RunNotifyStall && delay < runNotifyStallFloor {
 		delay = runNotifyStallFloor
 	}
 	return delay
@@ -472,58 +554,46 @@ func (l *RunNotificationLedger) load() {
 	}
 }
 
-func (l *RunNotificationLedger) saveLocked() error {
+func (l *RunNotificationLedger) commitLocked(rows map[string]*runNotificationRow, watermark int64) error {
 	if err := os.MkdirAll(l.DataDir, 0o700); err != nil {
 		return err
 	}
-	return atomicWriteRunLedger(l.path(), append(jsoncompat.EncodePythonIndent2(l.snapshotLocked()), '\n'))
-}
-
-func (l *RunNotificationLedger) snapshotLocked() *jsoncompat.Object {
 	result := jsoncompat.NewObject()
-	result.Set("watermark", l.watermark)
-	keys := make([]string, 0, len(l.rows))
-	for key := range l.rows {
+	result.Set("watermark", watermark)
+	keys := make([]string, 0, len(rows))
+	for key := range rows {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		result.Set(key, l.rows[key].toObject())
+		result.Set(key, rows[key].toObject())
 	}
-	return result
+	if err := atomicfile.WriteWithParents(l.path(), append(jsoncompat.EncodePythonIndent2(result), '\n')); err != nil {
+		return err
+	}
+	l.rows, l.watermark = rows, watermark
+	l.receiptsDirty = false
+	return nil
 }
 
-func (l *RunNotificationLedger) trimLocked() {
-	if len(l.rows) <= runNotifyLimit {
+// 本次要入账的行必须出现在文件里；满额时从其他行中按时间裁剪。
+func trimRunRows(rows map[string]*runNotificationRow, writes map[string]runNotificationWrite) {
+	if len(rows) <= runNotifyLimit {
 		return
 	}
-	keys := make([]string, 0, len(l.rows))
-	for key := range l.rows {
-		keys = append(keys, key)
+	keys := make([]string, 0, len(rows))
+	for key := range rows {
+		if _, writing := writes[key]; !writing {
+			keys = append(keys, key)
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		return l.rows[keys[i]].At < l.rows[keys[j]].At
+		if rows[keys[i]].At == rows[keys[j]].At {
+			return keys[i] < keys[j]
+		}
+		return rows[keys[i]].At < rows[keys[j]].At
 	})
-	for _, key := range keys[:len(keys)-runNotifyLimit] {
-		delete(l.rows, key)
+	for _, key := range keys[:len(rows)-runNotifyLimit] {
+		delete(rows, key)
 	}
-}
-
-// atomicWriteRunLedger 照 team/store.go atomicWriteFile 的写盘语义（MkdirAll
-// 0700、pid+纳秒唯一临时文件 0600、rename 原子替换）：杀进程最多留下孤儿
-// 临时文件，主文件永远是完整的旧版或新版——「半写后可加载」由 rename 的
-// 原子性保证，孤儿 tmp 与主文件同名前缀不同、load 不会读到。
-func atomicWriteRunLedger(path string, content []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, content, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

@@ -1040,6 +1040,35 @@ func (h *handler) handleMethod(write bool) {
 			return
 		}
 		h.output(http.StatusOK, result, contentTypeJSON, "")
+	case path == "/api/notifications/policy/defaults":
+		if h.session(write) == nil {
+			return
+		}
+		if h.server.NotificationDir == "" {
+			h.fail(http.StatusBadRequest, errorBody("当前网关未启用通知服务"))
+			return
+		}
+		var policy *jsoncompat.Object
+		switch h.request.Method {
+		case http.MethodPost:
+			value, err := h.readJSON()
+			if err != nil {
+				h.fail(http.StatusBadRequest, errorBody(err.Error()))
+				return
+			}
+			policy = value.(*jsoncompat.Object)
+		case http.MethodGet:
+		default:
+			h.writer.Header().Set("Allow", "GET, POST")
+			h.fail(http.StatusMethodNotAllowed, errorBody("通知策略只支持读取和保存"))
+			return
+		}
+		result, err := notifications.NewPolicyManager(h.server.NotificationDir).Defaults(policy)
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
+		h.output(http.StatusOK, result, contentTypeJSON, "")
 	case path == "/api/notifications/defaults":
 		if h.session(write) == nil {
 			return
@@ -1059,18 +1088,15 @@ func (h *handler) handleMethod(write bool) {
 				h.fail(http.StatusBadRequest, errorBody(saveErr.Error()))
 				return
 			}
-			// 手机收件箱开关不经 parity defaults：有效布尔时单独覆盖落盘。
-			if enabled, ok := value.(*jsoncompat.Object).MustGet("mobileEnabled").(bool); ok {
-				if err := notifications.SetMobileInboxEnabled(h.server.NotificationDir, enabled); err != nil {
-					h.fail(http.StatusBadRequest, errorBody(err.Error()))
-					return
-				}
-			}
-			result.Set("mobileEnabled", notifications.MobileInboxEnabled(h.server.NotificationDir))
+			result.Set("mobileEnabled", notifications.MobileInboxEnabledIn(result))
 			h.output(http.StatusOK, result, contentTypeJSON, "")
 		} else {
-			settings := notifications.ReadSettings(h.server.NotificationDir)
-			settings.Set("mobileEnabled", notifications.MobileInboxEnabled(h.server.NotificationDir))
+			settings, err := notifications.ReadSettingsChecked(h.server.NotificationDir)
+			if err != nil {
+				h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+				return
+			}
+			settings.Set("mobileEnabled", notifications.MobileInboxEnabledIn(settings))
 			h.output(http.StatusOK, settings, contentTypeJSON, "")
 		}
 	case write && path == "/api/jev/trial":

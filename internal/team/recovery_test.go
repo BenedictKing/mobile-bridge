@@ -103,13 +103,13 @@ func TestReconcileRunLedgerStatusMapping(t *testing.T) {
 		wantRun  bool       // 是否期望 run → waiting_input
 	}{
 		{ledger: "", live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskReady}},
-		{ledger: ledgerQueued, live: true, wantNone: true},
-		{ledger: ledgerAccepted, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskRunning}},
-		{ledger: ledgerAccepted, live: false, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
-		{ledger: ledgerUnknown, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
-		{ledger: ledgerFailed, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskFailed, EventType: EventTaskFailed}},
-		{ledger: ledgerCancelled, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskCancelled}},
-		{ledger: ledgerIgnored, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
+		{ledger: SubStatusQueued, live: true, wantNone: true},
+		{ledger: SubStatusAccepted, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskRunning}},
+		{ledger: SubStatusAccepted, live: false, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
+		{ledger: SubStatusUnknown, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
+		{ledger: SubStatusFailed, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskFailed, EventType: EventTaskFailed}},
+		{ledger: SubStatusCancelled, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskCancelled}},
+		{ledger: SubStatusIgnored, live: true, wantTask: Transition{Kind: TransitionTaskStatus, TaskID: "a", Status: TaskOutcomeUnknown, EventType: EventTaskOutcomeUnknown}, wantRun: true},
 	}
 	for _, testCase := range cases {
 		t.Run("账本="+testCase.ledger+" 存活="+fmt.Sprint(testCase.live), func(t *testing.T) {
@@ -157,7 +157,7 @@ func TestReconcileRunMissingLedgerEntryReturnsReady(t *testing.T) {
 	// 记录取 submissionId 再查账本。
 	run2 := inflightRun(Task{ID: "a", MemberID: "dev", Status: TaskDispatching, InputHash: "h1"})
 	probe2 := newFakeProbe()
-	probe2.ledger["s-dev:sub-1"] = ledgerFailed
+	probe2.ledger["s-dev:sub-1"] = SubStatusFailed
 	transitions = ReconcileRun(run2, events, probe2)
 	failed, ok := findTransition(transitions, TransitionTaskStatus, "a")
 	if !ok || failed.Status != TaskFailed {
@@ -175,7 +175,7 @@ func TestReconcileRunUnknownNeverRedispatches(t *testing.T) {
 		journalEvent("run-1", EventTaskRunning, 2, map[string]any{"taskId": "a"}),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-1"] = ledgerUnknown
+	probe.ledger["s-dev:sub-1"] = SubStatusUnknown
 	transitions := ReconcileRun(run, events, probe)
 	unknown, ok := findTransition(transitions, TransitionTaskStatus, "a")
 	if !ok || unknown.Status != TaskOutcomeUnknown {
@@ -210,7 +210,7 @@ func TestReconcileRunInputHashDrift(t *testing.T) {
 		dispatchEvent("run-1", "a", "s-dev", "sub-2", "h2", 2),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-2"] = ledgerAccepted
+	probe.ledger["s-dev:sub-2"] = SubStatusAccepted
 	probe.live["s-dev"] = true
 	transitions := ReconcileRun(run, events, probe)
 	stopped, ok := findTransition(transitions, TransitionTaskStatus, "a")
@@ -230,7 +230,7 @@ func TestReconcileRunInputHashDrift(t *testing.T) {
 	})
 	events2 := []*Event{dispatchEvent("run-1", "a", "s-dev", "sub-1", "h1", 1)}
 	probe2 := newFakeProbe()
-	probe2.ledger["s-dev:sub-1"] = ledgerQueued
+	probe2.ledger["s-dev:sub-1"] = SubStatusQueued
 	transitions = ReconcileRun(run2, events2, probe2)
 	if stopped, ok := findTransition(transitions, TransitionTaskStatus, "a"); !ok ||
 		stopped.Status != TaskStopped || stopped.EventType != EventTaskInputHashMismatch {
@@ -312,12 +312,25 @@ func TestTaskStoppedCancellationSurvivesJournalReplay(t *testing.T) {
 }
 
 func TestReconcileRunDefensiveBranches(t *testing.T) {
-	t.Run("终态 run 无需对账", func(t *testing.T) {
-		run := inflightRun(Task{ID: "a", MemberID: "dev", Status: TaskRunning, SubmissionID: "sub-1"})
-		run.Status = RunCompleted
-		if transitions := ReconcileRun(run, nil, newFakeProbe()); transitions != nil {
-			t.Fatalf("终态 run 应返回 nil，实际 %v", transitions)
+	t.Run("执行终态跳过对账，暂停和等待输入继续对账", func(t *testing.T) {
+		for _, status := range []string{RunCompleted, RunFailed, RunCancelled, RunStopped, RunOutcomeUnknown, RunPaused, RunWaitingInput} {
+			t.Run(status, func(t *testing.T) {
+				run := inflightRun(Task{ID: "a", MemberID: "dev", Status: TaskRunning, SubmissionID: "sub-1"})
+				run.Status = status
+				events := []*Event{journalEvent(run.ID, EventTaskCompleted, 1, map[string]any{"taskId": "a"})}
+				transitions := ReconcileRun(run, events, forbidProbe{t})
+				if status == RunPaused || status == RunWaitingInput {
+					transition, ok := findTransition(transitions, TransitionTaskStatus, "a")
+					if !ok || transition.Status != TaskCompleted {
+						t.Fatalf("应根据 journal 结算任务，实际 %v", transitions)
+					}
+				} else if transitions != nil {
+					t.Fatalf("终态 run 应返回 nil，实际 %v", transitions)
+				}
+			})
 		}
+	})
+	t.Run("缺少 run 或 probe", func(t *testing.T) {
 		if transitions := ReconcileRun(nil, nil, newFakeProbe()); transitions != nil {
 			t.Fatalf("nil run 应返回 nil，实际 %v", transitions)
 		}
@@ -425,10 +438,10 @@ func TestReconcileRunRetryFailureSupersededByLaterDispatch(t *testing.T) {
 		dispatchEventAttempt("run-1", "a", "s-dev", "sub-2", "h1", 2, 3),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-2"] = ledgerAccepted
+	probe.ledger["s-dev:sub-2"] = SubStatusAccepted
 	probe.live["s-dev"] = true
 	// 旧 attempt 的账本条目仍是 failed：取代后不应按它对账。
-	probe.ledger["s-dev:sub-1"] = ledgerFailed
+	probe.ledger["s-dev:sub-1"] = SubStatusFailed
 
 	transitions := ReconcileRun(run, events, probe)
 	got, ok := findTransition(transitions, TransitionTaskStatus, "a")
@@ -580,7 +593,7 @@ func TestReconcileRunQuotaStoppedSupersededByRedispatch(t *testing.T) {
 		dispatchEventAttempt("run-1", "a", "s-dev", "sub-2", "h1", 2, 3),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-2"] = ledgerQueued
+	probe.ledger["s-dev:sub-2"] = SubStatusQueued
 	transitions := ReconcileRun(run, events, probe)
 	if got, ok := findTransition(transitions, TransitionTaskStatus, "a"); ok {
 		t.Fatalf("queued 应保持现状零迁移（终态已被取代），实际 %+v", got)
@@ -606,7 +619,7 @@ func TestReconcileRunNonRetryableFailureNotSuperseded(t *testing.T) {
 		dispatchEventAttempt("run-1", "a", "s-dev", "sub-2", "h1", 2, 3),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-2"] = ledgerAccepted
+	probe.ledger["s-dev:sub-2"] = SubStatusAccepted
 	probe.live["s-dev"] = true
 	transitions := ReconcileRun(run, events, probe)
 	got, ok := findTransition(transitions, TransitionTaskStatus, "a")
@@ -629,7 +642,7 @@ func TestReconcileRunAttemptMonotonicViolationIgnored(t *testing.T) {
 		dispatchEventAttempt("run-1", "a", "s-dev", "sub-1", "h1", 1, 2),
 	}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-1"] = ledgerFailed
+	probe.ledger["s-dev:sub-1"] = SubStatusFailed
 	transitions := ReconcileRun(run, events, probe)
 	for _, transition := range transitions {
 		if transition.Status == TaskFailed {
@@ -728,13 +741,13 @@ func TestReconcileUnknownLedgerBranches(t *testing.T) {
 		wantStatus string // 空=no-op
 		wantEvent  string
 	}{
-		{"确凿 failed 单向纠正", ledgerFailed, TaskFailed, EventTaskFailed},
-		{"确凿 cancelled 单向纠正", ledgerCancelled, TaskCancelled, EventTaskStopped},
-		{"仍 unknown 不动", ledgerUnknown, "", ""},
+		{"确凿 failed 单向纠正", SubStatusFailed, TaskFailed, EventTaskFailed},
+		{"确凿 cancelled 单向纠正", SubStatusCancelled, TaskCancelled, EventTaskStopped},
+		{"仍 unknown 不动", SubStatusUnknown, "", ""},
 		{"账本无条目不动且绝不 ready", "", "", ""},
-		{"queued 不动", ledgerQueued, "", ""},
-		{"accepted 不动", ledgerAccepted, "", ""},
-		{"ignored 不动（与 ReconcileRun default 分支同调）", ledgerIgnored, "", ""},
+		{"queued 不动", SubStatusQueued, "", ""},
+		{"accepted 不动", SubStatusAccepted, "", ""},
+		{"ignored 不动（与 ReconcileRun default 分支同调）", SubStatusIgnored, "", ""},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -764,11 +777,11 @@ func TestReconcileUnknownLedgerBranches(t *testing.T) {
 	}
 	// 错误文本透传：账本 error 优先，缺省回退队列派发失败文案。
 	run := &Run{ID: "run-1", TeamID: team.ID, Status: RunWaitingInput, Tasks: []Task{newTask("a")}}
-	if got := ReconcileUnknown(run, team, failingProbe{status: ledgerFailed, errText: "队列连接失败"}); len(got) != 1 ||
+	if got := ReconcileUnknown(run, team, failingProbe{status: SubStatusFailed, errText: "队列连接失败"}); len(got) != 1 ||
 		got[0].Error != "队列连接失败" {
 		t.Fatalf("failed 纠正应透转账本错误文本，实际 %v", got)
 	}
-	if got := ReconcileUnknown(run, team, failingProbe{status: ledgerFailed}); len(got) != 1 ||
+	if got := ReconcileUnknown(run, team, failingProbe{status: SubStatusFailed}); len(got) != 1 ||
 		got[0].Error != "队列派发失败" {
 		t.Fatalf("缺省错误文本应为队列派发失败，实际 %v", got)
 	}
@@ -779,7 +792,7 @@ func TestReconcileUnknownLedgerBranches(t *testing.T) {
 			{ID: "notext", MemberID: "dev", Status: TaskOutcomeUnknown, SubmissionID: "sub-notext", Ordinal: 1},
 		}}
 		probe := newFakeProbe()
-		probe.ledger["s-dev:sub-notext"] = ledgerFailed
+		probe.ledger["s-dev:sub-notext"] = SubStatusFailed
 		if transitions := ReconcileUnknown(run, team, probe); len(transitions) != 0 {
 			t.Fatalf("缺 SentText/SubmissionID 的任务无从对账，实际 %v", transitions)
 		}
@@ -790,7 +803,7 @@ func TestReconcileUnknownLedgerBranches(t *testing.T) {
 			{ID: "fly", MemberID: "dev", Status: TaskRunning, SubmissionID: "sub-fly", SentText: "文本", Ordinal: 1},
 		}}
 		probe := newFakeProbe()
-		probe.ledger["s-dev:sub-fly"] = ledgerFailed
+		probe.ledger["s-dev:sub-fly"] = SubStatusFailed
 		if transitions := ReconcileUnknown(run, team, probe); len(transitions) != 0 {
 			t.Fatalf("只读重探只动 outcome_unknown，实际 %v", transitions)
 		}
@@ -1255,7 +1268,7 @@ func TestReconcileRunPausedReconcilesTasksKeepsPaused(t *testing.T) {
 	run.Status = RunPaused
 	events := []*Event{dispatchEvent("run-1", "a", "s-dev", "sub-1", "h1", 1)}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-1"] = ledgerAccepted
+	probe.ledger["s-dev:sub-1"] = SubStatusAccepted
 	probe.live["s-dev"] = true
 
 	transitions := ReconcileRun(run, events, probe)
@@ -1278,7 +1291,7 @@ func TestReconcileRunPausedUnknownUpgradesWaitingInput(t *testing.T) {
 	run.Status = RunPaused
 	events := []*Event{dispatchEvent("run-1", "a", "s-dev", "sub-1", "h1", 1)}
 	probe := newFakeProbe()
-	probe.ledger["s-dev:sub-1"] = ledgerUnknown
+	probe.ledger["s-dev:sub-1"] = SubStatusUnknown
 	probe.live["s-dev"] = true
 
 	transitions := ReconcileRun(run, events, probe)

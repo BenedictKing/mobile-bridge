@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -787,15 +788,7 @@ func zcWriteJSONAtomic(path string, object *jsoncompat.Object) bool {
 	if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 		raw = append(raw, '\n')
 	}
-	tmp := path + ".bridge-tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return false
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return false
-	}
-	return true
+	return atomicfile.Write(path, raw) == nil
 }
 
 var zcWatchOnce sync.Once

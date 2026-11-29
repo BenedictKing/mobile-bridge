@@ -151,12 +151,19 @@ func TestRunGoalReviewScopesAndIssueResolution(t *testing.T) {
 	if err = json.Unmarshal(response.Body.Bytes(), &latest); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || latest.ReviewRunID != nextRunID || latest.Status != "resolved" || latest.Outcome.Status != "satisfied" {
-		t.Fatalf("新 Run 关联后应保留事项确认: %d %+v", response.Code, latest)
+	if response.Code != http.StatusOK || latest.ReviewRunID != nextRunID || latest.Status != "waiting" ||
+		latest.Outcome.Status != "pending_confirmation" || latest.Outcome.AssessedBy != "" || latest.Outcome.Closed {
+		t.Fatalf("Issue 范围变化后必须重新核对，不得沿用旧确认或关闭状态: %d %+v", response.Code, latest)
 	}
 	if len(latest.Outcome.Contract.Criteria) != 2 || latest.Outcome.Contract.Criteria[1].Text != "保留追加条件" ||
-		!strings.Contains(latest.Outcome.Contract.Criteria[0].Text, "甲后续") {
-		t.Fatalf("跨 Run 应保留追加条件并迁移当前范围: %+v", latest.Outcome.Contract.Criteria)
+		!strings.Contains(latest.Outcome.Contract.Criteria[0].Text, "甲后续") ||
+		latest.Outcome.Contract.Criteria[0].State != "unknown" || latest.Outcome.Contract.Criteria[1].State != "unknown" {
+		t.Fatalf("跨 Run 应保留契约定义并使新范围条件待核对: %+v", latest.Outcome.Contract.Criteria)
+	}
+	historical := env.server.TeamInputs.IssueGoal(teamID, goal.Scope.ID)
+	if historical == nil || historical.Scope.Hash != goal.Scope.Hash || historical.Contract.Criteria[0].State != "met" ||
+		historical.AssessedBy != "user" {
+		t.Fatalf("读取新 scope 不得改写旧的已评估记录: %+v", historical)
 	}
 
 	const activeRunID = "goal-scope-active-run"
@@ -176,8 +183,8 @@ func TestRunGoalReviewScopesAndIssueResolution(t *testing.T) {
 			activeGoal = &active.GoalOutcomes[i]
 		}
 	}
-	if activeGoal == nil || activeGoal.Status != "satisfied" {
-		t.Fatalf("活跃 Run 不应清除事项确认: %+v", active.GoalOutcomes)
+	if activeGoal == nil || activeGoal.Status == "satisfied" || activeGoal.AssessedBy != "" || activeGoal.Closed {
+		t.Fatalf("再次改变的活跃 Issue scope 不得沿用旧确认: %+v", active.GoalOutcomes)
 	}
 	closeBody, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "version": active.Version,
 		"goalRevision": activeGoal.Contract.Revision, "scopeId": activeGoal.Scope.ID, "scopeHash": activeGoal.Scope.Hash,

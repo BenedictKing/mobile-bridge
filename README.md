@@ -621,13 +621,15 @@ flowchart TD
 make test           # go test ./...
 make test-race      # go test -race ./...
 make check          # build + vet + test + test-race 回归门禁
-make check-web      # 前端解析、checkJs 与 Node 行为测试（先 npm ci）
+make check-web      # 前端解析、checkJs、Node 测试与官网演示快照核验（先 npm ci）
 make conformance    # HTTP 差分对拍 golden
 make android-build  # Android JVM 测试并生成 dist/mobile-bridge-android-debug.apk
 make build-ios      # macOS + Xcode 生成未签名 IPA
 ```
 
 修改 `web/` 后运行 `python3 scripts/build-site-demo.py` 可重新生成 `site/demo-product/web/` 的官网演示副本；该脚本会把懒加载资源写入 `#bridge-assets` 相对路径清单，直接复制文件会让子路径下的演示加载失败。
+
+`make check-web` 会只读核验生成副本与 `web/` 一致，并覆盖缺失、多余和过期文件。
 
 测试使用合成数据和本机临时 TCP/Unix socket，不需要真实账号、运行中的 Codex App 或模型请求。请在仓库根目录执行。
 

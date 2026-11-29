@@ -16,6 +16,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -197,8 +198,5 @@ func (c *CreatedStore) saveLocked() {
 	if err != nil {
 		return
 	}
-	tmp := c.path + ".tmp"
-	if os.WriteFile(tmp, append(raw, '\n'), 0o600) == nil {
-		_ = os.Rename(tmp, c.path)
-	}
+	_ = atomicfile.Write(c.path, append(raw, '\n'))
 }

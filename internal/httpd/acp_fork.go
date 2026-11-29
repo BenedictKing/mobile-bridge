@@ -20,6 +20,12 @@ import (
 	"github.com/google/uuid"
 )
 
+const editedMessageMaxRunes = 100_000
+
+func validEditedMessage(text string) bool {
+	return strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= editedMessageMaxRunes
+}
+
 // acpForkTextsByLocale carries the branch message wording per UI locale:
 // the header line and the closing instruction under the transcript.
 var acpForkTextsByLocale = map[string][2]string{
@@ -167,7 +173,7 @@ func (h *handler) handleACPMessageAction(kind string, manager *acpruntime.Manage
 		return
 	}
 	text := stringField(body, "text")
-	if action != "fork" && (strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 100000) {
+	if action != "fork" && !validEditedMessage(text) {
 		h.fail(http.StatusBadRequest, errorBody("请输入 1–100000 字的消息"))
 		return
 	}

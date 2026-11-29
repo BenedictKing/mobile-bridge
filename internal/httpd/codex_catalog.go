@@ -329,7 +329,7 @@ func (h *handler) handleCodexMessageAction(threadID, acpKind string, body *jsonc
 		return
 	}
 	text := stringField(body, "text")
-	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 100000 {
+	if !validEditedMessage(text) {
 		h.fail(http.StatusBadRequest, errorBody("请输入 1–100000 字的消息"))
 		return
 	}
@@ -485,7 +485,7 @@ func (h *handler) handleCodexForkAction(threadID, action string, body *jsoncompa
 	identifier := stringField(body, "id")
 	key := stringField(body, "key")
 	text := stringField(body, "text")
-	if action != "fork" && (strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 100000) {
+	if action != "fork" && !validEditedMessage(text) {
 		h.fail(http.StatusBadRequest, errorBody("请输入 1–100000 字的消息"))
 		return
 	}

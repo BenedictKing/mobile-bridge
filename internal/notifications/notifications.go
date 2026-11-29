@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -83,29 +84,46 @@ func settingsPath(dataDir string) string {
 	return filepath.Join(dataDir, "notifications.json")
 }
 
+// Readers and partial updates share the lock because the settings file is written in place.
+var settingsMu sync.RWMutex
+
 // ReadSettings mirrors settings(): defaults overlaid with the stored file.
 func ReadSettings(dataDir string) *jsoncompat.Object {
+	settings, _ := ReadSettingsChecked(dataDir)
+	return settings
+}
+
+// ReadSettingsChecked reports storage errors to callers authorizing delivery.
+func ReadSettingsChecked(dataDir string) (*jsoncompat.Object, error) {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return readSettings(dataDir)
+}
+
+func readSettings(dataDir string) (*jsoncompat.Object, error) {
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		result.Set(pair[0].(string), pair[1])
 	}
-	if raw, err := os.ReadFile(settingsPath(dataDir)); err == nil {
-		if value, err := jsoncompat.Unmarshal(raw); err == nil {
-			if stored := objectOf(value); stored != nil {
-				for _, key := range stored.Keys() {
-					entry, _ := stored.Get(key)
-					result.Set(key, entry)
-				}
-			}
-		}
+	stored, err := readNotificationObject(settingsPath(dataDir))
+	if err != nil {
+		return result, err
 	}
-	return result
+	for _, key := range stored.Keys() {
+		result.Set(key, stored.MustGet(key))
+	}
+	return result, nil
 }
 
 // SaveSettings mirrors save_settings: merge into DEFAULTS keys, validate in
 // order, preserve blank tokens only for the same server.
 func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object, error) {
-	prior := ReadSettings(dataDir)
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	prior, err := readSettings(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	result := jsoncompat.NewObject()
 	for _, pair := range defaults {
 		key := pair[0].(string)
@@ -197,6 +215,12 @@ func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object,
 			Field: "bark-key"}
 	}
 	// write_json: indent=2, ensure_ascii=False, trailing newline.
+	// Keep older settings files in their original shape until this switch is set.
+	if enabled, ok := value.MustGet("mobileEnabled").(bool); ok {
+		result.Set("mobileEnabled", enabled)
+	} else if enabled, ok := prior.MustGet("mobileEnabled").(bool); ok {
+		result.Set("mobileEnabled", enabled)
+	}
 	payload := append(jsoncompat.EncodePythonIndent2(result), '\n')
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
@@ -205,6 +229,18 @@ func SaveSettings(dataDir string, value *jsoncompat.Object) (*jsoncompat.Object,
 		return nil, err
 	}
 	return result, nil
+}
+
+// MobileInboxEnabledIn resolves the default for an already read or saved snapshot.
+func MobileInboxEnabledIn(settings *jsoncompat.Object) bool {
+	enabled, ok := settings.MustGet("mobileEnabled").(bool)
+	return !ok || enabled
+}
+
+// MobileInboxEnabled reads the companion inbox switch from notifications.json.
+func MobileInboxEnabled(dataDir string) bool {
+	settings, err := ReadSettingsChecked(dataDir)
+	return err == nil && MobileInboxEnabledIn(settings)
 }
 
 func objectOf(value any) *jsoncompat.Object {
@@ -260,7 +296,7 @@ func Destination(config *jsoncompat.Object, channel string) (string, error) {
 	default:
 		return "", errors.New("未知通知通道")
 	}
-	sum := sha256.Sum256(jsoncompat.EncodePythonDefault(&jsoncompat.Array{Items: values}))
+	sum := sha256.Sum256(jsoncompat.EncodePythonDefaultASCII(&jsoncompat.Array{Items: values}))
 	return channel + ":" + hex.EncodeToString(sum[:]), nil
 }
 

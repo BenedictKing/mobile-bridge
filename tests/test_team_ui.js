@@ -25,6 +25,18 @@ global.BridgeIcons=require('../web/icons.js');
 global.dagre=require('../web/vendor/dagre.min.js');
 const {TeamsPanel,TeamRunScreen,teamRunStopReasonText,teamGraphLayout}=require('../web/team.js');
 
+test('verification badges distinguish missing exit evidence from a failed command',()=>{
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
+  screen.detail={verifyCommand:['make','test'],verify:{exitCode:2},delivery:{verify:{status:'failed'}}};
+  assert.equal(find(screen.renderVerifyBadge(),'team-badge')[0].className,'team-badge b-failed');
+  for(const meta of [{exitCode:-1,status:'unknown'},{exitCode:-1}]){
+    screen.meta={verify:meta};
+    const badge=find(screen.renderVerifyBadge(),'team-badge')[0];
+    assert.equal(badge.className,'team-badge b-waiting_input');
+    assert.equal(badge.textContent,BridgeI18n.t('结果未知'));
+  }
+});
+
 test('completed execution with an unconfirmed goal remains actionable',()=>{
   const {teamRunGroup}=require('../web/team.js');
   assert.equal(teamRunGroup({status:'completed',outcome:{status:'pending_confirmation'}}),'attention');

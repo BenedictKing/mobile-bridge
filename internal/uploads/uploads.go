@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/artifacts"
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/google/uuid"
 )
@@ -109,15 +110,8 @@ func (m *Manager) Put(thread, id, name string, data []byte) (*jsoncompat.Object,
 	}
 	dir := m.folder(thread, id)
 	internal := filepath.Join(dir, "internal")
-	if err := os.MkdirAll(internal, 0o700); err != nil {
-		return nil, err
-	}
 	path := filepath.Join(internal, "original"+suffix(name, imageType(data)))
-	temporary := filepath.Join(internal, "original.part")
-	if err := os.WriteFile(temporary, data, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(temporary, path); err != nil {
+	if err := atomicfile.WriteWithParents(path, data); err != nil {
 		return nil, err
 	}
 	row := jsoncompat.NewObject()
@@ -288,14 +282,7 @@ func (m *Manager) SetThumb(thread, id string, data []byte, width, height int) (*
 }
 
 func (m *Manager) writeMeta(thread, id string, row *jsoncompat.Object) error {
-	if err := os.MkdirAll(filepath.Dir(m.metaPath(thread, id)), 0o700); err != nil {
-		return err
-	}
-	tmp := m.metaPath(thread, id) + ".tmp"
-	if err := os.WriteFile(tmp, append(jsoncompat.EncodePythonIndent2(row), '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.metaPath(thread, id))
+	return atomicfile.WriteWithParents(m.metaPath(thread, id), append(jsoncompat.EncodePythonIndent2(row), '\n'))
 }
 
 // Collect removes uploads older than retention unless protected says a pending

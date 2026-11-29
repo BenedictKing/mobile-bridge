@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/notifications"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 )
 
 // ---- 测试基件 ----
@@ -86,11 +86,11 @@ func TestRunStatusKindMapping(t *testing.T) {
 		event string
 		kind  string
 	}{
-		{EventRunCompleted, notifications.RunNotifyCompleted},
-		{EventRunFailed, notifications.RunNotifyFailed},
-		{EventRunCancelled, notifications.RunNotifyCancelled},
-		{EventRunStopped, notifications.RunNotifyStopped},
-		{EventRunWaitingInput, notifications.RunNotifyWaitingInput},
+		{EventRunCompleted, runnotification.RunNotifyCompleted},
+		{EventRunFailed, runnotification.RunNotifyFailed},
+		{EventRunCancelled, runnotification.RunNotifyCancelled},
+		{EventRunStopped, runnotification.RunNotifyStopped},
+		{EventRunWaitingInput, runnotification.RunNotifyWaitingInput},
 		{EventTaskCompleted, ""}, {EventTaskStopped, ""}, {EventRunCreated, ""},
 		{EventRunStalled, ""}, // stall 不走 run 状态事件映射（表外事件直发）。
 	}
@@ -103,11 +103,11 @@ func TestRunStatusKindMapping(t *testing.T) {
 		status string
 		kind   string
 	}{
-		{RunCompleted, notifications.RunNotifyCompleted},
-		{RunFailed, notifications.RunNotifyFailed},
-		{RunCancelled, notifications.RunNotifyCancelled},
-		{RunStopped, notifications.RunNotifyStopped},
-		{RunWaitingInput, notifications.RunNotifyWaitingInput},
+		{RunCompleted, runnotification.RunNotifyCompleted},
+		{RunFailed, runnotification.RunNotifyFailed},
+		{RunCancelled, runnotification.RunNotifyCancelled},
+		{RunStopped, runnotification.RunNotifyStopped},
+		{RunWaitingInput, runnotification.RunNotifyWaitingInput},
 		{RunDispatching, ""}, {RunReducing, ""}, {RunCreated, ""},
 		{RunOutcomeUnknown, ""}, // 无状态事件可挂（runStatusEvent 空串），不通知。
 	}
@@ -135,7 +135,7 @@ func TestRunNotificationTextComposition(t *testing.T) {
 		},
 	}
 	// 标题：goal 截 60 rune。
-	title, body := RunNotificationText(run, notifications.RunNotifyCompleted)
+	title, body := RunNotificationText(run, runnotification.RunNotifyCompleted)
 	if !strings.HasPrefix(title, "本轮执行结束：") || len([]rune(title)) != len([]rune("本轮执行结束："))+60 {
 		t.Fatalf("标题应含 goal 前 60 rune: %q", title)
 	}
@@ -155,22 +155,22 @@ func TestRunNotificationTextComposition(t *testing.T) {
 		t.Fatalf("只携带前 3 个结果: %q", body)
 	}
 	// 失败通知同样带 salvage 结果（§6.5：失败不得吞掉已完成结果）。
-	title, body = RunNotificationText(run, notifications.RunNotifyFailed)
+	title, body = RunNotificationText(run, runnotification.RunNotifyFailed)
 	if !strings.HasPrefix(title, "运行失败：") || !strings.Contains(body, "有任务失败") || !strings.Contains(body, "- a：第一项结果") {
 		t.Fatalf("失败通知应含原因与 salvage 结果: %q / %q", title, body)
 	}
 	// 取消：原因+计数，无结果摘要。
-	_, body = RunNotificationText(run, notifications.RunNotifyCancelled)
+	_, body = RunNotificationText(run, runnotification.RunNotifyCancelled)
 	if !strings.Contains(body, "有任务失败") || strings.Contains(body, "- a：") {
 		t.Fatalf("取消通知不带结果摘要: %q", body)
 	}
 	// waiting_input：原因+计数。
-	_, body = RunNotificationText(run, notifications.RunNotifyWaitingInput)
+	_, body = RunNotificationText(run, runnotification.RunNotifyWaitingInput)
 	if !strings.Contains(body, "有任务失败") || !strings.Contains(body, "任务 6 个") {
 		t.Fatalf("waiting_input 通知应含原因与计数: %q", body)
 	}
 	// stall：判定线表述（精确时长在 journal 事件 payload）。
-	title, body = RunNotificationText(run, notifications.RunNotifyStall)
+	title, body = RunNotificationText(run, runnotification.RunNotifyStall)
 	if !strings.HasPrefix(title, "运行疑似停滞：") || !strings.Contains(body, "20 分钟") || !strings.Contains(body, "未停止") {
 		t.Fatalf("stall 通知文案不符: %q / %q", title, body)
 	}
@@ -178,7 +178,7 @@ func TestRunNotificationTextComposition(t *testing.T) {
 	if title, body = RunNotificationText(run, "bogus"); title != "" || body != "" {
 		t.Fatalf("未知类别应返回空文案: %q %q", title, body)
 	}
-	if title, body := RunNotificationText(nil, notifications.RunNotifyCompleted); title != "" || body != "" {
+	if title, body := RunNotificationText(nil, runnotification.RunNotifyCompleted); title != "" || body != "" {
 		t.Fatalf("nil run 应返回空文案: %q %q", title, body)
 	}
 }
@@ -203,7 +203,7 @@ func TestOnRunStatusFiresForRunLifecycle(t *testing.T) {
 		submissionID, sentText := h.waitForSubmission(t, "s-lead", "lead 任务")
 		h.completeSubmission("s-lead", submissionID, sentText, "分析完成。")
 		waitFor(t, "run 完成", func() bool { return h.store.Run(run.ID).Status == RunCompleted })
-		waitFor(t, "完成通知", func() bool { return recorder.count(run.ID, notifications.RunNotifyCompleted) == 1 })
+		waitFor(t, "完成通知", func() bool { return recorder.count(run.ID, runnotification.RunNotifyCompleted) == 1 })
 		if recorder.total() != 1 {
 			t.Fatalf("应恰好一次回调，实际 %v", recorder.calls)
 		}
@@ -219,7 +219,7 @@ func TestOnRunStatusFiresForRunLifecycle(t *testing.T) {
 			turnFailedView(sentText, "工具执行异常")))
 		h.queue.setStatus("s-lead", submissionID, SubStatusAccepted, "")
 		waitFor(t, "run 失败", func() bool { return h.store.Run(run.ID).Status == RunFailed })
-		waitFor(t, "失败通知", func() bool { return recorder.count(run.ID, notifications.RunNotifyFailed) == 1 })
+		waitFor(t, "失败通知", func() bool { return recorder.count(run.ID, runnotification.RunNotifyFailed) == 1 })
 		if recorder.total() != 1 {
 			t.Fatalf("应恰好一次回调，实际 %v", recorder.calls)
 		}
@@ -233,7 +233,7 @@ func TestOnRunStatusFiresForRunLifecycle(t *testing.T) {
 		if _, err := h.service.Cancel(run.ID); err != nil {
 			t.Fatalf("取消失败: %v", err)
 		}
-		waitFor(t, "取消通知", func() bool { return recorder.count(run.ID, notifications.RunNotifyCancelled) == 1 })
+		waitFor(t, "取消通知", func() bool { return recorder.count(run.ID, runnotification.RunNotifyCancelled) == 1 })
 		if recorder.total() != 1 {
 			t.Fatalf("应恰好一次回调，实际 %v", recorder.calls)
 		}
@@ -249,7 +249,7 @@ func TestOnRunStatusFiresForRunLifecycle(t *testing.T) {
 		h.queue.setStatus("s-lead", submissionID, SubStatusAccepted, "")
 		waitFor(t, "run 停 waiting_input", func() bool { return h.store.Run(run.ID).Status == RunWaitingInput })
 		waitFor(t, "waiting_input 通知", func() bool {
-			return recorder.count(run.ID, notifications.RunNotifyWaitingInput) == 1
+			return recorder.count(run.ID, runnotification.RunNotifyWaitingInput) == 1
 		})
 		if recorder.total() != 1 {
 			t.Fatalf("停靠应恰好一次回调，实际 %v", recorder.calls)
@@ -276,7 +276,7 @@ func TestOnRunStatusWaitingInputFromRecovery(t *testing.T) {
 	}
 	waitFor(t, "run 停 waiting_input", func() bool { return h.store.Run(run.ID).Status == RunWaitingInput })
 	waitFor(t, "恢复期 waiting_input 通知", func() bool {
-		return recorder.count(run.ID, notifications.RunNotifyWaitingInput) == 1
+		return recorder.count(run.ID, runnotification.RunNotifyWaitingInput) == 1
 	})
 	if recorder.total() != 1 {
 		t.Fatalf("恢复路径应恰好一次回调，实际 %v", recorder.calls)
@@ -312,7 +312,7 @@ func TestStallNotifiesOncePerEpisodeAndResetsOnSuccess(t *testing.T) {
 	subB, _ := h.waitForSubmission(t, "s-dev", "b 任务")
 	// 第一段：推进 21 分钟 → stall（sinceMs 恰 21 分钟——时钟冻结时完成 a）。
 	clock.Advance(21 * time.Minute)
-	waitFor(t, "第一段 stall 通知", func() bool { return recorder.count(run.ID, notifications.RunNotifyStall) == 1 })
+	waitFor(t, "第一段 stall 通知", func() bool { return recorder.count(run.ID, runnotification.RunNotifyStall) == 1 })
 	fresh := h.store.Run(run.ID)
 	if fresh.Status != RunDispatching {
 		t.Fatalf("stall 绝不改 run 状态（§6.3 只通知不停止），实际 %s", fresh.Status)
@@ -338,13 +338,13 @@ func TestStallNotifiesOncePerEpisodeAndResetsOnSuccess(t *testing.T) {
 		_, taskID := stallAnchorOf(h, run.ID)
 		return taskID == "b"
 	})
-	if got := recorder.count(run.ID, notifications.RunNotifyStall); got != 1 {
+	if got := recorder.count(run.ID, runnotification.RunNotifyStall); got != 1 {
 		t.Fatalf("同段停滞只通知一次，实际 %d", got)
 	}
 	// 第二段：c 挂起，推进 21 分钟 → 新一段 stall（lastSuccessAt 刷新重置）。
 	h.waitForSubmission(t, "s-rev", "c 任务")
 	clock.Advance(21 * time.Minute)
-	waitFor(t, "第二段 stall 通知", func() bool { return recorder.count(run.ID, notifications.RunNotifyStall) == 2 })
+	waitFor(t, "第二段 stall 通知", func() bool { return recorder.count(run.ID, runnotification.RunNotifyStall) == 2 })
 	if fresh := h.store.Run(run.ID); fresh.Status != RunDispatching {
 		t.Fatalf("第二段 stall 后 run 仍不得改状态，实际 %s", fresh.Status)
 	}
@@ -394,13 +394,13 @@ func TestStallBlindSpotWaitingInput(t *testing.T) {
 	if err := h.service.RefreshRun(run.ID); err != nil {
 		t.Fatalf("刷新失败: %v", err)
 	}
-	if got := recorder.count(run.ID, notifications.RunNotifyStall); got != 0 {
+	if got := recorder.count(run.ID, runnotification.RunNotifyStall); got != 0 {
 		t.Fatalf("waiting_input 驻留不产 stall 通知，实际 %d", got)
 	}
 	if events := h.eventsOfType(run.ID, EventRunStalled); len(events) != 0 {
 		t.Fatalf("waiting_input 驻留不产 run_stalled 事件，实际 %d", len(events))
 	}
-	if got := recorder.count(run.ID, notifications.RunNotifyWaitingInput); got != 1 {
+	if got := recorder.count(run.ID, runnotification.RunNotifyWaitingInput); got != 1 {
 		t.Fatalf("停靠时刻应有且仅有一次 waiting_input 通知，实际 %d", got)
 	}
 }
@@ -420,7 +420,7 @@ func TestStallDisabledWhenStallAfterNonPositive(t *testing.T) {
 	waitFor(t, "run 保持 dispatching", func() bool {
 		return h.store.Run(run.ID).Status == RunDispatching && h.taskOf(run.ID, "lead").Status == TaskDispatching
 	})
-	if got := recorder.count(run.ID, notifications.RunNotifyStall); got != 0 {
+	if got := recorder.count(run.ID, runnotification.RunNotifyStall); got != 0 {
 		t.Fatalf("stallAfter≤0 应关闭 stall 检查，实际 %d 次", got)
 	}
 	if events := h.eventsOfType(run.ID, EventRunStalled); len(events) != 0 {
@@ -498,9 +498,9 @@ func TestStallAnchorResetsOnResume(t *testing.T) {
 		fresh := h.store.Run(run.ID)
 		return fresh.Status == RunDispatching && h.taskOf(run.ID, "design").Status == TaskDispatching
 	})
-	if got := recorder.count(run.ID, notifications.RunNotifyStall); got != 0 {
+	if got := recorder.count(run.ID, runnotification.RunNotifyStall); got != 0 {
 		t.Fatalf("resume 后 19 分钟不得报 stall（锚点已重置），实际 %d", got)
 	}
 	clock.Advance(2 * time.Minute)
-	waitFor(t, "resume 后到线报 stall", func() bool { return recorder.count(run.ID, notifications.RunNotifyStall) == 1 })
+	waitFor(t, "resume 后到线报 stall", func() bool { return recorder.count(run.ID, runnotification.RunNotifyStall) == 1 })
 }

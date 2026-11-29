@@ -12,16 +12,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 )
 
-// MobileProviderKind is the provider vocabulary the companion apps know; any
-// agent kind may still appear as a provider (it just keeps its own unread
-// bucket and icon fallback).
-var MobileProviders = []string{"codex", "claude", "deepseek", "zcode"}
+// mobileProviderKinds are the built-in unread buckets shown before a provider
+// emits an event. Other providers are added from the persisted feed itself.
+func mobileProviderKinds() [4]string {
+	return [4]string{"codex", "claude", "deepseek", "zcode"}
+}
 
 const mobileEventLimit = 200
 
@@ -133,18 +138,26 @@ func (f *MobileEvents) load() {
 	f.state = &state
 }
 
-func (f *MobileEvents) saveLocked() error {
-	raw, err := json.MarshalIndent(f.state, "", "  ")
+func writeMobileLedger(path, name string, state any) error {
+	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
-		return fmt.Errorf("手机通知编码失败: %w", err)
+		return fmt.Errorf("%s编码失败: %w", name, err)
 	}
-	tmp := f.path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("手机通知写入失败: %w", err)
+	if err := atomicfile.Write(path, append(raw, '\n')); err != nil {
+		if atomicfile.IsRenameError(err) {
+			return fmt.Errorf("%s替换失败: %w", name, err)
+		}
+		return fmt.Errorf("%s写入失败: %w", name, err)
 	}
-	if err := os.Rename(tmp, f.path); err != nil {
-		return fmt.Errorf("手机通知替换失败: %w", err)
+	return nil
+}
+
+func (f *MobileEvents) commitLocked(next *mobileFeedState) error {
+	if err := writeMobileLedger(f.path, "手机通知", next); err != nil {
+		return err
 	}
+	f.state = next
+	f.changedLocked()
 	return nil
 }
 
@@ -248,24 +261,22 @@ func (f *MobileEvents) Append(keys []string, threadID, host, title, body, kind, 
 	}
 	event := &MobileEvent{ID: identity, Sequence: f.state.Cursor + 1, ThreadID: threadID, Host: host,
 		Trace: trace, Kind: kind, Title: title, Body: body, CreatedAt: f.now()}
-	f.state.Cursor = event.Sequence
-	f.state.Events = append(f.state.Events, event)
-	if len(f.state.Events) > mobileEventLimit {
-		f.state.Events = f.state.Events[len(f.state.Events)-mobileEventLimit:]
+	next := *f.state
+	next.Cursor = event.Sequence
+	next.Events = append(slices.Clip(next.Events), event)
+	if len(next.Events) > mobileEventLimit {
+		next.Events = next.Events[len(next.Events)-mobileEventLimit:]
 	}
-	f.state.Pending = append(f.state.Pending, pendingMeta{Sequence: event.Sequence, Host: host,
+	next.Pending = append(slices.Clip(next.Pending), pendingMeta{Sequence: event.Sequence, Host: host,
 		ThreadID: threadID, Kind: kind})
 	if provider != "" {
-		if f.state.Provider == nil {
-			f.state.Provider = map[string]string{}
+		next.Provider = maps.Clone(next.Provider)
+		if next.Provider == nil {
+			next.Provider = map[string]string{}
 		}
-		f.state.Provider[threadID+"|"+host] = provider
+		next.Provider[threadID+"|"+host] = provider
 	}
-	if err := f.saveLocked(); err != nil {
-		return err
-	}
-	f.changedLocked()
-	return nil
+	return f.commitLocked(&next)
 }
 
 func sha256DigestString(values ...string) string {
@@ -296,12 +307,9 @@ func (f *MobileEvents) Acknowledge(provider, stream string, through int64) error
 	if stream != f.state.StreamID || through > f.state.Cursor {
 		return errors.New("通知状态已变化，请刷新后重试")
 	}
-	seen := map[string]int64{}
-	for key, value := range f.state.Seen {
-		seen[key] = value
-	}
+	seen := maps.Clone(f.state.Seen)
 	known := map[string]bool{}
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		known[name] = true
 	}
 	for _, event := range f.state.Pending {
@@ -334,19 +342,15 @@ func (f *MobileEvents) Acknowledge(provider, stream string, through int64) error
 			seen[item] = through
 		}
 	}
-	f.state.Seen = seen
-	kept := f.state.Pending[:0]
+	next := *f.state
+	next.Seen = seen
+	next.Pending = make([]pendingMeta, 0, len(f.state.Pending))
 	for _, event := range f.state.Pending {
 		if event.Sequence > seen[f.clientOf(&MobileEvent{ThreadID: event.ThreadID, Host: event.Host})] {
-			kept = append(kept, event)
+			next.Pending = append(next.Pending, event)
 		}
 	}
-	f.state.Pending = kept
-	if err := f.saveLocked(); err != nil {
-		return err
-	}
-	f.changedLocked()
-	return nil
+	return f.commitLocked(&next)
 }
 
 func (f *MobileEvents) knownProvider(provider string) bool {
@@ -356,7 +360,7 @@ func (f *MobileEvents) knownProvider(provider string) bool {
 }
 
 func (f *MobileEvents) knownProviderLocked(provider string) bool {
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		if name == provider {
 			return true
 		}
@@ -393,7 +397,7 @@ func (f *MobileEvents) Read(after int64, allowed func(*MobileEvent) bool) *Mobil
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	unread := map[string]int64{}
-	for _, name := range MobileProviders {
+	for _, name := range mobileProviderKinds() {
 		unread[name] = 0
 	}
 	for _, event := range f.state.Pending {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
@@ -20,7 +22,7 @@ func openFixture(t *testing.T) (*sql.DB, string) {
 	for _, statement := range []string{
 		`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, time_updated INTEGER, time_archived INTEGER)`,
 		`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT)`,
-		`CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, data TEXT)`,
+		`CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, time_updated INTEGER, data TEXT)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -35,9 +37,9 @@ func TestSourceReadsNativeSession(t *testing.T) {
 		`INSERT INTO session_v2 VALUES ('ses-1', NULL, '原生标题', '/work', 1000, NULL)`,
 		`INSERT INTO session_message VALUES ('msg-u', 'ses-1', 'user', 1, '{"text":"第一问"}')`,
 		`INSERT INTO session_message VALUES ('msg-a', 'ses-1', 'assistant', 2, '{"model":{"id":"model-x"},"content":[],"finish":"stop"}')`,
-		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 0, '{"type":"reasoning","text":"想一想"}')`,
-		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 1, '{"type":"text","text":"答完了"}')`,
-		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 2, '{"type":"tool","id":"call-1","name":"read","state":{"status":"completed","input":{"file":"a"},"content":[{"type":"text","text":"内容 A"}]}}')`,
+		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 0, 1, '{"type":"reasoning","text":"想一想"}')`,
+		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 1, 2, '{"type":"text","text":"答完了"}')`,
+		`INSERT INTO session_part VALUES ('msg-a', 'ses-1', 2, 3, '{"type":"tool","id":"call-1","name":"read","state":{"status":"completed","input":{"file":"a"},"content":[{"type":"text","text":"内容 A"}]}}')`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -71,4 +73,48 @@ func TestSourceReadsNativeSession(t *testing.T) {
 	if again, err := source.Load("ses-1"); err != nil || again != nil {
 		t.Fatalf("unchanged load=%v err=%v", again, err)
 	}
+}
+
+func TestSourceInterruptsUnchangedPendingTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, path := openFixture(t)
+		if _, err := db.Exec(`INSERT INTO session_v2 VALUES ('ses-1', NULL, '原生标题', '/work', ?, NULL)`, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO session_message VALUES
+			('u1', 'ses-1', 'user', 1, '{"text":"第一问"}'),
+			('a1', 'ses-1', 'assistant', 2, '{"content":[{"type":"text","text":"答完了"}],"finish":"stop"}'),
+			('u2', 'ses-1', 'user', 3, '{"text":"第二问"}')`); err != nil {
+			t.Fatal(err)
+		}
+		source, err := OpenSource(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Close()
+
+		checkTurns := func(wantTail string) {
+			t.Helper()
+			snapshot, err := source.Load("ses-1")
+			if err != nil || snapshot == nil || len(snapshot.Turns) != 2 {
+				t.Fatalf("Load for %s tail: want two turns, got snapshot=%v err=%v", wantTail, snapshot, err)
+			}
+			if got := snapshot.Turns[0].MustGet("status"); got != "completed" {
+				t.Fatalf("first turn status=%v, want completed", got)
+			}
+			if got := snapshot.Turns[1].MustGet("status"); got != wantTail {
+				t.Fatalf("last turn status=%v, want %s", got, wantTail)
+			}
+		}
+		checkTurns("inProgress")
+		synctest.Sleep(15*time.Minute - time.Millisecond)
+		if again, err := source.Load("ses-1"); err != nil || again != nil {
+			t.Fatalf("unchanged load before timeout=%v err=%v", again, err)
+		}
+		synctest.Sleep(2 * time.Millisecond)
+		checkTurns("interrupted")
+		if again, err := source.Load("ses-1"); err != nil || again != nil {
+			t.Fatalf("unchanged load after interruption=%v err=%v", again, err)
+		}
+	})
 }

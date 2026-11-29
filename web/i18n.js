@@ -1997,6 +1997,7 @@ const en={
   "diff 过大已截断，仅显示部分文件。": "The diff is too large and truncated; only some files are shown.",
   "验证": "Verify",
   "验证中…": "Verifying…",
+  "检查验证环境并重新验证": "Check the verification environment and retry",
   "验证退出码": "Verify exit code",
   "验证输出": "Verify output",
   "输出已截断": "Output truncated",

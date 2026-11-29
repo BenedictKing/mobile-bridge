@@ -15,6 +15,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/auth"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 )
 
@@ -229,6 +230,48 @@ func TestSubmissionsLedgerTransitions(t *testing.T) {
 	// The queued "带附件" entry keeps its thread dispatchable after a reload.
 	if got := reloaded.queuedThreads(); len(got) != 1 || got[0] != "thread-1" {
 		t.Fatalf("queuedThreads=%v", got)
+	}
+}
+
+func TestSubmissionMessageByteLimit(t *testing.T) {
+	const id = "6aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	exact := strings.Repeat("😀", submission.MaxBytes/4)
+	tests := []struct {
+		name string
+		text string
+		ok   bool
+	}{
+		{"ASCII exact", strings.Repeat("a", submission.MaxBytes), true},
+		{"ASCII over", strings.Repeat("a", submission.MaxBytes+1), false},
+		{"CJK under", strings.Repeat("界", submission.MaxBytes/3), true},
+		{"CJK over", strings.Repeat("界", submission.MaxBytes/3+1), false},
+		{"four-byte exact", exact, true},
+		{"four-byte plus one ASCII", exact + "a", false},
+		{"four-byte over", exact + "😀", false},
+		{"mixed exact", exact[:len(exact)-4] + "aaaa", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateSubmissionInput(id, test.text, "queue")
+			if (err == nil) != test.ok {
+				t.Fatalf("validation error = %v, want accepted=%t, bytes=%d", err, test.ok, len(test.text))
+			}
+		})
+	}
+
+	ledger := mustLoadSubmissions(t, filepath.Join(t.TempDir(), "submissions.json"))
+	entry, _, err := ledger.enqueue("thread", id, "original", "queue", "", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.edit("thread", id, strings.Repeat("界", submission.MaxBytes/3+1)); err == nil {
+		t.Fatal("oversized edit must be rejected")
+	}
+	if current := ledger.get("thread", id); current == nil || current.Text != "original" || entry.Text != "original" {
+		t.Fatalf("rejected edit changed the stored message: entry=%+v current=%+v", entry, current)
+	}
+	if edited, err := ledger.edit("thread", id, exact); err != nil || len(edited.Text) != submission.MaxBytes {
+		t.Fatalf("exact-limit edit: bytes=%d error=%v", len(edited.Text), err)
 	}
 }
 

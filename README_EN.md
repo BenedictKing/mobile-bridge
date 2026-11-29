@@ -407,13 +407,15 @@ make build-gateway-package
 go test ./...
 go test -race ./internal/...
 make check          # build + vet + test + test-race
-make check-web      # front-end parsing, checkJs and Node behaviour tests (npm ci first)
+make check-web      # front-end parsing, checkJs, Node tests and website demo snapshot verification (npm ci first)
 make conformance
 make android-build  # Android JVM tests plus dist/mobile-bridge-android-debug.apk
 make build-ios      # unsigned IPA on macOS with Xcode
 ```
 
 After editing `web/`, regenerate the website demo copy with `python3 scripts/build-site-demo.py` instead of copying files by hand: the script writes the lazily loaded assets into the `#bridge-assets` manifest as relative URLs, which the `/mobile-bridge/` subpath deployment depends on.
+
+`make check-web` verifies the generated snapshot without writing files and detects missing, extra or stale assets.
 
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 

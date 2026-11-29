@@ -152,12 +152,8 @@ func (s *activityStore) saveLocked(entries map[string]*activityEntry) error {
 	if err != nil {
 		return fmt.Errorf("会话状态编码失败: %w", err)
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("会话状态写入失败: %w", err)
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return fmt.Errorf("会话状态替换失败: %w", err)
+	if op, err := writeLedgerFile(s.path, append(raw, '\n')); err != nil {
+		return fmt.Errorf("会话状态%s失败: %w", op, err)
 	}
 	return nil
 }

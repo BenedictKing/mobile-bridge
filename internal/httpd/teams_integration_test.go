@@ -40,6 +40,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/auth"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/notifications"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 	"github.com/google/uuid"
@@ -3882,7 +3883,7 @@ func TestTeamIntegration4MobileRecoveryViaNotification(t *testing.T) {
 		t.Fatal("quota 停靠未在时限内发生")
 	}
 	if !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runID, notifications.RunNotifyWaitingInput)
+		return kindLog.has(runID, runnotification.RunNotifyWaitingInput)
 	}) {
 		t.Fatal("waiting_input 通知未落账")
 	}
@@ -3920,7 +3921,7 @@ func TestTeamIntegration4MobileRecoveryViaNotification(t *testing.T) {
 		t.Fatalf("quota 重飞后 attempt 应为 2: %v", attempt)
 	}
 	if !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runID, notifications.RunNotifyCompleted)
+		return kindLog.has(runID, runnotification.RunNotifyCompleted)
 	}) {
 		t.Fatal("完成通知未落账")
 	}
@@ -4273,9 +4274,9 @@ func TestTeamIntegration4RunNotificationPayloads(t *testing.T) {
 	for _, want := range []struct {
 		runID, kind string
 	}{
-		{doneRun, notifications.RunNotifyCompleted},
-		{failedRun, notifications.RunNotifyFailed},
-		{parkedRun, notifications.RunNotifyWaitingInput},
+		{doneRun, runnotification.RunNotifyCompleted},
+		{failedRun, runnotification.RunNotifyFailed},
+		{parkedRun, runnotification.RunNotifyWaitingInput},
 	} {
 		if !awaitCond(t, teamIntegrationWait, func() bool {
 			return kindLog.has(want.runID, want.kind)
@@ -4337,7 +4338,7 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if !env.drive(t, teamIntegrationWait, func() bool {
 		return env.runDetail(t, teamID, runA)["status"] == "completed"
 	}) || !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runA, notifications.RunNotifyCompleted)
+		return kindLog.has(runA, runnotification.RunNotifyCompleted)
 	}) {
 		t.Fatal("Run A 未完成或通知未落账")
 	}
@@ -4355,7 +4356,7 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if got := len(fake.findByTitle("BACKFILL-A")); got != 2 {
 		t.Fatalf("Run A 应恰好一次失败尝试+一次送达: %d", got)
 	}
-	if !ledger.Delivered(runA, notifications.RunNotifyCompleted) {
+	if !ledger.Delivered(runA, runnotification.RunNotifyCompleted) {
 		t.Fatal("Run A 应已送达")
 	}
 
@@ -4366,7 +4367,7 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if !env.drive(t, teamIntegrationWait, func() bool {
 		return env.runDetail(t, teamID, runB)["status"] == "completed"
 	}) || !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runB, notifications.RunNotifyCompleted)
+		return kindLog.has(runB, runnotification.RunNotifyCompleted)
 	}) {
 		t.Fatal("Run B 未完成或通知未落账")
 	}
@@ -4377,7 +4378,7 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if got := len(fake.findByTitle("BACKFILL-B")); got != 1 {
 		t.Fatalf("失败也应有一次尝试: %d", got)
 	}
-	if ledger.Delivered(runB, notifications.RunNotifyCompleted) {
+	if ledger.Delivered(runB, runnotification.RunNotifyCompleted) {
 		t.Fatal("失败的发送不得标记送达")
 	}
 	// 退避窗内（attempts=1 → next=+10s）反复 Reconcile 不再尝试。
@@ -4397,7 +4398,7 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if !env.drive(t, teamIntegrationWait, func() bool {
 		return env.runDetail(t, teamID, runC)["status"] == "completed"
 	}) || !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runC, notifications.RunNotifyCompleted)
+		return kindLog.has(runC, runnotification.RunNotifyCompleted)
 	}) {
 		t.Fatal("Run C 未完成或通知未落账")
 	}
@@ -4429,11 +4430,11 @@ func TestTeamIntegration4RunNotificationBackfillAndBackoff(t *testing.T) {
 	if got := len(fake.findByTitle("BACKFILL-C")); got != 1 {
 		t.Fatalf("Run C 应经水位扫描恰好补发一次: %d", got)
 	}
-	if !restarted.Delivered(runB, notifications.RunNotifyCompleted) ||
-		!restarted.Delivered(runC, notifications.RunNotifyCompleted) {
+	if !restarted.Delivered(runB, runnotification.RunNotifyCompleted) ||
+		!restarted.Delivered(runC, runnotification.RunNotifyCompleted) {
 		t.Fatal("补发后应留送达痕迹")
 	}
-	if restarted.Delivered(runA, notifications.RunNotifyFailed) {
+	if restarted.Delivered(runA, runnotification.RunNotifyFailed) {
 		t.Fatal("Run A 只有 completed 痕迹（键按类别隔离）")
 	}
 }
@@ -4466,7 +4467,7 @@ func TestTeamIntegration4StallNotifiesWithoutStopping(t *testing.T) {
 		t.Fatal("任务未在时限内进入 running")
 	}
 	if !awaitCond(t, teamIntegrationWait, func() bool {
-		return kindLog.has(runID, notifications.RunNotifyStall) &&
+		return kindLog.has(runID, runnotification.RunNotifyStall) &&
 			teamEventCount(env.journalEvents(t), team.EventRunStalled) == 1
 	}) {
 		t.Fatal("停滞未在时限内触发 run_stalled（恰好一条）")
@@ -4510,7 +4511,7 @@ func TestTeamIntegration4StallNotifiesWithoutStopping(t *testing.T) {
 	if got := teamEventCount(env.journalEvents(t), team.EventRunStalled); got != 1 {
 		t.Fatalf("成功恢复后不得再报 stall: %d 条", got)
 	}
-	if got := kindLog.count(runID, notifications.RunNotifyStall); got != 1 {
+	if got := kindLog.count(runID, runnotification.RunNotifyStall); got != 1 {
 		t.Fatalf("stall 通知应恰好一次: %d", got)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -155,17 +156,6 @@ func shortHash(value string) string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
-func atomicWrite(path string, content []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, content, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 func (m *Manager) loadAccount(kind, id string) (*Account, error) {
 	if _, err := safeID(id); err != nil {
 		return nil, err
@@ -189,7 +179,7 @@ func (m *Manager) saveAccount(kind string, acc *Account) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(m.storeDir(kind), acc.ID+".json"), append(raw, '\n'), 0o600)
+	return atomicfile.WriteWithParents(filepath.Join(m.storeDir(kind), acc.ID+".json"), append(raw, '\n'))
 }
 
 // list returns every pooled account, most recently used first.
@@ -808,7 +798,7 @@ func (m *Manager) writeKimiSlot(acc *Account) {
 	if err != nil {
 		return
 	}
-	_ = atomicWrite(filepath.Join(home, "credentials", "kimi-code.json"), append(raw, '\n'), 0o600)
+	_ = atomicfile.WriteWithParents(filepath.Join(home, "credentials", "kimi-code.json"), append(raw, '\n'))
 }
 
 // view strips credentials for API consumers (kimiManager.toView). The pool

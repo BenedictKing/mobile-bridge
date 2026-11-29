@@ -108,10 +108,25 @@ type GoalOutcome struct {
 	WorkspaceChange *GoalWorkspaceChange `json:"workspaceChange,omitempty"`
 }
 
-var GoalOutcomeLabels = map[string]string{
-	"unassessed": "尚未评估", "pending_verification": "待验证", "pending_confirmation": "结果待确认",
-	"partial": "部分达成", "unsatisfied": "未达成", "satisfied": "目标已达成",
-	"cancelled": "已取消",
+func GoalOutcomeLabel(status string) string {
+	switch status {
+	case "unassessed":
+		return "尚未评估"
+	case "pending_verification":
+		return "待验证"
+	case "pending_confirmation":
+		return "结果待确认"
+	case "partial":
+		return "部分达成"
+	case "unsatisfied":
+		return "未达成"
+	case "satisfied":
+		return "目标已达成"
+	case "cancelled":
+		return "已取消"
+	default:
+		return ""
+	}
 }
 
 func goalHash(value any) string {
@@ -288,15 +303,12 @@ func goalCheckEvidence(run *Run, teamRow *Team, contract GoalContract) (GoalChec
 		verify.Status = "pending"
 	}
 	if run.Verify != nil {
-		verify.Status = "passed"
-		if run.Verify.ExitCode == -1 {
-			verify.Status = "unknown"
+		verify.Status = run.Verify.ExitStatus()
+		if verify.Status == "unknown" {
 			verify.Reason = strings.TrimSpace(run.Verify.OutputHead)
 			if verify.Reason == "" {
 				verify.Reason = "验证命令未给出退出码，请检查工作目录、命令启动环境和超时设置"
 			}
-		} else if run.Verify.ExitCode != 0 {
-			verify.Status = "failed"
 		}
 		if verify.Requirement == "required" && verify.Status == "passed" && (run.Verify.HeadRevision == "" || run.Verify.DiffHash == "") {
 			verify.Status = "unknown"
@@ -370,6 +382,17 @@ func goalRecordForScope(record *GoalRecord, scope GoalScope) *GoalRecord {
 	if len(record.Contract.Criteria) > 0 && record.Contract.Criteria[0].ID == "original" {
 		record.Contract.Criteria[0].Text = scope.Text
 	}
+	for i := range record.Contract.Criteria {
+		record.Contract.Criteria[i].State = "unknown"
+		record.Contract.Criteria[i].EvidenceRefs = nil
+	}
+	record.EvidenceHash = ""
+	record.WorkspaceHead = ""
+	record.WorkspaceDiff = ""
+	record.AssessedBy = ""
+	record.AssessedAt = time.Time{}
+	record.Reason = ""
+	record.Closed = false
 	return record
 }
 
@@ -388,7 +411,7 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 	out.Contract = withSwarmCriteria(run, scope, out.Contract)
 	out.Contract.Verify, out.Contract.Review = goalCheckEvidence(run, teamRow, out.Contract)
 	if run.Status == RunCancelled && !preserveAssessment {
-		out.Status, out.Label, out.Reason = "cancelled", GoalOutcomeLabels["cancelled"], "本次执行已取消，已有结果保留。"
+		out.Status, out.Label, out.Reason = "cancelled", GoalOutcomeLabel("cancelled"), "本次执行已取消，已有结果保留。"
 		if run.StopReason != "" {
 			out.Reason = run.StopReason
 		}
@@ -488,10 +511,10 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 			out.Status, out.AssessedBy, out.Reason = "satisfied", "lead", "规划验收条件均已有完成证据。"
 		}
 	}
-	out.Label = GoalOutcomeLabels[out.Status]
+	out.Label = GoalOutcomeLabel(out.Status)
 	if run.Swarm != nil && !swarmRunPassed(run) && out.Status == "satisfied" {
 		out.Status = "pending_verification"
-		out.Label = GoalOutcomeLabels[out.Status]
+		out.Label = GoalOutcomeLabel(out.Status)
 		out.Reason = "原确认已保留，当前候选的必要检查尚未有效通过。"
 		out.CanConfirm = false
 	}

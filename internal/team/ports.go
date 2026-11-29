@@ -3,30 +3,29 @@ package team
 // ports.go 声明 team 包对外部世界的全部依赖面（§3.1 原则 3：核心决策纯函数、
 // 真实 I/O 走接口）。适配器由 internal/httpd 装配提供——team 严禁 import
 // internal/httpd（生产 submissions 状态机在其未导出类型上）与 internal/service
-// （那是 Python conformance 的 stub port，无真实 adapter）；team 只 import
-// internal/acpruntime（无环）。
+// （那是 Python conformance 的 stub port，无真实 adapter）。
 
 import (
 	"errors"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 )
 
-// submissions 账本（internal/httpd/queue.go）的 submission 状态取值，与
-// recovery.go 的 Probe 词汇共用同一套常量拼写。
+// QueueAdapter 和恢复 Probe 均使用提交账本的持久状态。
 const (
 	// SubStatusQueued：已入账、尚未派发（既有 3s worker / settle 钩子会派发）。
-	SubStatusQueued = ledgerQueued
+	SubStatusQueued = submission.Queued
 	// SubStatusUnknown：派发结果未确认，永不自动重放（§6.2）。
-	SubStatusUnknown = ledgerUnknown
+	SubStatusUnknown = submission.Unknown
 	// SubStatusAccepted：已派发到 Agent。
-	SubStatusAccepted = ledgerAccepted
+	SubStatusAccepted = submission.Accepted
 	// SubStatusFailed：派发确定性失败（账本带错误文本）。
-	SubStatusFailed = ledgerFailed
+	SubStatusFailed = submission.Failed
 	// SubStatusCancelled：仍在队列时被用户撤销。
-	SubStatusCancelled = ledgerCancelled
+	SubStatusCancelled = submission.Cancelled
 	// SubStatusIgnored：结果未确认后被用户忽略（终态、隐藏）。
-	SubStatusIgnored = ledgerIgnored
+	SubStatusIgnored = submission.Ignored
 )
 
 // TeamSubmission 是 submissions 账本条目的 team 侧只读视图。
@@ -55,10 +54,10 @@ type QueueAdapter interface {
 }
 
 // SessionResolver 解析成员会话归属（httpd 侧 resolveACP 的映射：live session
-// > manager.Knows > 冷 List 探测）。Resolve 返回的 session 可能为 nil（归属
-// 明确但当前打不开）；err 携带打开失败原因。
+// > Manager.Knows > 冷 List 探测）。known=false 表示没有 Agent 归属；known=true
+// 且 session=nil 表示归属明确但当前打不开。err 携带打开失败原因。
 type SessionResolver interface {
-	Resolve(threadID string) (*acpruntime.Manager, *acpruntime.Session, error)
+	Resolve(threadID string) (known bool, session *acpruntime.Session, err error)
 	// Cwd 返回成员会话的工作目录；解析不到返回空串（exclusive 写任务缺
 	// cwd 时调度会跳过该轮，绝不无锁派发）。
 	Cwd(threadID string) string

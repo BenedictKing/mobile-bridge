@@ -9,14 +9,19 @@ package httpd
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 type hiddenSessions struct {
+	init  sync.Once
 	mu    sync.Mutex
 	path  string
 	ids   map[string]bool
@@ -52,38 +57,89 @@ func (h *hiddenSessions) Hidden(id string) bool {
 	return h.ids[id]
 }
 
-func (h *hiddenSessions) hide(id string) {
-	if id == "" {
-		return
+// Old queues may use a placeholder while the hide file contains only its
+// backend id. Resolve the requested id only after its owner is known.
+func (h *hiddenSessions) hiddenAlias(manager *acpruntime.Manager, id string) bool {
+	if h == nil || manager.Canonical == nil {
+		return false
+	}
+	h.mu.Lock()
+	empty := len(h.ids) == 0
+	h.mu.Unlock()
+	return !empty && h.Hidden(manager.CanonicalID(id))
+}
+
+func (h *hiddenSessions) hide(ids ...string) error {
+	if h == nil {
+		return errors.New("当前网关未启用会话隐藏")
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ids[id] {
-		return
+	var added []string
+	for _, id := range ids {
+		if id != "" && !h.ids[id] && !slices.Contains(added, id) {
+			added = append(added, id)
+		}
 	}
-	h.ids[id] = true
-	h.order = append(h.order, id)
-	h.saveLocked()
-}
-
-func (h *hiddenSessions) saveLocked() {
-	if h.path == "" {
-		return
+	if len(added) == 0 {
+		return nil
 	}
-	raw, err := json.MarshalIndent(h.order, "", "  ")
-	if err != nil {
-		return
+	order := append(h.order, added...)
+	if h.path != "" {
+		raw, err := json.MarshalIndent(order, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := atomicfile.Write(h.path, append(raw, '\n')); err != nil {
+			return err
+		}
 	}
-	tmp := h.path + ".tmp"
-	if os.WriteFile(tmp, append(raw, '\n'), 0o600) == nil {
-		_ = os.Rename(tmp, h.path)
+	h.order = order
+	for _, id := range added {
+		h.ids[id] = true
 	}
+	return nil
 }
 
 // hiddenSession is the Server-level nil-safe check used by every list and
 // projection read path.
 func (s *Server) hiddenSession(id string) bool {
-	return s.Hidden.Hidden(id)
+	h := s.Hidden
+	if h == nil {
+		return false
+	}
+	h.init.Do(func() {
+		h.mu.Lock()
+		ids := slices.Clone(h.order)
+		h.mu.Unlock()
+		for _, manager := range s.acpAgentSet() {
+			if manager != nil {
+				h.indexMaterialized(manager, ids)
+				manager.SetHiddenLookup(h.Hidden)
+			}
+		}
+	})
+	return h.Hidden(id)
+}
+
+// The placeholder is durable even if its provider writes the mapping while
+// its wrapper is closing. Rebuild those derived keys once on ledger load.
+func (h *hiddenSessions) indexMaterialized(manager *acpruntime.Manager, ids []string) []string {
+	var added []string
+	for _, id := range ids {
+		key := manager.CanonicalID(id)
+		if key == "" {
+			continue
+		}
+		h.mu.Lock()
+		if !h.ids[key] {
+			h.ids[key] = true
+			h.order = append(h.order, key)
+			added = append(added, key)
+		}
+		h.mu.Unlock()
+	}
+	return added
 }
 
 // handleSessionDelete serves POST /api/sessions/<id>/delete. Ownership first:
@@ -96,56 +152,52 @@ func (h *handler) handleSessionDelete(threadID string) {
 	result.Set("id", threadID)
 	result.Set("host", "local")
 
-	// Already hidden (a retried request, or a previous codex delete that
-	// degraded): idempotent success.
-	if h.server.hiddenSession(threadID) {
-		result.Set("mode", "hidden")
-		h.finishSessionDelete(threadID, result)
-		return
-	}
-	resolution := h.server.resolveACP(threadID)
-	if resolution.manager != nil {
-		// ACP: gateway-side removal only. Dropping the live handle ends this
-		// gateway's child process; the agent's own stored session stays.
-		resolution.manager.Drop(threadID)
-		h.server.Hidden.hide(threadID)
-		// A lazy agent lists the chat under the backend id it materialized on
-		// the first turn (or still under the placeholder recorded at
-		// creation): hide and drop every alias, or the row reappears as soon
-		// as the agent's list is read again.
-		for _, alias := range resolution.manager.Aliases(threadID) {
-			resolution.manager.Drop(alias)
-			h.server.Hidden.hide(alias)
+	hidden := h.server.hiddenSession(threadID)
+	manager := h.server.lookupACPOwner(threadID, true).manager
+	ids := []string{threadID}
+	if manager == nil && !hidden {
+		if h.server.Codex == nil {
+			h.fail(http.StatusConflict, errorBody("当前网关没有可删除的会话来源"))
+			return
 		}
-		result.Set("mode", "hidden")
-		h.finishSessionDelete(threadID, result)
-		return
-	}
-	if h.server.Codex == nil {
-		h.fail(http.StatusConflict, errorBody("当前网关没有可删除的会话来源"))
-		return
-	}
-	if err := h.server.Codex.DeleteThread(threadID); err != nil {
-		// Older runtimes lack thread/delete: degrade to hiding instead of
-		// dead-ending the control.
-		h.server.Hidden.hide(threadID)
-		result.Set("mode", "hidden")
+		err := h.server.Codex.DeleteThread(threadID)
+		if err == nil {
+			result.Set("mode", "deleted")
+			h.finishSessionDelete(ids, result)
+			return
+		}
 		result.Set("warning", err.Error())
-		h.finishSessionDelete(threadID, result)
+	}
+	var err error
+	if manager != nil {
+		ids, err = manager.Drop(threadID, h.server.Hidden.hide)
+		if err == nil {
+			for _, late := range h.server.Hidden.indexMaterialized(manager, ids) {
+				aliases, _ := manager.Drop(late, nil)
+				ids = append(ids, aliases...)
+			}
+		}
+	} else {
+		err = h.server.Hidden.hide(ids...)
+	}
+	if err != nil {
+		h.fail(http.StatusInternalServerError, errorBody("会话隐藏记录保存失败: "+err.Error()))
 		return
 	}
-	result.Set("mode", "deleted")
-	h.finishSessionDelete(threadID, result)
+	result.Set("mode", "hidden")
+	h.finishSessionDelete(ids, result)
 }
 
-// finishSessionDrop cancels the thread's queued submissions, drops the
+// finishSessionDelete cancels the thread's queued submissions, drops the
 // retained timeline projection and bumps the discovery revision so every
 // open chat list reloads without the deleted row.
-func (h *handler) finishSessionDelete(threadID string, result *jsoncompat.Object) {
-	if h.server.Queue != nil {
-		h.server.Queue.forgetThread(threadID)
+func (h *handler) finishSessionDelete(ids []string, result *jsoncompat.Object) {
+	for _, id := range ids {
+		if h.server.Queue != nil {
+			h.server.Queue.forgetThread(id)
+		}
+		h.server.dropProjection(id)
 	}
-	h.server.dropProjection(threadID)
 	if discovery := h.server.discovery; discovery != nil {
 		go discovery.refresh()
 	}

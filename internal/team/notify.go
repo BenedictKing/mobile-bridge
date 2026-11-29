@@ -5,7 +5,7 @@ package team
 // Service.OnRunStatus 挂点交给装配方（main.go 从 store 补读 Run、组装标题
 // 并写通知账本）；stall（§6.3「20 分钟无成功只通知不停止」）在调度循环的
 // 推进段判定并落 run_stalled 表外事件。通知的发送、退避与重启补发（水位/
-// 送达痕迹）在 internal/notifications/runledger.go——本文件只负责「何时该
+// 送达痕迹）由通知投递账本负责——本文件只负责「何时该
 // 通知」的事实判定与文案组装，绝不触碰通知基础设施。
 
 import (
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
-	"github.com/BenedictKing/mobile-bridge/internal/notifications"
+	"github.com/BenedictKing/mobile-bridge/internal/runnotification"
 )
 
 // EventRunStalled 是 §6.3 的 stall 事实（§10.3 事件表的表外增量，照
@@ -41,20 +41,20 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
-// runStatusKind 把 run 状态事件类型映射为通知类别（notifications.RunNotify*
+// runStatusKind 把 run 状态事件类型映射为通知类别（runnotification.RunNotify*
 // 词汇）；非状态事件返回空串。
 func runStatusKind(eventType string) string {
 	switch eventType {
 	case EventRunCompleted:
-		return notifications.RunNotifyCompleted
+		return runnotification.RunNotifyCompleted
 	case EventRunFailed:
-		return notifications.RunNotifyFailed
+		return runnotification.RunNotifyFailed
 	case EventRunCancelled:
-		return notifications.RunNotifyCancelled
+		return runnotification.RunNotifyCancelled
 	case EventRunStopped:
-		return notifications.RunNotifyStopped
+		return runnotification.RunNotifyStopped
 	case EventRunWaitingInput:
-		return notifications.RunNotifyWaitingInput
+		return runnotification.RunNotifyWaitingInput
 	}
 	return ""
 }
@@ -158,7 +158,7 @@ func (s *Service) maybeStallLocked(state *runState, run *Run) {
 	state.stalled = true
 	s.emit(event)
 	if s.OnRunStatus != nil {
-		s.OnRunStatus(run.ID, notifications.RunNotifyStall)
+		s.OnRunStatus(run.ID, runnotification.RunNotifyStall)
 	}
 }
 
@@ -185,17 +185,17 @@ func RunNotificationText(run *Run, kind string) (string, string) {
 	}
 	goal := truncateRunes(strings.TrimSpace(run.Goal), notifyGoalRunes)
 	switch kind {
-	case notifications.RunNotifyCompleted:
+	case runnotification.RunNotifyCompleted:
 		return notifyTitle("本轮执行结束", goal), "目标结果尚未确认，请查看最终结果。\n" + notifyBody(run, true)
-	case notifications.RunNotifyFailed:
+	case runnotification.RunNotifyFailed:
 		return notifyTitle("运行失败", goal), notifyBody(run, true)
-	case notifications.RunNotifyCancelled:
+	case runnotification.RunNotifyCancelled:
 		return notifyTitle("运行已取消", goal), notifyBody(run, false)
-	case notifications.RunNotifyStopped:
+	case runnotification.RunNotifyStopped:
 		return notifyTitle("运行已停止", goal), notifyBody(run, true)
-	case notifications.RunNotifyWaitingInput:
+	case runnotification.RunNotifyWaitingInput:
 		return notifyTitle(RunWaitingAction(run).Label, goal), notifyBody(run, false)
-	case notifications.RunNotifyStall:
+	case runnotification.RunNotifyStall:
 		return notifyTitle("运行疑似停滞", goal),
 			"已超过 20 分钟没有任务成功完成；运行未停止，继续等待任务推进。"
 	}

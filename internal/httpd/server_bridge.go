@@ -87,13 +87,28 @@ func (s *Server) resolveACPHistory(threadID string) acpResolution {
 }
 
 func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
+	if s.hiddenSession(threadID) {
+		return acpResolution{err: acpruntime.ErrSessionHidden}
+	}
+	owner := s.lookupACPOwner(threadID, history)
+	if owner.err == acpruntime.ErrSessionHidden || (owner.manager != nil && s.Hidden.hiddenAlias(owner.manager, threadID)) {
+		return acpResolution{err: acpruntime.ErrSessionHidden}
+	}
+	if owner.session != nil {
+		owner.session.Touch()
+		return owner
+	}
+	if owner.manager == nil {
+		return owner
+	}
+	return s.openACPMode(owner.kind, owner.manager, threadID, history)
+}
+
+// lookupACPOwner identifies the owner without opening a session. A delete
+// can use a cached association even when retrying an already hidden thread.
+func (s *Server) lookupACPOwner(threadID string, history bool) acpResolution {
 	agents := s.acpAgentSet()
 	if len(agents) == 0 || threadID == "" {
-		return acpResolution{}
-	}
-	// A deleted (hidden) session loses ownership: reads fall through and the
-	// agent process is never respawned for it.
-	if s.Hidden.Hidden(threadID) {
 		return acpResolution{}
 	}
 	kinds := make([]string, 0, len(agents))
@@ -106,7 +121,7 @@ func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
 		if manager == nil {
 			continue
 		}
-		if session := manager.Get(threadID); session != nil {
+		if session := manager.Peek(threadID); session != nil {
 			return acpResolution{kind: kind, manager: manager, session: session}
 		}
 	}
@@ -115,7 +130,17 @@ func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
 		if manager == nil || !manager.Knows(threadID) {
 			continue
 		}
-		return s.openACPMode(kind, manager, threadID, history)
+		return acpResolution{kind: kind, manager: manager}
+	}
+	if s.hiddenSession(threadID) {
+		return acpResolution{} // Never probe a cold agent for a hidden thread.
+	}
+	// A legacy backend-only hide can outlive both the creation record and
+	// the provider's catalog. Its native mapping still identifies the owner.
+	for _, kind := range kinds {
+		if manager := agents[kind]; manager != nil && s.Hidden.hiddenAlias(manager, threadID) {
+			return acpResolution{kind: kind, manager: manager, err: acpruntime.ErrSessionHidden}
+		}
 	}
 	if history {
 		// On a cold cache, check disk-backed catalogs before asking any
@@ -125,7 +150,7 @@ func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
 			if manager != nil && manager.NativeListExclusive && manager.NativeList != nil && !manager.HasListCache() {
 				_, _ = manager.List(0)
 				if manager.Knows(threadID) {
-					return s.openACPMode(kind, manager, threadID, true)
+					return acpResolution{kind: kind, manager: manager}
 				}
 			}
 		}
@@ -146,7 +171,7 @@ func (s *Server) resolveACPMode(threadID string, history bool) acpResolution {
 			continue
 		}
 		if manager.Knows(threadID) {
-			return s.openACPMode(kind, manager, threadID, history)
+			return acpResolution{kind: kind, manager: manager}
 		}
 	}
 	return acpResolution{}
@@ -391,7 +416,7 @@ func (s *Server) codexSubagentView(threadID string, view *jsoncompat.Object) {
 }
 
 func (s *Server) View(threadID string) any {
-	if s.Hidden.Hidden(threadID) {
+	if s.hiddenSession(threadID) {
 		return jsoncompat.NewObject()
 	}
 	if slot := s.lookupProjection(threadID); slot != nil {

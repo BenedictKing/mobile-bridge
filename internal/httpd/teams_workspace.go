@@ -5,7 +5,7 @@ package httpd
 // worktree）。全部 git 调用为固定 argv 的 exec.Command，绝不过 shell。
 // 注册表是 {dataDir}/team-workspaces.json（{id:{path,createdAt,createdBy}}），
 // 读取走整文件读（原子替换写下对读者始终是完整文件）；写入用唯一临时
-// 文件 + rename 的原子替换（team/store.go atomicWriteFile 同惯例）。注册/
+// 文件 + rename 的原子替换。注册/
 // 列表的 HTTP 入口归阶段二 API 侧（httpd-api-2），本文件只提供读写原语与
 // 适配器，main 装配方经 NewTeamWorkspaceAdapter 直赋 Service.Workspaces。
 
@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 )
 
@@ -56,26 +57,13 @@ func loadTeamWorkspaceRegistry(path string) (map[string]teamWorkspaceEntry, erro
 	return entries, nil
 }
 
-// saveTeamWorkspaceRegistry 原子替换写入注册表（唯一临时文件名 + rename，
-// 0600，team/store.go atomicWriteFile 同惯例）。调用方负责注册表级的读改
-// 写串行（HTTP 处理器自身串行）。
+// saveTeamWorkspaceRegistry 替换注册表。调用方负责串行化读改写。
 func saveTeamWorkspaceRegistry(path string, entries map[string]teamWorkspaceEntry) error {
 	raw, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.WriteWithParents(path, append(raw, '\n'))
 }
 
 // teamWorkspaceAdapter 把 WorkspaceAdapter 落到注册表 + git CLI。

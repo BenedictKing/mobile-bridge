@@ -5,9 +5,67 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestGoalOutcomeLabel(t *testing.T) {
+	for _, test := range []struct{ status, want string }{
+		{"unassessed", "尚未评估"},
+		{"pending_verification", "待验证"},
+		{"pending_confirmation", "结果待确认"},
+		{"partial", "部分达成"},
+		{"unsatisfied", "未达成"},
+		{"satisfied", "目标已达成"},
+		{"cancelled", "已取消"},
+		{"unknown", ""},
+	} {
+		if got := GoalOutcomeLabel(test.status); got != test.want {
+			t.Errorf("GoalOutcomeLabel(%q) = %q, want %q", test.status, got, test.want)
+		}
+	}
+}
+
+func TestGoalRecordForChangedScopeInvalidatesOnlyCurrentAssessment(t *testing.T) {
+	oldScope := NewGoalScope("issue-1", "调查功能 A")
+	newScope := NewGoalScope("issue-1", "调查功能 A，并验证边界条件")
+	old := &GoalRecord{
+		Scope: oldScope,
+		Contract: GoalContract{Revision: 4, Criteria: []GoalCriterion{
+			{ID: "original", Text: oldScope.Text, State: "met", EvidenceRefs: []GoalEvidenceRef{{Kind: "task_result", RunID: "old-run", BundleHash: "old-bundle"}}},
+			{ID: "extra", Text: "保留的追加条件", State: "met", EvidenceRefs: []GoalEvidenceRef{{Kind: "user_assessment", RunID: "old-run", BundleHash: "old-bundle"}}},
+		}},
+		EvidenceHash: "old-bundle", WorkspaceHead: "old-head", WorkspaceDiff: "old-diff",
+		AssessedBy: "user", AssessedAt: time.Now(), Reason: "旧范围已核对", Closed: true,
+		Operations: map[string]string{"old-operation": "fingerprint"},
+	}
+
+	current := goalRecordForScope(old, newScope)
+	if current == old || current.Scope.Hash != newScope.Hash || current.Contract.Revision != old.Contract.Revision {
+		t.Fatalf("scope transition did not create a current projection: %+v", current)
+	}
+	if current.AssessedBy != "" || !current.AssessedAt.IsZero() || current.Closed || current.Reason != "" ||
+		current.EvidenceHash != "" || current.WorkspaceHead != "" || current.WorkspaceDiff != "" {
+		t.Fatalf("old scope confirmation or workspace evidence leaked: %+v", current)
+	}
+	if len(current.Contract.Criteria) != 2 || current.Contract.Criteria[0].Text != newScope.Text ||
+		current.Contract.Criteria[1].Text != "保留的追加条件" {
+		t.Fatalf("contract definitions were not preserved: %+v", current.Contract.Criteria)
+	}
+	for _, criterion := range current.Contract.Criteria {
+		if criterion.State != "unknown" || len(criterion.EvidenceRefs) != 0 {
+			t.Fatalf("criterion %s retained old assessment: %+v", criterion.ID, criterion)
+		}
+	}
+	if current.Operations["old-operation"] != "fingerprint" {
+		t.Fatal("idempotent operation history was lost")
+	}
+	if old.Scope.Hash != oldScope.Hash || old.Contract.Criteria[0].State != "met" ||
+		old.AssessedBy != "user" || !old.Closed || old.EvidenceHash != "old-bundle" {
+		t.Fatal("reading a changed scope mutated the persisted historical record")
+	}
+}
 
 func goalRun() *Run {
 	return &Run{ID: "goal-run", TeamID: "team-1", Goal: "说明现有过滤能力与限制", Status: RunCompleted,

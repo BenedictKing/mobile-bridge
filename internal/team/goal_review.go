@@ -361,7 +361,7 @@ func (s *Service) goalOutcome(run *Run, scope GoalScope, issueRecord *GoalRecord
 	}
 	if out.CanConfirm {
 		if err := s.checkGoalWorkspaceEvidence(evidenceRun, out.Contract); err != nil {
-			out.Status, out.Label, out.Reason, out.CanConfirm = "pending_verification", GoalOutcomeLabels["pending_verification"], err.Error(), false
+			out.Status, out.Label, out.Reason, out.CanConfirm = "pending_verification", GoalOutcomeLabel("pending_verification"), err.Error(), false
 		}
 	}
 	return out

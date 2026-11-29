@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 )
 
 const (
@@ -85,7 +87,7 @@ func (m *Manager) saveSettingsLocked(settings *poolSettings) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(m.settingsPath(), append(raw, '\n'), 0o600)
+	return atomicfile.WriteWithParents(m.settingsPath(), append(raw, '\n'))
 }
 
 // AutoSwitchEnabled reports whether automatic quota failover is on for the

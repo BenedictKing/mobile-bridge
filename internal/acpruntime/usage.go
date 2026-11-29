@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -181,10 +182,7 @@ func (u *UsageStore) saveLocked() {
 	if err != nil {
 		return
 	}
-	tmp := u.path + ".tmp"
-	if os.WriteFile(tmp, append(raw, '\n'), 0o600) == nil {
-		_ = os.Rename(tmp, u.path)
-	}
+	_ = atomicfile.Write(u.path, append(raw, '\n'))
 }
 
 // usageNumber normalizes the numbers agents put on the wire (json.Number

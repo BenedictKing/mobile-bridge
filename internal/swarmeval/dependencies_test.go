@@ -76,8 +76,8 @@ func TestPrepareDependenciesUsesIsolatedTreeAndFrozenLock(t *testing.T) {
 	a := captureTest(t, r, "locked", source)
 	fake := fakePreparationTool(t, `printf '%s\n' "$*" "$PWD" "$HOME" "$npm_config_cache"; printf prepared > dependency-ready`)
 	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
-	spec := helperSpec(t, "cwd")
-	spec.PrepareDependencies = true
+	// The evaluation consumes the file produced by the preceding install step.
+	spec := Spec{Command: []string{"cat", "dependency-ready"}, Timeout: 3 * time.Second, PrepareDependencies: true}
 	result, err := r.Evaluate(context.Background(), "prepared", a, spec)
 	if err != nil || result.Status != StatusPassed || len(result.Preparation) != 1 || result.Preparation[0].ExitCode != 0 {
 		t.Fatalf("prepared: %#v %v", result, err)

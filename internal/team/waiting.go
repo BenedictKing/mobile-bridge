@@ -29,7 +29,10 @@ func RunWaitingAction(run *Run) WaitingAction {
 	if strings.HasPrefix(run.StopReason, "budget_exhausted") {
 		return set("resume", "追加预算后继续", "budget")
 	}
-	if strings.HasPrefix(run.StopReason, "verify_failed") {
+	if strings.HasPrefix(run.StopReason, StopReasonVerifyFailed) {
+		if run.Verify != nil && run.Verify.ExitStatus() == "unknown" {
+			return set("verify", "检查验证环境并重新验证", "verification_unknown")
+		}
 		return set("verify", "查看验证失败并重新验证", "verification_failed")
 	}
 	for _, task := range run.Tasks {

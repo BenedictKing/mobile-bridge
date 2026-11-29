@@ -238,16 +238,16 @@ def replay(port):
         connection.request('GET', path, headers=headers)
         response = connection.getresponse()
         status, response_headers = response.status, response.getheaders()
-        buffer, frames = '', []
+        buffer, frames = bytearray(), []
         deadline = time.monotonic() + 4
         while len(frames) < frames_wanted and time.monotonic() < deadline:
             chunk = response.read(1)
             if not chunk:
                 break
-            buffer += chunk.decode('utf-8', 'replace')
-            while '\n\n' in buffer:
-                frame, buffer = buffer.split('\n\n', 1)
-                frames.append(frame + '\n\n')
+            buffer.extend(chunk)
+            if buffer.endswith(b'\n\n'):
+                frames.append(buffer.decode('utf-8'))
+                buffer.clear()
         connection.close()
         entry = {'name': name, 'status': status,
                  'headers': normalize_headers(response_headers), 'frames': frames}

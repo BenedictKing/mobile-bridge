@@ -24,6 +24,30 @@ func nativeTestTurn(id, status, text string) *jsoncompat.Object {
 	return turn
 }
 
+func TestNativeSnapshotLastTurnInProgress(t *testing.T) {
+	active := nativeTestTurn("a", "inProgress", "")
+	done := nativeTestTurn("b", "completed", "")
+	malformed := jsoncompat.NewObject()
+	malformed.Set("status", true)
+	for _, tc := range []struct {
+		name     string
+		snapshot *NativeSnapshot
+		want     bool
+	}{
+		{"absent", nil, false},
+		{"empty", &NativeSnapshot{}, false},
+		{"missing tip", &NativeSnapshot{Turns: []*jsoncompat.Object{active, nil}}, false},
+		{"missing status", &NativeSnapshot{Turns: []*jsoncompat.Object{jsoncompat.NewObject()}}, false},
+		{"invalid status", &NativeSnapshot{Turns: []*jsoncompat.Object{malformed}}, false},
+		{"settled tip", &NativeSnapshot{Turns: []*jsoncompat.Object{active, done}}, false},
+		{"active tip", &NativeSnapshot{Turns: []*jsoncompat.Object{done, active}}, true},
+	} {
+		if got := tc.snapshot.LastTurnInProgress(); got != tc.want {
+			t.Errorf("%s: got %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestApplyNativeReplacesTurnsAndTitle(t *testing.T) {
 	view := NewView("sess-1", nil, "/w", func() float64 { return 0 })
 	view.BeginTurn("旧问题")

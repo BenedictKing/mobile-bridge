@@ -14,23 +14,22 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 var quickURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com\b`)
+var connectionIndex = regexp.MustCompile(`\bconnIndex=\d+\b`)
 
 type Quick struct {
 	Executable string
 	DataDir    string
 	Port       int
 
-	mu      sync.Mutex
-	process *exec.Cmd
-	stop    context.CancelFunc
-	done    chan struct{}
-	URL     string
+	mu   sync.Mutex
+	stop context.CancelFunc
+	done chan struct{}
+	URL  string
 }
 
 func (q *Quick) Start() error {
@@ -41,11 +40,10 @@ func (q *Quick) Start() error {
 		return errors.New("找不到可运行的 cloudflared")
 	}
 	q.mu.Lock()
-	if q.process != nil && q.process.ProcessState == nil {
-		q.mu.Unlock()
+	defer q.mu.Unlock()
+	if q.done != nil {
 		return nil
 	}
-	q.mu.Unlock()
 	if err := os.MkdirAll(q.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -62,92 +60,83 @@ func (q *Quick) Start() error {
 		cancel()
 		return err
 	}
-	command.Stderr = io.Discard
+	// cloudflared 通常把域名和连接状态写到 stderr；两路日志按同一顺序读取。
+	command.Stderr = command.Stdout
 	if err := command.Start(); err != nil {
 		cancel()
 		return err
 	}
-	q.mu.Lock()
-	q.process, q.stop, q.done = command, cancel, make(chan struct{})
+	q.stop, q.done = cancel, make(chan struct{})
 	q.URL = ""
-	q.mu.Unlock()
 	q.writeStatus("connecting", "正在建立临时 HTTPS 连接，局域网可独立使用。")
-	go q.read(command, stdout)
+	go q.read(command, stdout, cancel)
 	return nil
 }
 
-func (q *Quick) read(command *exec.Cmd, output io.Reader) {
-	q.mu.Lock()
-	done := q.done
-	q.mu.Unlock()
-	defer func() {
-		_, _ = command.Process.Wait()
-		if done != nil {
-			close(done)
-		}
-		q.mu.Lock()
-		if q.process == command {
-			q.done = nil
-		}
-		q.mu.Unlock()
-	}()
+func (q *Quick) read(command *exec.Cmd, output io.Reader, cancel context.CancelFunc) {
 	logPath := filepath.Join(q.DataDir, "tunnel.log")
 	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if logFile != nil {
 		defer logFile.Close()
 	}
 	scanner := bufio.NewScanner(output)
+	var address string
+	connected := map[string]bool{}
 	for scanner.Scan() {
 		line := scanner.Text()
 		if logFile != nil {
 			_, _ = logFile.WriteString(line + "\n")
 		}
-		if match := quickURL.FindString(line); match != "" {
-			if strings.HasPrefix(match, "https://api.") {
-				continue
-			}
-			q.mu.Lock()
-			q.URL = match
-			q.mu.Unlock()
+		if match := quickURL.FindString(line); match != "" && !strings.HasPrefix(match, "https://api.") {
+			address = match
 		}
-		if strings.Contains(line, "Registered tunnel connection") {
-			q.mu.Lock()
-			url := q.URL
-			q.mu.Unlock()
-			if url != "" {
-				_ = os.WriteFile(filepath.Join(q.DataDir, "外网地址.txt"), []byte(url+"\n\n账号和密码与局域网网关相同。\n"), 0o600)
-			}
-			q.writeStatus("ready", "临时 HTTPS 已连接。")
+		switch {
+		case strings.Contains(line, "Registered tunnel connection"):
+			connected[connectionIndex.FindString(line)] = true
+		case strings.Contains(line, "Unregistered tunnel connection"), strings.Contains(line, "Connection terminated"),
+			strings.Contains(line, "Retrying connection in"), strings.Contains(line, "Serve tunnel error"):
+			delete(connected, connectionIndex.FindString(line))
 		}
+		readyURL := ""
+		if len(connected) > 0 {
+			readyURL = address
+		}
+		q.mu.Lock()
+		if q.stop != nil && q.URL != readyURL {
+			q.URL = readyURL
+			if readyURL == "" {
+				q.writeStatus("connecting", "正在重新建立临时 HTTPS 连接。")
+			} else {
+				_ = os.WriteFile(filepath.Join(q.DataDir, "外网地址.txt"), []byte(readyURL+"\n\n账号和密码与局域网网关相同。\n"), 0o600)
+				q.writeStatus("ready", "临时 HTTPS 已连接。")
+			}
+		}
+		q.mu.Unlock()
 	}
 	q.mu.Lock()
-	if q.process == command {
-		q.process = nil
-		q.stop = nil
-	}
+	q.URL = ""
 	q.mu.Unlock()
+	cancel()
+	_ = command.Wait()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.stop = nil
 	q.writeStatus("stopped", "临时 HTTPS 已停止")
+	close(q.done)
+	q.done = nil
 }
 
 func (q *Quick) Close() {
 	q.mu.Lock()
-	stop, process, done := q.stop, q.process, q.done
-	q.stop, q.process = nil, nil
+	stop, done := q.stop, q.done
+	q.stop, q.URL = nil, ""
 	q.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
-	if process != nil {
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				_ = process.Process.Kill()
-				<-done
-			}
-		}
+	if done != nil {
+		<-done
 	}
-	q.writeStatus("stopped", "临时 HTTPS 已停止")
 }
 
 func (q *Quick) CurrentURL() string {

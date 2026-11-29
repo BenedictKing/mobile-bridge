@@ -3,7 +3,7 @@ package httpd
 // The submissions ledger and queue state machine (Python service.Bridge's
 // submissions + maintain loop): messages sent with mode "queue" persist here
 // and dispatch to the agent as soon as its turn settles. Outcome branches
-// mirror internal/service/submissions.go (the conformance port): a dispatch
+// mirror internal/service/submissions_fixture_test.go (the conformance port): a dispatch
 // that provably never reached the agent requeues (bounded attempts), a
 // definitive rejection fails with the error text, and anything uncertain
 // stays "unknown" so the phone asks the user to check the chat instead of
@@ -27,6 +27,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 	"github.com/google/uuid"
 )
@@ -35,12 +36,12 @@ import (
 // dispatched to the agent; queued/unknown/failed are visible in the phone's
 // queue cards; cancelled/ignored are terminal and hidden.
 const (
-	SubQueued    = "queued"
-	SubUnknown   = "unknown"
-	SubAccepted  = "accepted"
-	SubFailed    = "failed"
-	SubCancelled = "cancelled"
-	SubIgnored   = "ignored"
+	SubQueued    = submission.Queued
+	SubUnknown   = submission.Unknown
+	SubAccepted  = submission.Accepted
+	SubFailed    = submission.Failed
+	SubCancelled = submission.Cancelled
+	SubIgnored   = submission.Ignored
 )
 
 // maxQueueAttempts bounds automatic requeues of uncertain outcomes
@@ -193,12 +194,8 @@ func (q *submissions) saveLocked() error {
 		raw = append(raw, '\n', '}')
 	}
 	raw = append(raw, '\n')
-	tmp := q.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return &queueStoreError{op: "写入", err: err}
-	}
-	if err := os.Rename(tmp, q.path); err != nil {
-		return &queueStoreError{op: "替换", err: err}
+	if op, err := writeLedgerFile(q.path, raw); err != nil {
+		return &queueStoreError{op: op, err: err}
 	}
 	return nil
 }
@@ -358,7 +355,7 @@ func (q *submissions) editableEntry(threadID, submissionID string) (*submissionE
 // edit mirrors edit_queued: reset the attempt ladder and queue the new text.
 func (q *submissions) edit(threadID, submissionID, text string) (*submissionEntry, error) {
 	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || len(text) > 100000 {
+	if trimmed == "" || len(text) > submission.MaxBytes {
 		return nil, &queueMutationError{"请输入 1–100000 字的消息"}
 	}
 	return q.mutateEditable(threadID, submissionID, func(entry *submissionEntry) error {
@@ -528,7 +525,7 @@ func validateSubmissionInput(submissionID, text, mode string) error {
 	if _, parseErr := uuid.Parse(submissionID); parseErr != nil {
 		return &queueMutationError{"消息标识无效"}
 	}
-	if strings.TrimSpace(text) == "" || len(text) > 100000 {
+	if strings.TrimSpace(text) == "" || len(text) > submission.MaxBytes {
 		return &queueMutationError{"请输入 1–100000 字的消息"}
 	}
 	switch mode {
@@ -744,6 +741,9 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		return
 	}
 	defer unlock()
+	if s.hiddenSession(threadID) {
+		return
+	}
 	var first *submissionEntry
 	for _, entry := range s.Queue.threadEntries(threadID) {
 		// An uncertain earlier write is not proof that the writer is idle.
@@ -758,6 +758,9 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		return
 	}
 	resolution := s.resolveSubmissionThread(threadID)
+	if resolution.err == acpruntime.ErrSessionHidden {
+		return
+	}
 	if kind != "" && session != nil {
 		resolution = acpResolution{kind: kind, manager: resolution.manager, session: session}
 	}
@@ -1282,6 +1285,10 @@ func (h *handler) queueSendNow(threadID, submissionID string) {
 		return
 	}
 	resolution := h.server.resolveSubmissionThread(threadID)
+	if resolution.err == acpruntime.ErrSessionHidden {
+		h.fail(http.StatusNotFound, errorBody(resolution.err.Error()))
+		return
+	}
 	if !h.server.threadConnected(threadID, resolution) {
 		message := "会话尚未连接，请重新打开"
 		if resolution.manager == nil && h.server.Codex != nil {
