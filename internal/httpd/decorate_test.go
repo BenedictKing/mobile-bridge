@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -136,6 +137,53 @@ func TestGroupIdentityForNonCodexAgents(t *testing.T) {
 	}
 	if key, name := groupIdentity(projects, "kimi-1", "", false); key != "local|unassigned" || name != "未归类" {
 		t.Fatalf("empty cwd: key=%s name=%s", key, name)
+	}
+}
+
+// 新版 Codex 把项目迁到 state_*.sqlite：JSON local-projects 停留在旧路径，
+// 分组必须以 sqlite 项目根为准，旧线程归属经 legacy id 映射换算。
+func TestReadLocalProjectsPrefersAppServerTables(t *testing.T) {
+	home := writeState(t, `{
+	  "local-projects": {"legacy-ccx": {"id": "legacy-ccx", "name": "ccx", "rootPaths": ["/old/ccx"]}},
+	  "thread-project-assignments": {
+	    "old-thread": {"projectId": "legacy-ccx"},
+	    "moved-thread": {"projectId": "legacy-ccx"}
+	  },
+	  "app-server-project-id-by-legacy-project-id-by-host": {"local:/home/.codex": {"legacy-ccx": "app-old"}}
+	}`)
+	db, err := sql.Open("sqlite", filepath.Join(home, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL);
+		CREATE TABLE project_roots (project_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL);
+		CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, project_id TEXT);
+		INSERT INTO projects VALUES ('app-old', 'ccx', 1), ('app-new', 'ccx', 0);
+		INSERT INTO project_roots VALUES ('app-old', 0, '/old/ccx'), ('app-new', 0, '/new/ccx/');
+		INSERT INTO threads VALUES ('moved-thread', '/new/ccx', 'app-new'), ('plain', '/new/ccx', NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	projects := readLocalProjects(home)
+
+	// 子目录会话（任意 Agent）按 sqlite 新根并入同一组。
+	if key, _ := groupIdentity(projects, "claude-1", "/new/ccx/backend-go", false); key != "local|app-new" {
+		t.Fatalf("subdirectory should join new root: %s", key)
+	}
+	if key, _ := groupIdentity(projects, "claude-2", "/new/ccx", false); key != "local|app-new" {
+		t.Fatalf("root should join new project: %s", key)
+	}
+	// JSON 旧归属换算成 app-server id；sqlite threads.project_id 优先。
+	if key, _ := groupIdentity(projects, "old-thread", "/elsewhere", true); key != "local|app-old" {
+		t.Fatalf("legacy assignment should remap: %s", key)
+	}
+	if key, _ := groupIdentity(projects, "moved-thread", "/elsewhere", true); key != "local|app-new" {
+		t.Fatalf("sqlite assignment should win: %s", key)
+	}
+	// 旧路径下的会话仍归旧项目，与 Codex 自身数据一致。
+	if key, _ := groupIdentity(projects, "x", "/old/ccx/sub", false); key != "local|app-old" {
+		t.Fatalf("old root keeps old project: %s", key)
 	}
 }
 

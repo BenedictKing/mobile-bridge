@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 )
 
 // localProjects is the subset of the Codex app's global state
@@ -44,6 +45,7 @@ func readLocalProjects(codexHome string) *localProjects {
 		assignments: map[string]string{}}
 	root := readGlobalState(codexHome)
 	if root == nil {
+		applyAppServerProjects(projects, nil, codexHome)
 		return projects
 	}
 	if items, ok := root.MustGet("local-projects").(*jsoncompat.Object); ok {
@@ -78,7 +80,64 @@ func readLocalProjects(codexHome string) *localProjects {
 			}
 		}
 	}
+	applyAppServerProjects(projects, root, codexHome)
 	return projects
+}
+
+// applyAppServerProjects 让 state_*.sqlite 的 projects/project_roots 取代
+// JSON 中已停更的 local-projects（App 里改过项目路径后 JSON 仍是旧值）。
+// JSON 里尚未迁移的线程归属按 legacy→app-server id 映射换算，
+// sqlite threads.project_id 有值时优先。
+func applyAppServerProjects(projects *localProjects, root *jsoncompat.Object, codexHome string) {
+	if codexHome == "" {
+		return
+	}
+	rows, assignments, ok := store.NewSessionStore(codexHome).LocalProjects()
+	if !ok {
+		return
+	}
+	projects.names = map[string]string{}
+	projects.roots = map[string][]string{}
+	for _, project := range rows {
+		projects.names[project.ID] = project.Name
+		projects.roots[project.ID] = project.Roots
+	}
+	legacy := legacyProjectIDs(root)
+	remapped := map[string]string{}
+	for sessionID, id := range projects.assignments {
+		if mapped := legacy[id]; mapped != "" {
+			id = mapped
+		}
+		remapped[sessionID] = id
+	}
+	for sessionID, id := range assignments {
+		remapped[sessionID] = id
+	}
+	projects.assignments = remapped
+}
+
+// legacyProjectIDs flattens the local hosts' legacy→app-server project id map.
+func legacyProjectIDs(root *jsoncompat.Object) map[string]string {
+	result := map[string]string{}
+	if root == nil {
+		return result
+	}
+	hosts, _ := root.MustGet("app-server-project-id-by-legacy-project-id-by-host").(*jsoncompat.Object)
+	if hosts == nil {
+		return result
+	}
+	for _, host := range hosts.Keys() {
+		mapping, _ := hosts.MustGet(host).(*jsoncompat.Object)
+		if mapping == nil || !strings.HasPrefix(host, "local:") {
+			continue
+		}
+		for _, legacyID := range mapping.Keys() {
+			if id, _ := mapping.MustGet(legacyID).(string); id != "" {
+				result[legacyID] = id
+			}
+		}
+	}
+	return result
 }
 
 // match mirrors decorate()'s selection: an explicit assignment wins (when the
