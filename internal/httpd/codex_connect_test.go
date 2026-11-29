@@ -21,6 +21,20 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+func TestCodexReplyID(t *testing.T) {
+	for _, tc := range []struct {
+		input any
+		want  string
+	}{
+		{json.Number("0"), "0"}, {json.Number("12"), "12"}, {"approval-12", "approval-12"},
+		{json.Number("0.5"), ""}, {nil, ""}, {true, ""},
+	} {
+		if got := codexReplyID(tc.input); got != tc.want {
+			t.Errorf("codexReplyID(%v) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 type ordinaryCLIFixture struct {
 	env            *concurrencyHarness
 	cwd            string

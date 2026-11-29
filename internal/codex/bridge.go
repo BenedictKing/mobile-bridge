@@ -830,7 +830,7 @@ func (b *Bridge) Respond(id, requestID string, response *jsoncompat.Object, comm
 			if b.nativeRuntime(id) != nil {
 				return b.respondCLI(id, requestID, response)
 			}
-			return b.respondDesktop(id, requestID, method, response)
+			return b.respondDesktop(id, pending.MustGet("id"), method, response)
 		})
 		if err != nil {
 			return nil, err
@@ -839,10 +839,10 @@ func (b *Bridge) Respond(id, requestID string, response *jsoncompat.Object, comm
 		result, _ := value.(*jsoncompat.Object)
 		return result, err
 	}
-	return b.respondDesktop(id, requestID, method, response)
+	return b.respondDesktop(id, pending.MustGet("id"), method, response)
 }
 
-func (b *Bridge) respondDesktop(id, requestID, method string, response *jsoncompat.Object) (*jsoncompat.Object, error) {
+func (b *Bridge) respondDesktop(id string, requestID any, method string, response *jsoncompat.Object) (*jsoncompat.Object, error) {
 	mapping := map[string]string{
 		"item/commandExecution/requestApproval": "thread-follower-command-approval-decision",
 		"item/fileChange/requestApproval":       "thread-follower-file-approval-decision",

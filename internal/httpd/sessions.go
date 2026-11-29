@@ -680,18 +680,23 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			}
 			return true
 		case "respond", "input":
-			requestID := ""
+			object := body.(*jsoncompat.Object)
+			idField := "requestId"
 			response := jsoncompat.NewObject()
 			if action == "respond" {
-				requestID, _ = body.(*jsoncompat.Object).MustGet("requestId").(string)
-				if raw, ok := body.(*jsoncompat.Object).MustGet("response").(*jsoncompat.Object); ok {
+				if raw, ok := object.MustGet("response").(*jsoncompat.Object); ok {
 					response = raw
 				}
 			} else {
-				requestID, _ = body.(*jsoncompat.Object).MustGet("id").(string)
-				response.Set("answers", body.(*jsoncompat.Object).MustGet("answers"))
+				idField = "id"
+				response.Set("answers", object.MustGet("answers"))
 			}
-			result, callErr := h.server.Codex.Respond(threadID, requestID, response, stringField(body.(*jsoncompat.Object), "commandId"))
+			requestID := codexReplyID(object.MustGet(idField))
+			if requestID == "" {
+				h.fail(http.StatusBadRequest, errorBody("缺少有效的 Codex 请求 ID"))
+				return true
+			}
+			result, callErr := h.server.Codex.Respond(threadID, requestID, response, stringField(object, "commandId"))
 			if callErr != nil {
 				h.failControl(callErr)
 			} else {

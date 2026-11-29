@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"syscall"
@@ -13,6 +14,18 @@ import (
 
 var errDesktopOffline = errors.New("桌面 App 实时连接不可用")
 var errDesktopNotFollowing = errors.New("桌面 App 尚未接管此聊天，请在桌面打开后重新连接")
+
+func codexReplyID(value any) string {
+	switch id := value.(type) {
+	case string:
+		return id
+	case json.Number:
+		if _, err := id.Int64(); err == nil {
+			return id.String()
+		}
+	}
+	return ""
+}
 
 // A connection failure never changes this conversation's execution target.
 func (s *Server) watchCodexForWrite(threadID string) (*codex.Session, error) {
