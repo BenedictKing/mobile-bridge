@@ -129,9 +129,13 @@ func (s *Server) RegisterCodexCLIThreads() {
 }
 
 // max messages / total chars / chars per entry, per scope. The totals stay
-// under send's 100k cap including header and footer (Python parity).
+// under send's 100k cap including header and footer (Python parity). The
+// message cap only guards against pathological fan-out: short progress
+// updates dominate long sessions, and a tight cap evicted the original
+// discussion across repeated compactions while most of the text budget sat
+// unused, so "main" lets the char/byte budgets decide.
 var migrationBudgets = map[string][3]int{
-	"main":   {50, 60000, 6000},
+	"main":   {150, 60000, 6000},
 	"full":   {500, 90000, 12000},
 	"latest": {12, 40000, 20000},
 }
@@ -198,6 +202,12 @@ func isMigrationThought(message *jsoncompat.Object) bool {
 func migrationHarnessRecord(entry migrationEntry) (migrationEntry, bool) {
 	if entry.role != "user" {
 		return entry, true
+	}
+	// Restored transcripts still carry the gateway's reply convention after
+	// each question; the target turn receives its own copy when enabled.
+	entry.text = textutil.StripArtifactPathHint(entry.text)
+	if entry.text == "" {
+		return entry, false
 	}
 	text := entry.text
 	switch {

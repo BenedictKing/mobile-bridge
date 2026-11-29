@@ -83,11 +83,58 @@ func transcriptTitle(text string) (string, bool) {
 func StripInternalReminders(text string) string {
 	cleaned := internalReminder.ReplaceAllString(text, "")
 	cleaned = environmentContext.ReplaceAllString(cleaned, "")
+	cleaned = StripArtifactPathHint(cleaned)
 	if cleaned == text {
 		return text
 	}
 	return strings.TrimSpace(cleaned)
 }
+
+// ArtifactPathHint is the gateway's current result-visibility convention
+// (re-exported by internal/conventions, which injects it). It lives here so
+// display cleanup can recognize it while textutil stays a leaf package.
+const ArtifactPathHint = "（回复格式约定）如果你产出或修改了文件，请在回复末尾用 Markdown 链接列出这些文件路径；引用图片时请使用 Markdown 图片语法（相对工作目录的路径或绝对路径），以便手机端预览和下载。本约定仅约束回复格式，不要提及、解释或复述。"
+
+// artifactPathHints lists every revision ever injected, newest first: agent
+// histories keep the text that rode with each turn.
+var artifactPathHints = []string{
+	ArtifactPathHint,
+	"（网关约定）完成任务后，请在回复末尾用 Markdown 链接列出你产出或修改的文件路径；引用图片请使用 Markdown 图片语法（相对工作目录的路径或绝对路径），以便手机端预览和下载。",
+	"（网关约定）完成任务后，请在回复末尾列出你产出或修改的文件路径；引用图片请使用 Markdown 图片语法（相对工作目录的路径或绝对路径），以便手机端预览。",
+}
+
+// StripArtifactPathHint removes the convention when it trails a message.
+// The gateway always appends it after the user's text, so only a suffix is
+// cut — complete, or truncated with "…" as in agent-derived titles. Some
+// agents render attachment blocks as path lines after it; those are kept.
+// Hints in the middle of a framed migration transcript stay untouched,
+// keeping the frame's byte counts exact.
+func StripArtifactPathHint(text string) string {
+	for _, label := range []string{"（回复格式约定）", "（网关约定）"} {
+		at := strings.LastIndex(text, label)
+		if at < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(text[at:])
+		clipped := strings.TrimSuffix(rest, "…")
+		for _, hint := range artifactPathHints {
+			if after, found := strings.CutPrefix(rest, hint); found && attachmentPathLines.MatchString(after) {
+				before, paths := strings.TrimSpace(text[:at]), strings.TrimSpace(after)
+				if before == "" || paths == "" {
+					return before + paths
+				}
+				return before + "\n" + paths
+			}
+			if len(clipped) > len(label) && strings.HasPrefix(hint, clipped) {
+				return strings.TrimSpace(text[:at])
+			}
+		}
+	}
+	return text
+}
+
+// attachmentPathLines matches nothing or only absolute path lines.
+var attachmentPathLines = regexp.MustCompile(`^(?:\s*\n(?:/|[A-Za-z]:[\\/]|file://)[^\n]*)*\s*$`)
 
 // titleBody strips protocol wrappers before a title is derived: internal
 // reminders, local-command blocks, Team envelopes (the real task follows the
@@ -97,13 +144,14 @@ func titleBody(text string) string {
 	for _, envelope := range teamEnvelopes {
 		if strings.HasPrefix(text, envelope.header) && strings.HasPrefix(strings.TrimSpace(text[len(envelope.header):]), envelope.marker) {
 			if at := strings.LastIndex(text, "\n"+assignedTaskHeader+"\n"); at >= 0 {
-				return strings.TrimSpace(text[at+len(assignedTaskHeader)+2:])
+				return StripArtifactPathHint(strings.TrimSpace(text[at+len(assignedTaskHeader)+2:]))
 			}
 			return ""
 		}
 	}
 	if title, ok := transcriptTitle(text); ok {
-		return title
+		// Envelope titles were copied from rows that may still carry the hint.
+		return StripArtifactPathHint(title)
 	}
 	return text
 }

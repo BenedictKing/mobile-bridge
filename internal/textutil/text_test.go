@@ -105,3 +105,34 @@ func TestCleanTitle(t *testing.T) {
 		t.Fatalf("polluted title = %q", got)
 	}
 }
+
+func TestStripArtifactPathHint(t *testing.T) {
+	legacy := artifactPathHints[len(artifactPathHints)-1]
+	framed := "用户：问题\n" + ArtifactPathHint + "\n助手：回答"
+	for input, want := range map[string]string{
+		"问题\n" + ArtifactPathHint:        "问题",
+		"问题\n" + ArtifactPathHint + "\n": "问题",
+		"问题\n" + legacy:                  "问题",
+		ArtifactPathHint:                 "",
+		"问题 （回复格式约定）如果你…":                "问题",
+		"关于（回复格式约定）的讨论":                  "关于（回复格式约定）的讨论",
+		"只写了（回复格式约定）":                    "只写了（回复格式约定）",
+		"问题 （回复格式约定）请用英文回答":              "问题 （回复格式约定）请用英文回答",
+		framed: framed,
+		"问题\n" + ArtifactPathHint + "\n/tmp/uploads/a.html\n/tmp/b.png": "问题\n/tmp/uploads/a.html\n/tmp/b.png",
+		"问题\n" + ArtifactPathHint + "\n补充说明":                            "问题\n" + ArtifactPathHint + "\n补充说明",
+	} {
+		if got := StripArtifactPathHint(input); got != want {
+			t.Fatalf("StripArtifactPathHint(%q) = %q, want %q", input, got, want)
+		}
+	}
+	if got := StripInternalReminders("问题\n" + ArtifactPathHint + "\n<system-reminder>内部</system-reminder>"); got != "问题" {
+		t.Fatalf("timeline text = %q", got)
+	}
+	if got := CleanTitle("这种jev都不能评估通过吗 （回复格式约定）如果你产出或修改了文件，请在回复末尾用…"); got != "这种jev都不能评估通过吗" {
+		t.Fatalf("title = %q", got)
+	}
+	if got := CleanTitle("【从 Kimi 迁移的会话】\n标题：原始问题 （回复格式约定）如果你…\n目录：/tmp"); got != "原始问题" {
+		t.Fatalf("envelope title = %q", got)
+	}
+}

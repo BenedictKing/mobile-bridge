@@ -409,7 +409,7 @@ func TestMigrationMainPreservesTaskAndThoughtAroundImageAttachment(t *testing.T)
 	add("user", image)
 	thought := "用户要修复画布布局，并设计旧 Issue 删除。\n关键约束：先检查现有数据关系，再实现并验证删除语义。"
 	add("activity", thought, [2]string{"title", "思考摘要"}, [2]string{"kind", "agentThought"})
-	for index := 0; index < 45; index++ {
+	for index := 0; index < migrationBudgets["main"][0]; index++ {
 		add("activity", fmt.Sprintf("go test ./internal/team/... 第 %d 轮", index), [2]string{"title", "执行命令"})
 	}
 	add("user", "继续完成最后验证")

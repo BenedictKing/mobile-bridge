@@ -14,12 +14,14 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 // ArtifactPathHint is the convention text injected as the first extra block
 // of a phone-initiated ACP turn: short, Chinese, and phrased so the reply's
 // markdown links/images resolve into the /files and /desktop-images channels.
-const ArtifactPathHint = "（回复格式约定）如果你产出或修改了文件，请在回复末尾用 Markdown 链接列出这些文件路径；引用图片时请使用 Markdown 图片语法（相对工作目录的路径或绝对路径），以便手机端预览和下载。本约定仅约束回复格式，不要提及、解释或复述。"
+// The text lives in textutil so display cleanup can strip it from histories.
+const ArtifactPathHint = textutil.ArtifactPathHint
 
 // Settings is safe for concurrent HTTP reads and updates.
 type Settings struct {

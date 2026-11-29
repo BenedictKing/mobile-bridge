@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 func migrationHistoryView(entries ...migrationEntry) *jsoncompat.Object {
@@ -180,6 +181,12 @@ func TestMigrationHistoryDecodesLegacyUntrimmedFrame(t *testing.T) {
 	if len(entries) != 2 || entries[0] != (migrationEntry{"user", "问题"}) || entries[1] != (migrationEntry{"activity", "abc"}) {
 		t.Fatalf("legacy frame not restored: %+v", entries)
 	}
+	// A later migration framed that undecodable transcript as one user entry.
+	outer := "【从 Kimi 迁移的会话】\n标题：标题\n目录：/tmp\n\n" + migrationHistoryFramePrefix + fmt.Sprintf("user:%d assistant:6\"\n\n用户：%s\n助手：后续\n\n以上是从 Kimi 迁移过来的会话转录，请在此基础上继续。", len(text), text)
+	entries, _ = migrationTranscript(migrationHistoryView(migrationEntry{"user", outer}), "full")
+	if fmt.Sprint(entries) != fmt.Sprint([]migrationEntry{{"user", "问题"}, {"activity", "abc"}, {"assistant", "后续"}}) {
+		t.Fatalf("envelope inside a frame not unwrapped: %+v", entries)
+	}
 }
 
 func TestMigrationHarnessRecordsAreNotUserQuestions(t *testing.T) {
@@ -206,5 +213,35 @@ func TestMigrationHarnessRecordsAreNotUserQuestions(t *testing.T) {
 		if scope != "latest" && (!strings.Contains(joined, "activity:子代理结果：复核通过，发现 3 个问题。\n") || !strings.Contains(joined, "activity:[Request interrupted by user]\n")) {
 			t.Fatalf("%s lost subagent result or interruption: %s", scope, joined)
 		}
+	}
+}
+
+func TestMigrationStripsReplyConventionFromRestoredQuestions(t *testing.T) {
+	hint := textutil.ArtifactPathHint
+	legacy := "（网关约定）完成任务后，请在回复末尾列出你产出或修改的文件路径；引用图片请使用 Markdown 图片语法（相对工作目录的路径或绝对路径），以便手机端预览。"
+	view := migrationHistoryView(
+		migrationEntry{"user", "原始问题\n" + hint},
+		migrationEntry{"assistant", "回答一"},
+		migrationEntry{"user", "关于" + hint + "的讨论"},
+		migrationEntry{"user", hint},
+		migrationEntry{"assistant", "回答二"},
+		migrationEntry{"user", "旧版问题\n" + legacy},
+	)
+	view.Set("title", "原始问题 （回复格式约定）如果你…")
+	inner := migrationMessage("Kimi", view, "zh-CN", "main", "")
+	if strings.Contains(strings.Split(inner, "\n")[1], "回复格式约定") {
+		t.Fatalf("title line kept the convention: %q", strings.Split(inner, "\n")[1])
+	}
+	entries, _ := migrationTranscript(migrationHistoryView(migrationEntry{"user", inner}), "main")
+	want := []migrationEntry{{"user", "原始问题"}, {"assistant", "回答一"}, {"user", "关于" + hint + "的讨论"}, {"assistant", "回答二"}, {"user", "旧版问题"}}
+	if fmt.Sprint(entries) != fmt.Sprint(want) {
+		t.Fatalf("restored entries=%+v", entries)
+	}
+	// Gateways before this fix framed the convention inside user entries.
+	question := "旧帧问题\n" + hint
+	old := "【从 Codex 迁移的会话】\n标题：标题\n目录：/tmp\n\n" + migrationHistoryFramePrefix + fmt.Sprintf("user:%d assistant:6\"\n\n用户：%s\n助手：回答\n\n以上是从 Codex 迁移过来的会话转录，请在此基础上继续。", len(question), question)
+	entries, _ = migrationTranscript(migrationHistoryView(migrationEntry{"user", old}), "main")
+	if fmt.Sprint(entries) != fmt.Sprint([]migrationEntry{{"user", "旧帧问题"}, {"assistant", "回答"}}) {
+		t.Fatalf("legacy frame kept the convention: %+v", entries)
 	}
 }

@@ -104,7 +104,13 @@ func extractMigrationHistory(entry migrationEntry) ([]migrationEntry, bool) {
 					return []migrationEntry{entry}, truncated
 				}
 				flush()
-				entries = append(entries, history...)
+				// Frames written while an inner frame failed to decode carry
+				// that envelope as one user entry; unwrap it now.
+				for _, item := range history {
+					nested, clipped := extractMigrationHistory(item)
+					truncated = truncated || clipped
+					entries = append(entries, nested...)
+				}
 				index = len(lines)
 				if remaining != "" {
 					index -= len(strings.Split(remaining, "\n"))
