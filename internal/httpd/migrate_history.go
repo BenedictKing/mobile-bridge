@@ -42,10 +42,15 @@ func decodeMigrationHistory(text string) ([]migrationEntry, string, bool) {
 			continue
 		}
 		nextRole, remaining, valid := migrationHistoryRole(body)
-		if !valid || nextRole != role || count > len(remaining) || !utf8.ValidString(remaining[:count]) || strings.TrimSpace(remaining[:count]) != remaining[:count] || !strings.HasPrefix(remaining[count:], "\n") {
+		// Older gateways could frame an activity cut right after a space, so
+		// trailing spaces/tabs are tolerated; any other untrimmed edge (e.g. a
+		// swallowed newline from a wrong count) still marks the frame damaged.
+		if !valid || nextRole != role || count > len(remaining) || !utf8.ValidString(remaining[:count]) || strings.TrimSpace(remaining[:count]) != strings.TrimRight(remaining[:count], " \t") || !strings.HasPrefix(remaining[count:], "\n") {
 			return nil, "", false
 		}
-		entries = append(entries, migrationEntry{role, remaining[:count]})
+		if text := strings.TrimSpace(remaining[:count]); text != "" {
+			entries = append(entries, migrationEntry{role, text})
+		}
 		body = remaining[count+1:]
 	}
 	footer, remaining, _ := strings.Cut(strings.TrimPrefix(body, "\n"), "\n")

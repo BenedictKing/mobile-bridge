@@ -190,6 +190,53 @@ func isMigrationThought(message *jsoncompat.Object) bool {
 		strings.EqualFold(kind, "reasoning")
 }
 
+// migrationHarnessRecord classifies records that agent runtimes persist with
+// the user role although nobody typed them. They must never become the
+// original task or the latest question: Claude local CLI commands and Codex
+// AGENTS.md injections are dropped (the target agent loads its own), while
+// interruptions and subagent results survive as activity.
+func migrationHarnessRecord(entry migrationEntry) (migrationEntry, bool) {
+	if entry.role != "user" {
+		return entry, true
+	}
+	text := entry.text
+	switch {
+	case strings.HasPrefix(text, "<command-name>"), strings.HasPrefix(text, "<local-command-stdout>"),
+		strings.HasPrefix(text, "# AGENTS.md instructions for "):
+		return entry, false
+	case strings.HasPrefix(text, "[Request interrupted"):
+		return migrationEntry{"activity", text}, true
+	case strings.HasPrefix(text, "<subagent_notification>"):
+		return migrationEntry{"activity", "子代理结果：" + subagentNotificationResult(text)}, true
+	}
+	return entry, true
+}
+
+// subagentNotificationResult extracts the status text of a Codex subagent
+// notification ({"agent_path":…,"status":{"completed":"…"}}); anything
+// unexpected keeps the raw body so no result is silently lost.
+func subagentNotificationResult(text string) string {
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "<subagent_notification>"), "</subagent_notification>"))
+	decoded, err := jsoncompat.Unmarshal([]byte(body))
+	if err != nil {
+		return body
+	}
+	object, _ := decoded.(*jsoncompat.Object)
+	if object == nil {
+		return body
+	}
+	status, _ := object.MustGet("status").(*jsoncompat.Object)
+	if status == nil {
+		return body
+	}
+	for _, key := range status.Keys() {
+		if value, ok := status.MustGet(key).(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return body
+}
+
 func migrationText(text string) string {
 	compact := strings.TrimSpace(text)
 	if len(compact) >= 4096 {
@@ -293,11 +340,6 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 					continue
 				}
 				text := strings.TrimSpace(migrationText(stringField(message, "text")))
-				if role == "user" && (strings.HasPrefix(text, "<command-name>") || strings.HasPrefix(text, "<local-command-stdout>")) {
-					// Claude persists local CLI commands as user records even though
-					// they are not prompts sent to the model.
-					continue
-				}
 				if text != strings.TrimSpace(stringField(message, "text")) {
 					// An attachment belongs to its preceding question. It must not
 					// become the last user question in the latest-exchange scope.
@@ -310,6 +352,10 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 						history, truncated := extractMigrationHistory(migrationEntry{role, text})
 						contentTruncated = contentTruncated || truncated
 						for _, entry := range history {
+							entry, keep := migrationHarnessRecord(entry)
+							if !keep {
+								continue
+							}
 							if scope != "latest" || entry.role == "user" || entry.role == "assistant" || entry.text == migrationImageMarker {
 								entries = append(entries, entry)
 							}
@@ -338,6 +384,9 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 						if runes := []rune(first); len(runes) > 120 {
 							first = string(runes[:120])
 						}
+						// The transcript frame requires trimmed entries; a cut may
+						// land right after a space.
+						first = strings.TrimSpace(first)
 					}
 					summary := first
 					if title != "" {
@@ -372,7 +421,7 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 	if pending, ok := view.MustGet("migrationPendingMessages").(*jsoncompat.Array); ok {
 		for _, raw := range pending.Items {
 			if text, ok := raw.(string); ok && strings.TrimSpace(text) != "" {
-				entries = append(entries, migrationEntry{"user", text})
+				entries = append(entries, migrationEntry{"user", strings.TrimSpace(text)})
 			}
 		}
 	}

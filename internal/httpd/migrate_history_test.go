@@ -158,3 +158,53 @@ func TestMigrationHistoryBudgetKeepsOriginalTaskAndFinalReply(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationHistoryActivityCutAtSpaceRoundTrips(t *testing.T) {
+	view := migrationHistoryView(migrationEntry{"user", "原始问题"})
+	messages := view.MustGet("turns").(*jsoncompat.Array).Items[0].(*jsoncompat.Object).MustGet("messages").(*jsoncompat.Array)
+	activity := jsoncompat.NewObject()
+	activity.Set("role", "activity")
+	activity.Set("title", "执行命令")
+	activity.Set("text", strings.Repeat("a", 113)+" --flag value")
+	messages.Items = append(messages.Items, activity)
+	text := migrationMessage("Codex", view, "zh-CN", "full", "")
+	entries, _ := migrationTranscript(migrationHistoryView(migrationEntry{"user", text}), "full")
+	if len(entries) != 2 || entries[0] != (migrationEntry{"user", "原始问题"}) || entries[1].role != "activity" || strings.HasSuffix(entries[1].text, " ") {
+		t.Fatalf("activity cut at a space broke the frame: %+v", entries)
+	}
+}
+
+func TestMigrationHistoryDecodesLegacyUntrimmedFrame(t *testing.T) {
+	text := "【从 Codex 迁移的会话】\n标题：标题\n目录：/tmp\n\n" + migrationHistoryFramePrefix + "user:6 activity:4\"\n\n用户：问题\n操作：abc \n\n以上是从 Codex 迁移过来的会话转录，请在此基础上继续。"
+	entries, _ := migrationTranscript(migrationHistoryView(migrationEntry{"user", text}), "full")
+	if len(entries) != 2 || entries[0] != (migrationEntry{"user", "问题"}) || entries[1] != (migrationEntry{"activity", "abc"}) {
+		t.Fatalf("legacy frame not restored: %+v", entries)
+	}
+}
+
+func TestMigrationHarnessRecordsAreNotUserQuestions(t *testing.T) {
+	view := migrationHistoryView(
+		migrationEntry{"user", "# AGENTS.md instructions for /tmp/ccx\n\n<INSTRUCTIONS>\n" + strings.Repeat("规则。", 2000) + "\n</INSTRUCTIONS>"},
+		migrationEntry{"user", "治理架构复杂度"},
+		migrationEntry{"assistant", "已派出子代理复核。"},
+		migrationEntry{"user", "<subagent_notification>\n{\"agent_path\":\"a1\",\"status\":{\"completed\":\"复核通过，发现 3 个问题。\"}}\n</subagent_notification>"},
+		migrationEntry{"user", "[Request interrupted by user]"},
+		migrationEntry{"assistant", "最终结论"},
+	)
+	for _, scope := range []string{"main", "full", "latest"} {
+		entries, _ := migrationTranscript(view, scope)
+		joined := ""
+		for _, entry := range entries {
+			joined += entry.role + ":" + entry.text + "\n"
+			if entry.role == "user" && entry.text != "治理架构复杂度" {
+				t.Fatalf("%s kept a harness record as a user question: %+v", scope, entries)
+			}
+		}
+		if len(entries) == 0 || entries[0] != (migrationEntry{"user", "治理架构复杂度"}) || strings.Contains(joined, "AGENTS.md") || !strings.HasSuffix(joined, "assistant:最终结论\n") {
+			t.Fatalf("%s anchors wrong: %s", scope, joined)
+		}
+		if scope != "latest" && (!strings.Contains(joined, "activity:子代理结果：复核通过，发现 3 个问题。\n") || !strings.Contains(joined, "activity:[Request interrupted by user]\n")) {
+			t.Fatalf("%s lost subagent result or interruption: %s", scope, joined)
+		}
+	}
+}
