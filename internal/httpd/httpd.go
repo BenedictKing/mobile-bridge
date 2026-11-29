@@ -1512,8 +1512,27 @@ func (h *handler) projectList(limit int) *jsoncompat.Object {
 // projectListForAgent keeps target resolution independent of unrelated agents'
 // startup, list timeouts and shared-directory deduplication.
 func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.Object {
+	localProjects := readLocalProjects(h.server.CodexHome)
+	// 子目录里的会话（如 project/refs、worktree）不单独成为项目：与会话列表
+	// 的 groupIdentity 同源，按桌面项目根目录归并，项目名沿用 App 里保存的名字。
+	fold := func(cwd string) (string, string) {
+		id, root, ok := localProjects.rootFor(cwd)
+		if !ok || root == cwd {
+			return cwd, ""
+		}
+		return root, localProjects.names[id]
+	}
 	entries := []*projectEntry{}
-	seen := map[string]bool{}
+	seen := map[string]*projectEntry{}
+	add := func(entry *projectEntry) {
+		key, _ := entry.item.MustGet("key").(string)
+		if existing := seen[key]; existing != nil {
+			existing.recency = max(existing.recency, entry.recency)
+			return
+		}
+		seen[key] = entry
+		entries = append(entries, entry)
+	}
 	if h.server.Store != nil && (agentKind == "" || agentKind == "codex") {
 		if rows, err := h.server.Store.List("", 200, 0, false); err == nil {
 			for _, row := range rows {
@@ -1521,12 +1540,12 @@ func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.O
 				if cwd == "" {
 					continue
 				}
-				key := "codex:" + hashProject(cwd)
-				if seen[key] {
-					continue
+				cwd, name := fold(cwd)
+				entry := newProjectEntry("codex:"+hashProject(cwd), cwd, "codex", rowMillis(row, "updated_at_ms", "updated_at", "recency_at_ms", "recency_at"))
+				if name != "" {
+					entry.item.Set("name", name)
 				}
-				seen[key] = true
-				entries = append(entries, newProjectEntry(key, cwd, "codex", rowMillis(row, "updated_at_ms", "updated_at", "recency_at_ms", "recency_at")))
+				add(entry)
 			}
 		}
 	}
@@ -1544,18 +1563,17 @@ func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.O
 				if cwd == "" {
 					continue
 				}
-				key := "acp:" + hashProject(cwd)
-				if seen[key] {
-					continue
+				cwd, name := fold(cwd)
+				entry := newProjectEntry("acp:"+hashProject(cwd), cwd, kind, rowMillis(row, "updatedAt"))
+				if name != "" {
+					entry.item.Set("name", name)
 				}
-				seen[key] = true
-				entries = append(entries, newProjectEntry(key, cwd, kind, rowMillis(row, "updatedAt")))
+				add(entry)
 			}
 		}
 	}
 	saved := []*projectEntry{}
 	savedSeen := map[string]bool{}
-	localProjects := readLocalProjects(h.server.CodexHome)
 	for id, roots := range localProjects.roots {
 		if agentKind != "" && agentKind != "codex" {
 			continue
@@ -1574,9 +1592,8 @@ func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.O
 				entry.item.Set("name", name)
 			}
 			saved = append(saved, entry)
-			if limit == 0 && !seen[key] {
-				seen[key] = true
-				entries = append(entries, entry)
+			if limit == 0 && seen[key] == nil {
+				add(entry)
 			}
 		}
 	}

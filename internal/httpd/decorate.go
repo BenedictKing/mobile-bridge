@@ -155,8 +155,14 @@ func (p *localProjects) match(sessionID, cwd string) (string, bool) {
 // matchRoots is match() without the codex thread-assignment shortcut, so
 // non-codex agents join a desktop project only by working directory.
 func (p *localProjects) matchRoots(cwd string) (string, bool) {
+	id, _, ok := p.rootFor(cwd)
+	return id, ok
+}
+
+// rootFor 额外返回命中的根目录本身，供项目选择器把子目录会话归到项目根。
+func (p *localProjects) rootFor(cwd string) (string, string, bool) {
 	normalized := strings.TrimRight(cwd, "/")
-	best, bestLen := "", -1
+	best, bestLen, bestRoot := "", -1, ""
 	for id, roots := range p.roots {
 		for _, root := range roots {
 			if root == "" {
@@ -164,12 +170,12 @@ func (p *localProjects) matchRoots(cwd string) (string, bool) {
 			}
 			if normalized == root || strings.HasPrefix(normalized, root+"/") {
 				if len(root) > bestLen {
-					best, bestLen = id, len(root)
+					best, bestLen, bestRoot = id, len(root), root
 				}
 			}
 		}
 	}
-	return best, best != ""
+	return best, bestRoot, best != ""
 }
 
 // groupIdentity resolves the list-grouping fields (groupKey/groupName): codex

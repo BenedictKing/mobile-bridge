@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
 func TestHiddenProjectsLoadsLegacyLedgerAndPersistsHiddenAt(t *testing.T) {
@@ -115,6 +116,35 @@ func TestSessionListRevivesACPProjectAndReportsHiddenCwds(t *testing.T) {
 	server.HiddenProjects.mu.Unlock()
 	if got := list(); !slices.Equal(got, []string{"/other"}) {
 		t.Fatalf("hiddenCwds=%v，隐藏后的 ACP 会话活动应恢复项目", got)
+	}
+}
+
+func TestProjectListFoldsSubdirectoryIntoDesktopProjectRoot(t *testing.T) {
+	server, db := discoveryFixture(t)
+	server.CodexHome = server.Store.Home
+	state := `{"local-projects":{"p1":{"name":"Mobile Bridge","rootPaths":["/work"]}}}`
+	if err := os.WriteFile(filepath.Join(server.CodexHome, ".codex-global-state.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO threads (id,name,title,cwd,updated_at,archived,originator,source)
+		VALUES ('sub-1','Sub','Sub','/work/refs',40,0,'Codex Desktop','desktop')`); err != nil {
+		t.Fatal(err)
+	}
+	manager := acpruntime.NewCommand(fakeACPAgent(t, "/work/refs/nested"))
+	defer manager.Close()
+	server.ACPAgents = map[string]*acpruntime.Manager{"claude": manager}
+
+	list := getProjects(t, server)
+	projects, _ := list.MustGet("projects").(*jsoncompat.Array)
+	if cwds := projectCwds(list); len(cwds) != 1 || cwds[0] != "/work" {
+		t.Fatalf("子目录会话应归并到项目根，实际 %v（%s）", cwds, jsoncompat.EncodeCompact(projects))
+	}
+	project, _ := projects.Items[0].(*jsoncompat.Object)
+	if name, _ := project.MustGet("name").(string); name != "Mobile Bridge" {
+		t.Fatalf("归并后应沿用桌面项目名，实际 %q", name)
+	}
+	if key, _ := project.MustGet("key").(string); key != "codex:"+hashProject("/work") {
+		t.Fatalf("应保留最近活跃的 Codex 项目键，实际 %q", key)
 	}
 }
 
