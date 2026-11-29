@@ -23,6 +23,65 @@ type runNotifyCapture struct {
 	calls             atomic.Int32
 }
 
+func TestTeamRunMobileInboxRecoversFailedAppend(t *testing.T) {
+	for _, recovery := range []string{"next-event", "idle-worker", "shutdown", "restart"} {
+		t.Run(recovery, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				store := team.LoadStore(filepath.Join(dir, "teams.json"), filepath.Join(dir, "team-runs.json"))
+				at := time.Now()
+				run := &team.Run{ID: "run", TeamID: "team", Goal: "original", UpdatedAt: at}
+				if err := store.SaveRun(run); err != nil {
+					t.Fatal(err)
+				}
+				feed := notifications.NewMobileEvents(dir)
+				push := notifications.NewMobilePush(dir, feed)
+				stop, done := push.StartWorker(time.Minute, func() bool { return false })
+				synctest.Wait()
+				path := filepath.Join(dir, "mobile-events.json")
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyWaitingInput, at)
+				appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyWaitingInput, at)
+				if feed.Read(0, nil).Cursor != 0 {
+					t.Fatal("uncommitted event became visible")
+				}
+				if recovery == "restart" {
+					close(stop)
+					<-done
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				switch recovery {
+				case "next-event":
+					appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyCompleted, at)
+					want++
+				case "idle-worker":
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
+				if recovery != "restart" {
+					if recovery != "shutdown" && feed.Read(0, nil).Cursor != int64(want) {
+						t.Fatal("pending event still missing after storage recovery")
+					}
+					close(stop)
+					<-done
+				}
+				snapshot := notifications.NewMobileEvents(dir).Read(0, nil)
+				if len(snapshot.Events) != want || snapshot.Events[0].Kind != "request" || !strings.Contains(snapshot.Events[0].Title, "original") {
+					t.Fatalf("reloaded events = %+v", snapshot.Events)
+				}
+				if want == 2 && snapshot.Events[1].Kind != "completion" {
+					t.Fatalf("second event = %s", snapshot.Events[1].Kind)
+				}
+			})
+		})
+	}
+}
+
 func (c *runNotifyCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer r.Body.Close()
 	var payload struct{ Title, Message string }

@@ -374,7 +374,7 @@ func (h *handler) handleMobilePush(write bool) {
 		return
 	}
 	origin := h.request.Header.Get("Origin")
-	if !h.server.Origins[origin] && (h.server.AllowOrigin == nil || !h.server.AllowOrigin(origin)) {
+	if !h.trustedOrigin(origin) {
 		h.fail(http.StatusForbidden, errorBody("不允许的推送注册来源"))
 		return
 	}

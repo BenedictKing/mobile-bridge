@@ -102,6 +102,7 @@ type Server struct {
 	Origins          map[string]bool
 	AllowHost        func(string) bool
 	AllowOrigin      func(string) bool
+	QuickOrigin      func() string // Current HTTPS origin of this gateway's connected Quick Tunnel.
 	NativeCandidates func() []string
 	ComputerName     string
 	// Mobile 是手机伴侣收件箱（/api/mobile/events 数据面）；main.go 装配。
@@ -247,6 +248,7 @@ var acceptsGzip = regexp.MustCompile(`(?:^|,)\s*gzip\s*(?:;\s*q=([01](?:\.\d+)?)
 
 // permissionError / output mirror the handler contract.
 type handler struct {
+	tunnelOrigin    string // snapshot for the entire request, including cookie issuance
 	server          *Server
 	writer          http.ResponseWriter
 	request         *http.Request
@@ -306,6 +308,9 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	tracked := &trackedWriter{ResponseWriter: writer}
 	defer recoverRequest(tracked, request)
 	h := &handler{server: s, writer: tracked, request: request}
+	if s.QuickOrigin != nil {
+		h.tunnelOrigin = s.QuickOrigin()
+	}
 	h.decorateDirectResponse()
 	if h.handleDirectPreflight() {
 		return
@@ -416,13 +421,12 @@ func (h *handler) session(write bool) *jsoncompat.Object {
 
 func (h *handler) checkRequest(write bool) bool {
 	host := h.request.Host
-	if !h.server.Hosts[host] && (h.server.AllowHost == nil || !h.server.AllowHost(host)) {
+	if h.tunnelOrigin != "https://"+host && !h.server.Hosts[host] && (h.server.AllowHost == nil || !h.server.AllowHost(host)) {
 		h.fail(http.StatusForbidden, errorBody("此访问地址未在网关配置中允许"))
 		return false
 	}
 	origin := h.request.Header.Get("Origin")
-	if (origin != "" && !h.server.Origins[origin] &&
-		(h.server.AllowOrigin == nil || !h.server.AllowOrigin(origin))) || (write && origin == "") {
+	if (origin != "" && !h.trustedOrigin(origin)) || (write && origin == "") {
 		h.fail(http.StatusForbidden, errorBody("不允许跨站请求"))
 		return false
 	}
@@ -607,9 +611,10 @@ func (h *handler) handleMethod(write bool) {
 		}
 		body := value.(*jsoncompat.Object)
 		agent, _ := body.MustGet("agent").(string)
+		requestedExecution := stringField(body, "execution")
 		execution := ""
 		if agent == "codex" || agent == "" && h.server.Codex != nil {
-			execution = stringField(body, "execution")
+			execution = requestedExecution
 			if execution == "" {
 				execution = defaultCodexExecution()
 			}
@@ -688,7 +693,9 @@ func (h *handler) handleMethod(write bool) {
 				return
 			}
 			if !claimed {
-				if entry.Agent != agent || entry.Project != project || entry.Title != title || entry.Execution != "" && entry.Execution != execution {
+				// A previously claimed request without an explicit runtime keeps its saved owner across default changes.
+				executionChanged := requestedExecution != "" && entry.Execution != "" && entry.Execution != execution
+				if entry.Agent != agent || entry.Project != project || entry.Title != title || executionChanged {
 					h.fail(http.StatusBadRequest, errorBody("同一创建请求不能用于不同内容"))
 					return
 				}
@@ -1732,7 +1739,7 @@ func clientIP(request *http.Request) string {
 // client mirrors httpd.py's client(): the resolved client record, trusting
 // forwarded IPs only on a secure HTTPS-tunnel host via a trusted proxy.
 func (h *handler) client() *jsoncompat.Object {
-	secure := h.server.SecureHosts[h.request.Host]
+	secure := h.secureHost()
 	return h.server.Auth.Client(clientIP(h.request), h.request.Host,
 		h.request.Header.Get("X-Forwarded-For"),
 		h.request.Header.Get("CF-Connecting-IP"), secure)
@@ -1757,7 +1764,7 @@ func (h *handler) authenticatedSession(token, sessionKey string, viaRoute bool) 
 }
 
 func (h *handler) cookieValue(token string) string {
-	value := h.server.Auth.CookieValueForHost(token, h.server.SecureHosts[h.request.Host])
+	value := h.server.Auth.CookieValueForHost(token, h.secureHost())
 	if h.directPublicOrigin() != "" {
 		value = strings.Replace(value, "SameSite=Strict", "SameSite=None", 1)
 	}

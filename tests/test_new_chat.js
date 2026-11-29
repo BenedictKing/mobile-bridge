@@ -21,7 +21,7 @@ class FakeNode{
   close(){this.open=false;}
 }
 
-function loadNewChat(data){
+function loadNewChat(data,create){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('let newChatProjects='),end=source.indexOf('const messageActions=',start);
   const nodes={},calls=[];
@@ -43,6 +43,7 @@ function loadNewChat(data){
     api:async(path,body)=>{
       calls.push({path,body});
       if(path==='/api/projects')return data;
+      if(create)return create(body);
       return{id:'created-chat',host:'local',message:'created'};
     },
     teamRequest:async(path,options)=>{calls.push({path,options});return{status:'hidden'};},
@@ -139,6 +140,34 @@ test('saved project creation keeps its existing request shape',async()=>{
   const created=calls.find(call=>call.path==='/api/sessions');
   assert.equal(created.body.project,'codex:abc');
   assert.equal(Object.hasOwn(created.body,'cwd'),false);
+});
+
+test('retrying after a lost creation response keeps optional fields and the request ID',async()=>{
+  const multi={...savedData,codexCLISupported:true,agents:[...savedData.agents,{kind:'kimi',label:'Kimi'}]};
+  for(const data of [savedData,multi]){
+    const {nodes,calls,open}=loadNewChat(data,()=>{throw Error('response lost');});
+    await open();
+    if(data===multi){nodes['new-chat-agent'].value='kimi';nodes['new-chat-agent'].onchange();}
+    nodes['new-chat-worktree'].checked=true;
+    for(let i=0;i<2;i++)await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+    const [first,retry]=calls.filter(call=>call.path==='/api/sessions');
+    assert.equal(Object.hasOwn(first.body,'execution'),false);
+    assert.deepEqual(retry.body,first.body);
+  }
+});
+
+test('a saved creation request predating execution selection survives a default retry',async()=>{
+  const {nodes,calls,storage,open}=loadNewChat({...savedData,codexCLISupported:true},()=>{throw Error('response lost');});
+  await open();
+  const old={id:'old-request',project:'codex:abc',title:nodes['new-chat-title'].value};
+  storage.set('new-chat-attempt',JSON.stringify(old));
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  const [retry]=calls.filter(call=>call.path==='/api/sessions');
+  assert.deepEqual({...retry.body},old);
+  nodes['new-chat-execution'].value='cli';
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  const changed=calls.at(-1).body;
+  assert.notEqual(changed.id,old.id);assert.equal(changed.execution,'cli');
 });
 
 test('Codex chat offers explicit App and CLI execution choices',async()=>{

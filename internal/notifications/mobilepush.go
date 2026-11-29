@@ -274,16 +274,20 @@ func PushBackoff(attempts int) time.Duration {
 // device reads the feed from its own cursor, and a slow or failing device
 // never holds up the others (its own next/attempts bookkeeping only).
 func (p *MobilePush) Drain(enabled func() bool, allowed func(*MobileEvent) bool) {
+	p.flushLocal()
 	if enabled != nil && !enabled() {
 		return
 	}
+	p.drain(allowed)
+}
+
+func (p *MobilePush) drain(allowed func(*MobileEvent) bool) {
 	config := p.Config()
 	sender := p.sender
 	if sender == nil {
 		sender = &ProviderPushSender{}
 	}
 	p.mu.Lock()
-	p.flushReceiptsLocked()
 	snapshot := make([]struct {
 		key    string
 		device *PushDevice
@@ -414,6 +418,13 @@ func (p *MobilePush) flushReceiptsLocked() {
 	}
 }
 
+func (p *MobilePush) flushLocal() {
+	p.feed.retryAppends()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.flushReceiptsLocked()
+}
+
 // StartWorker drains on an interval until Stop closes. Wake pushes an extra
 // tick so a fresh event reaches devices without waiting a full interval.
 func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool) (stop chan struct{}, done chan struct{}) {
@@ -432,6 +443,7 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool) (s
 	p.mu.Unlock()
 	go func() {
 		defer close(done)
+		defer p.flushLocal()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -448,6 +460,7 @@ func (p *MobilePush) StartWorker(interval time.Duration, enabled func() bool) (s
 }
 
 func (p *MobilePush) drainConfigured(enabled func() bool) {
+	p.flushLocal()
 	if enabled != nil && !enabled() {
 		return
 	}
@@ -456,7 +469,7 @@ func (p *MobilePush) drainConfigured(enabled func() bool) {
 		log.Printf("手机推送策略读取失败，下轮重试: %v", err)
 		return
 	}
-	p.Drain(nil, MobileFilter(policies))
+	p.drain(MobileFilter(policies))
 }
 
 // Wake fires the workers' immediate-drain hook (called on Append).

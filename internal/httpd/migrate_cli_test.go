@@ -15,6 +15,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 	"github.com/google/uuid"
 	"golang.org/x/net/websocket"
 )
@@ -24,6 +25,24 @@ const storedDialogue = `{"type":"event_msg","payload":{"type":"task_started","tu
 {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"磁盘上的回答"}]}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"disk-turn"}}
 `
+
+func TestDisconnectedDesktopRetainsSnapshotWhenRolloutMissing(t *testing.T) {
+	env := newConcurrencyHarness(t)
+	t.Cleanup(env.bridge.Close)
+	env.server.Store = store.NewSessionStore(t.TempDir())
+	env.bridge.Publish(env.threadID, codexState(env.threadID, "retained response", "ok", false))
+	env.bridge.IPC.OnDisconnect()
+
+	// A direct view is the first request, before a timeline projection exists.
+	base := "/api/sessions/" + env.threadID
+	for _, route := range []string{base, base + "/timeline"} {
+		response := env.request(http.MethodGet, route, "")
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "retained response") ||
+			!strings.Contains(response.Body.String(), `"connected": false`) {
+			t.Fatalf("%s lost disconnected snapshot: %d %s", route, response.Code, response.Body.String())
+		}
+	}
+}
 
 func TestDisconnectedDesktopReadsAndMigratesGrowingRollout(t *testing.T) {
 	env, _, _, _ := pendingMigrationHarness(t)

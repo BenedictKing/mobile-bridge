@@ -89,6 +89,30 @@ func TestMobileAcknowledgeSaveFailureRetry(t *testing.T) {
 	}
 }
 
+func TestCommittedInboxWinsOverLeftoverPendingSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	feed := NewMobileEvents(dir)
+	appendMobile(t, feed, []string{"event"}, "thread", "local", "request", "codex")
+	beforeRead, err := os.ReadFile(feed.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Acknowledge("codex", feed.Read(0, nil).StreamID, 1); err != nil {
+		t.Fatal(err)
+	}
+	// A crash between publishing the primary file and removing its backup.
+	if err := os.WriteFile(feed.path+".pending", beforeRead, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored := NewMobileEvents(dir).Read(0, nil)
+	if restored.Cursor != 1 || restored.Seen["codex"] != 1 || restored.Unread["codex"] != 0 {
+		t.Fatalf("restored stale backup over newer read receipt: %+v", restored)
+	}
+	if _, err := os.Stat(feed.path + ".pending"); !os.IsNotExist(err) {
+		t.Fatalf("settled backup still present: %v", err)
+	}
+}
+
 func TestMobileLedgerEncodingErrors(t *testing.T) {
 	push, feed, _ := mobilePushFixture(t, true)
 	feed.now, push.now = math.NaN, math.NaN

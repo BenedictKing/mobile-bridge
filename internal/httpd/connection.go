@@ -42,16 +42,20 @@ func routeDigest(value string) string {
 // httpd.py builds it for prove and cookie scoping.
 func (h *handler) target() string {
 	scheme := "http"
-	if h.server.SecureHosts[h.request.Host] {
+	if h.secureHost() {
 		scheme = "https"
 	}
 	return scheme + "://" + h.request.Host
 }
 
+func (h *handler) secureHost() bool {
+	return h.server.SecureHosts[h.request.Host] || h.tunnelOrigin == "https://"+h.request.Host
+}
+
 // trustedOrigin reports whether an origin form is a published entry of this
 // gateway (static hosts, dynamic LAN listeners or allowed tunnels).
 func (h *handler) trustedOrigin(origin string) bool {
-	if h.server.Origins[origin] {
+	if h.server.Origins[origin] || (origin != "" && origin == h.tunnelOrigin) {
 		return true
 	}
 	return h.server.AllowOrigin != nil && h.server.AllowOrigin(origin)
@@ -65,6 +69,9 @@ func (h *handler) publishedRoutes() []string {
 	candidates := make([]string, 0, len(h.server.Origins)+4)
 	for origin := range h.server.Origins {
 		candidates = append(candidates, origin)
+	}
+	if h.tunnelOrigin != "" {
+		candidates = append(candidates, h.tunnelOrigin)
 	}
 	if h.server.NativeCandidates != nil {
 		candidates = append(candidates, h.server.NativeCandidates()...)

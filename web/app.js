@@ -564,7 +564,9 @@ $('new-chat-form').onsubmit=async event=>{
   if(custom&&!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(cwd)){$('new-chat-error').textContent=t('请输入电脑上已存在的目录绝对路径。');return;}
   let attempt;
   try{attempt=JSON.parse(sessionStorage.getItem('new-chat-attempt')||'null');}catch{}
-  if(!attempt||attempt.project!==project||(attempt.cwd||'')!==cwd||attempt.title!==title||attempt.agent!==agent||attempt.execution!==execution||JSON.stringify(attempt.worktree||null)!==JSON.stringify(worktree))attempt={id:uuid(),project,title,...(custom?{cwd}:{}),...(agent?{agent}:{}),...(execution?{execution}:{}),...(worktree?{worktree}:{})};
+  // 旧版请求没有执行方字段。重试默认选项时保留原请求，让网关返回已有的聊天。
+  const executionMatches=(attempt?.execution??null)===execution||(!attempt?.execution&&execution==='desktop');
+  if(!attempt||attempt.project!==project||(attempt.cwd||'')!==cwd||attempt.title!==title||(attempt.agent??null)!==agent||!executionMatches||JSON.stringify(attempt.worktree||null)!==JSON.stringify(worktree))attempt={id:uuid(),project,title,...(custom?{cwd}:{}),...(agent?{agent}:{}),...(execution?{execution}:{}),...(worktree?{worktree}:{})};
   sessionStorage.setItem('new-chat-attempt',JSON.stringify(attempt));
   creatingChat=true;setLanguageBusy();$('new-chat-error').textContent='';$('new-chat-submit').textContent=t('正在创建…');
   $('new-chat-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=true);
@@ -1257,10 +1259,11 @@ function nativeCompactionDetails(recovery){
 }
 async function recoverNativeCompaction(view){
   const recovery=view?.nativeCompactionRecovery;
-  if(!recovery||view.id!==currentId)return false;
+  if(!recovery||recovery.completed||view.id!==currentId)return false;
   const details=nativeCompactionDetails(recovery);if(!details)return false;
-  const key=view.id+':'+String(recovery.turnId||'');
+  const key='bridge-native-compact:'+JSON.stringify([view.host||'local',view.id,recovery.turnId]);
   if(nativeCompactionRecoveryAttempts.has(key))return false;
+  try{if(localStorage.getItem(key))return false;localStorage.setItem(key,'1');}catch{}
   nativeCompactionRecoveryAttempts.add(key);
   toast(t('原生压缩的加密上下文已失效，正在自动改用网关转录压缩'));
   try{

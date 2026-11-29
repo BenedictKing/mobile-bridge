@@ -260,16 +260,16 @@ func registerGatewayOrigins(server *httpd.Server, origins []string) string {
 }
 
 func isQuickTunnelHost(host string) bool {
-	return strings.HasSuffix(strings.ToLower(host), ".trycloudflare.com")
+	return strings.HasSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".trycloudflare.com")
 }
 
-func notificationFallbackBase(fixed string, quick *tunnel.Quick, server *httpd.Server) func() string {
+func notificationFallbackBase(fixed string, server *httpd.Server) func() string {
 	return func() string {
 		if fixed != "" {
 			return fixed
 		}
-		if quick != nil {
-			if base := quick.CurrentURL(); base != "" && server.Origins[base] {
+		if server.QuickOrigin != nil {
+			if base := server.QuickOrigin(); base != "" {
 				return base
 			}
 		}
@@ -595,6 +595,7 @@ func runGateway(args []string) {
 	if enabled, _ := preferences.MustGet("tunnel").(bool); enabled {
 		cloudflared, _ := preferences.MustGet("cloudflared").(string)
 		quickTunnel = &tunnel.Quick{Executable: cloudflared, DataDir: dataDir, Port: port}
+		server.QuickOrigin = quickTunnel.CurrentURL
 		if tunnelErr := quickTunnel.Start(); tunnelErr != nil {
 			log.Printf("quick tunnel unavailable: %v", tunnelErr)
 		}
@@ -1195,7 +1196,7 @@ func runGateway(args []string) {
 		log.Fatalf("control file: %v", controlErr)
 	}
 	outcomeLedger := notifications.NewOutcomeLedger(dataDir)
-	outcomeLedger.FallbackBase = notificationFallbackBase(fixedBase, quickTunnel, server)
+	outcomeLedger.FallbackBase = notificationFallbackBase(fixedBase, server)
 	outcomeLedger.AgentLabel = func(host, id string) string {
 		provider := mobileFeed.ProviderOf(&notifications.MobileEvent{Host: host, ThreadID: id})
 		if manager := server.ACPAgents[provider]; manager != nil {

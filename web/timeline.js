@@ -7,10 +7,12 @@ const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicTo
 // userIndex contains only user rows and omits role, so recognize its protocol entries by prefix too.
 const internalTeamProtocolRow=row=>(row?.role==='user'||row?.role==null)&&/^\s*\[(?:Team delegation|Team context|Team review|Team historical issue routing|Team issue routing|Team account quotas|Team background tasks)\]/i.test(String(row.text||''));
 // Codex 的目标续跑与中断提醒是模型输入，不是用户发言；闭合标签后另有正文时不作隐藏。
-const codexControlRow=(row,text=row?.text)=>{
-  if(row?.role!=='user'&&row?.role!=null)return false;
-  const match=String(text||'').match(/^\s*<(codex_internal_context|turn_aborted)\b[^>]*>([\s\S]*?)(?:<\/\1>\s*)?$/);
-  return !!match&&!match[2].includes('</'+match[1]+'>');
+const codexControlRow=(row,agent)=>{
+  if(agent!=='codex'||(row?.role!=='user'&&row?.role!=null))return false;
+  const text=String(row.text||'').trim(),match=text.match(/^<(codex_internal_context|turn_aborted)(?:\s[^>]*)?>/);
+  if(!match)return false;
+  const closing='</'+match[1]+'>',end=text.indexOf(closing,match[0].length);
+  return end<0?row.truncated===true:end+closing.length===text.length;
 };
 // Codex 错误可能把上游 error.message 再编码进外层 message，只提取已有文本，不猜测其他字段。
 const codexErrorText=text=>{
@@ -223,7 +225,7 @@ class ChatTimeline {
     this.initialTurnId=initialTurnId;
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();
     this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentBatches=new Set();this.subagentBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
-    this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
+    this.detailReads=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
@@ -247,7 +249,7 @@ class ChatTimeline {
   capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
   setViewportLocked(locked){this.viewportLocked=!!locked;if(this.viewportLocked){this.viewport.scrollTop=0;this.lastTop=0;this.anchor=null;this.following=true;}}
   rowVisible(row){
-    if(codexControlRow(row))return false;
+    if(codexControlRow(row,this.meta?.agent))return false;
     if(this.hideInternalTeamMessages&&internalTeamProtocolRow(row))return false;
     if(row.backgroundTask)return true;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
@@ -261,6 +263,7 @@ class ChatTimeline {
     const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key).row)),bottom=this.following;
     for(const [key,{node}] of this.nodes)node.hidden=!this.rowVisible(this.rows.get(key).row);
     for(const batch of [...this.toolBatches,...this.subagentBatches])batch.node.hidden=!this.showProcess;
+    if(this.showProcess)this.ensureSubagentDetails([...this.rows.values()].map(entry=>entry.row));
     this.restore(anchor,bottom);this.fillRecent();
   }
   syncNewer(){this.newer.hidden=this.following;if(this.following)this.newer.textContent=timelineText('跳转到最后 ↓');}
@@ -288,7 +291,7 @@ class ChatTimeline {
   }
   trackSubagentTransition(previous,row){
     if(!previous||!activeSubagentRow(previous)||activeSubagentRow(row)||this.subagentAfter.has(row.key))return;
-    const remaining=[...this.rows.values()].map(entry=>entry.row).filter(item=>item.key!==row.key);
+    const remaining=[...this.rows.values()].map(entry=>entry.row).filter(item=>item.key!==row.key).sort((a,b)=>a.order-b.order);
     const flow=this.arrangeRows(remaining).filter(item=>!activeSubagentRow(item));
     this.subagentAfter.set(row.key,flow[flow.length-1]?.key??null);
   }
@@ -310,7 +313,7 @@ class ChatTimeline {
     const merged=new Map();
     if(this.userIndex)for(const entry of this.userIndex)merged.set(entry.key,entry);
     for(const row of ordered)if(row.role==='user')merged.set(row.key,row);
-    const rows=[...merged.values()].filter(row=>!codexControlRow(row)&&!taskNotice(row)&&(!this.hideInternalTeamMessages||!internalTeamProtocolRow(row)));
+    const rows=[...merged.values()].filter(row=>!codexControlRow(row,this.meta?.agent)&&!taskNotice(row)&&(!this.hideInternalTeamMessages||!internalTeamProtocolRow(row)));
     this.userJump.hidden=!rows.length;this.userJumpCount.textContent=rows.length?String(rows.length):'';
     this.userJumpList.replaceChildren();this.userJumpButtons.clear();
     for(const [index,row] of rows.entries()){
@@ -624,20 +627,27 @@ class ChatTimeline {
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       }
     };
+    let detailFailed=false;
     const load=async()=>{
       if(more.disabled||this.abort.signal.aborted)return;
-      const prior=this.details.get(row.key);if(prior?.next===null)return;
+      let prior=this.details.get(row.key);if(prior?.next===null)return;
       more.disabled=true;more.textContent=timelineText('正在读取…');
+      detailFailed=false;
       try{
-        const detail=await this.read('detail',{key:this.epoch+'.'+row.key,offset:prior?.next||0,version:prior?.version||row.version});
-        if(this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
-        for(const file of detail.files||[])this.files.set(file.id,file);
-        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next});paint();
+        do{
+          const offset=prior?.next||0,version=prior?.version||row.version;
+          const detail=await this.readRowDetail(row.key,offset,version);
+          if(this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
+          if(detail.offset!==offset||detail.next!==null&&detail.next<=offset)throw Error(timelineText('读取完整正文失败，请重试'));
+          for(const file of detail.files||[])this.files.set(file.id,file);
+          prior={version:detail.version,text:(prior?.text||'')+detail.text,next:detail.next};
+          this.details.set(row.key,prior);paint();
+        }while(subagent&&prior.next!==null&&this.subagentDetailsVisible(row));
         if(row.role==='user')this.renderUserJump([...this.rows.values()].map(entry=>entry.row).sort((a,b)=>a.order-b.order),this.following);
-      }catch(e){if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
+      }catch(e){detailFailed=true;if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
-    more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,load);if(collapsed)node.append(collapsed);node.append(body,more);paint();
+    more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,()=>{if(!detailFailed)return load();});if(collapsed)node.append(collapsed);node.append(body,more);paint();
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       if((row.text||'').trim()){
@@ -668,7 +678,7 @@ class ChatTimeline {
       attachment.textContent=timelineText('附件：')+row.attachments.map(a=>a.name||a.type).join('、');
       attachments.append(attachment);node.append(attachments);
     }
-    if(activity){node.open=!!open;node.ontoggle=()=>{if(node.open&&!this.details.has(row.key)&&!planEntries)load();};}
+    if(activity){node.open=!!open;node.ontoggle=()=>{if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
     return node;
   }
   // 每轮「变更文件」汇总卡:按 turnId 聚合各行的 changes(同路径去重、
@@ -787,9 +797,18 @@ class ChatTimeline {
   }
   ensureSubagentDetails(rows){
     for(const row of rows){
-      if(!subagentRow(row)||!row.truncated||this.subagentBatchByRow.get(row.key)?.items.hidden)continue;
+      if(!subagentRow(row)||!row.truncated||!this.subagentDetailsVisible(row))continue;
       this.subagentLoaders.get(row.key)?.();
     }
+  }
+  subagentDetailsVisible(row){return this.showProcess&&!this.subagentBatchByRow.get(row.key)?.items.hidden;}
+  readRowDetail(key,offset,version){
+    const query={key:this.epoch+'.'+key,offset,version},id=JSON.stringify(query);
+    if(!this.detailReads.has(id)){
+      const request=this.read('detail',query).finally(()=>this.detailReads.delete(id));
+      this.detailReads.set(id,request);
+    }
+    return this.detailReads.get(id);
   }
   async fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;
@@ -797,7 +816,7 @@ class ChatTimeline {
     if(!row.truncated)return row.text;
     let text='',offset=0;
     do{
-      const detail=await this.read('detail',{key:this.epoch+'.'+row.key,offset,version:row.version});
+      const detail=await this.readRowDetail(row.key,offset,row.version);
       if(!valid()||detail.version!==row.version||detail.offset!==offset||detail.key!==row.key)throw Error(timelineText('消息内容已变化，请重新打开编辑'));
       text+=detail.text;
       if(detail.next===null)return text;

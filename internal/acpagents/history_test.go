@@ -1,13 +1,76 @@
 package acpagents
 
 import (
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
+
+func TestAgentHistoryDetectsOwnerExitWithoutTranscriptChange(t *testing.T) {
+	const childFlag = "BRIDGE_TEST_ACP_HISTORY_OWNER"
+	if os.Getenv(childFlag) == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentHistoryDetectsOwnerExitWithoutTranscriptChange$")
+	cmd.Env = append(os.Environ(), childFlag+"=1")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		input.Close()
+		if cmd.ProcessState == nil {
+			cmd.Wait()
+		}
+	})
+
+	dir := t.TempDir()
+	const id = "member-1"
+	session := filepath.Join(dir, "sessions", id)
+	if err := os.MkdirAll(session, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(session, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("agent.json", `{"sessionId":"member-1","level":"main","config":{"cwd":"/work"},"status":"running"}`)
+	write("pi.jsonl", `{"type":"message","id":"u","message":{"role":"user","content":"task"}}`)
+	history := NewAgentHistory([]string{"--state-dir", dir})
+	tip := func(want string) {
+		t.Helper()
+		view, err := history.Load(id)
+		if err != nil || view == nil || len(view.Turns) != 1 || view.Turns[0].MustGet("status") != want {
+			t.Fatalf("wanted %s, got %+v (%v)", want, view, err)
+		}
+	}
+	tip("interrupted")       // No owner lock.
+	write("owner.lock", "{") // The native writer has claimed the file and is still writing.
+	tip("inProgress")
+	write("owner.lock", fmt.Sprintf(`{"pid":%d,"token":"test"}`, cmd.Process.Pid))
+	history.Reset(id)
+	tip("inProgress")
+	input.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	tip("interrupted")
+	if unchanged, err := history.Load(id); err != nil || unchanged != nil {
+		t.Fatalf("stable interrupted history replayed: %v %v", unchanged, err)
+	}
+}
 
 func TestAgentHistoryReadsCurrentBranchWithoutOwner(t *testing.T) {
 	dir := t.TempDir()

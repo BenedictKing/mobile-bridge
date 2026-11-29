@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/google/uuid"
 )
 
 // requestFields mirrors the method → param whitelist, preserving the tuple
@@ -93,14 +94,10 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 				message.Set("text", jsoncompat.PyStr(arguments))
 				calls[valueKey(callID)] = message
 				messages.Items = append(messages.Items, message)
-			} else if (kind == "function_call_output" || kind == "custom_tool_call_output") &&
-				item.MustGet("call_id") != nil {
-				if message, matched := calls[valueKey(item.MustGet("call_id"))]; matched {
-					output := getDefault(item, "output", "")
-					if _, isString := output.(string); !isString {
-						output = string(jsoncompat.EncodePythonDefault(output))
-					}
-					message.Set("output", output)
+			} else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+				callID := item.MustGet("call_id")
+				if message := calls[valueKey(callID)]; jsoncompat.Truthy(callID) && message != nil {
+					message.Set("output", toolOutputText(item))
 				} else {
 					messages.Items = append(messages.Items, NormalizeItem(item))
 				}
@@ -257,7 +254,7 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 	}
 	view.Set("goal", jsoncompat.Clone(goal))
 	view.Set("turns", result)
-	if recovery := nativeCompactionRecovery(result); recovery != nil {
+	if recovery := nativeCompactionRecovery(jsoncompat.PyStr(id), result); recovery != nil {
 		view.Set("nativeCompactionRecovery", recovery)
 	}
 	view.Set("requests", PendingRequests(state))
@@ -268,7 +265,7 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 	return view
 }
 
-func nativeCompactionRecovery(turns *jsoncompat.Array) *jsoncompat.Object {
+func nativeCompactionRecovery(threadID string, turns *jsoncompat.Array) *jsoncompat.Object {
 	if turns == nil || len(turns.Items) == 0 {
 		return nil
 	}
@@ -293,12 +290,17 @@ func nativeCompactionRecovery(turns *jsoncompat.Array) *jsoncompat.Object {
 			continue
 		}
 		prompt := strings.TrimSpace(jsoncompat.PyStr(message.MustGet("text")))
-		if prompt != "/compact" && !strings.HasPrefix(prompt, "/compact ") {
+		if fields := strings.Fields(prompt); len(fields) == 0 || fields[0] != "/compact" {
 			continue
 		}
+		turnID := jsoncompat.PyStr(turn.MustGet("id"))
+		requestID, err := uuid.Parse(turnID)
+		if err != nil {
+			requestID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("mobile-bridge:native-compact:"+threadID+":"+turnID))
+		}
 		recovery := jsoncompat.NewObject()
-		recovery.Set("turnId", turn.MustGet("id"))
-		recovery.Set("requestId", turn.MustGet("id"))
+		recovery.Set("turnId", turnID)
+		recovery.Set("requestId", requestID.String())
 		recovery.Set("prompt", prompt)
 		return recovery
 	}

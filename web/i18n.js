@@ -140,6 +140,7 @@ const en={
 "处理中":"In progress",
 "运行失败":"Execution failed",
 "工具调用":"Tool calls",
+"工具结果":"Tool result",
 "次工具调用":"tool calls",
 "已解决":"Resolved",
 "已关闭":"Closed",

@@ -55,6 +55,26 @@ func TestNewCodexChatCanExplicitlySelectCLI(t *testing.T) {
 	}
 }
 
+func TestRetryBeforeRuntimeSelectionKeepsSavedCLI(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	requestID := "8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	ledger := f.env.server.Creations
+	if _, _, err := ledger.begin(requestID, &creationEntry{
+		Project: f.cwd, ProjectCwd: f.cwd, Title: "旧空聊天", ID: f.env.threadID, Execution: "cli", Host: "local",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"cwd":` + jsonText(f.cwd) + `,"title":"旧空聊天","id":"` + requestID + `"}`
+	retry := f.env.request("POST", "/api/sessions", body)
+	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), f.env.threadID) || !strings.Contains(retry.Body.String(), `"executionTarget": "cli"`) {
+		t.Fatalf("retry failed to return the saved CLI chat: %d %s", retry.Code, retry.Body.String())
+	}
+	explicit := strings.Replace(body, `"cwd":`, `"execution":"desktop","cwd":`, 1)
+	if changed := f.env.request("POST", "/api/sessions", explicit); changed.Code != http.StatusBadRequest {
+		t.Fatalf("explicit change of owner returned %d %s", changed.Code, changed.Body.String())
+	}
+}
+
 func TestDesktopFailureNeverSelectsCLI(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	base := "/api/sessions/" + f.env.threadID

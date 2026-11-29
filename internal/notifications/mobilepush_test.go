@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // mobilePushFixture builds a feed plus registry sharing one injectable clock;
@@ -294,6 +296,35 @@ func TestMobilePushDeliveredCursorSurvivesSaveFailure(t *testing.T) {
 	if got := NewMobilePush(push.dir, feed).DevicesJSON()[key].Cursor; got != 2 {
 		t.Fatalf("persisted cursor after recovery=%d, want 2", got)
 	}
+}
+
+func TestMobilePushShutdownPersistsAcceptedCursor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		push, feed, clock := mobilePushFixture(t, true)
+		if _, err := push.Register(mobileRegisterBody(testDeviceID, "apns", testAPNSToken), "owner", "o"); err != nil {
+			t.Fatal(err)
+		}
+		sender := &mobileFakeSender{}
+		push.Sender(sender)
+		appendMobile(t, feed, []string{"first"}, "thread", "local", "request", "")
+		restore := blockMobileLedgerReplace(t, push.path())
+		stop, done := push.StartWorker(time.Minute, nil)
+		synctest.Wait()
+		if len(sender.deliveries()) != 1 {
+			t.Fatal("expected one provider acceptance before shutdown")
+		}
+		restore()
+		close(stop)
+		<-done
+
+		next := NewMobilePush(push.dir, feed)
+		next.now = func() float64 { return *clock }
+		next.Sender(sender)
+		next.drainConfigured(nil)
+		if got := sender.deliveries(); len(got) != 1 {
+			t.Fatalf("provider acceptances after restart = %v", got)
+		}
+	})
 }
 
 func TestMobilePushDrainAdvancesPerDeviceCursor(t *testing.T) {

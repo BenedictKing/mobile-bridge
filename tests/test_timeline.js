@@ -277,22 +277,27 @@ test('team conversations hide gateway protocol rows without hiding ordinary user
 });
 
 test('Codex control envelopes stay out of the timeline and user jump index',()=>{
-  const{timeline,ids}=setup();
+  const{timeline,ids}=setup();timeline.meta={agent:'codex'};
   const controls=[
     '<codex_internal_context source="user_goal">\nUser set goal status: "active".\n</codex_internal_context>',
     '<codex_internal_context source="goal">\nContinue working toward the active thread goal.',
     '<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>',
-  ].map((text,index)=>({key:'control-'+index,role:'user',text,editable:true,order:index}));
+  ].map((text,index)=>({key:'control-'+index,role:'user',text,truncated:index===1,editable:true,order:index}));
   assert.ok(controls.every(row=>timeline.rowVisible(row)===false));
   const ordinary=[
     {key:'after',role:'user',text:'<turn_aborted>\n协议示例\n</turn_aborted>\n请保留这段正文'},
     {key:'mention',role:'user',text:'请解释 <codex_internal_context> 标签'},
+    {key:'incomplete',role:'user',text:'<turn_aborted> 这个标记如何闭合？',truncated:false},
     {key:'assistant',role:'assistant',text:'<turn_aborted>助手正文</turn_aborted>'},
   ];
   assert.ok(ordinary.every(row=>timeline.rowVisible(row)===true));
-  timeline.userIndex=[...controls,...ordinary.slice(0,2)];
+  timeline.userIndex=controls.map(({key,text,truncated})=>({key,text,truncated}));
   timeline.renderUserJump(ordinary);
-  assert.deepEqual(ids['user-jump-list'].children.map(button=>button.dataset.key),['after','mention']);
+  assert.deepEqual(ids['user-jump-list'].children.map(button=>button.dataset.key),['after','mention','incomplete']);
+  timeline.meta.agent='kimi';
+  assert.ok(controls.every(row=>timeline.rowVisible(row)));
+  timeline.renderUserJump(ordinary);
+  assert.equal(ids['user-jump-list'].children.length,6);
   timeline.dispose();
 });
 
@@ -729,13 +734,15 @@ test('open subagents stay grouped at the bottom and closed results keep their cl
   assert.equal(timeline.subagentBatches.values().next().value,batch);assert.equal(batch.items.hidden,false);
   assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','progress','b']);
 
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[message('older',-1)]},false,true);
+
   timeline.apply({epoch:'e',sequence:3,meta:{},rows:[{...child('a',1,'closed'),version:'v2'},message('after-close',4)]});
   assert.equal(timeline.subagentBatches.size,0,'one running child remains ungrouped');
-  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','progress','a','after-close','b']);
+  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['older','message','progress','a','after-close','b']);
   assert.equal(timeline.nodes.get('a').node.children[0].textContent,'子 Agent · a · 已完成');
 
   timeline.apply({epoch:'e',sequence:4,meta:{},rows:[message('later',5)]});
-  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','progress','a','after-close','later','b']);
+  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['older','message','progress','a','after-close','later','b']);
   timeline.dispose();
 });
 
@@ -773,6 +780,47 @@ test('expanding a subagent group loads complete non-prompt content on demand',as
   }
   batch.toggle.onclick();batch.toggle.onclick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2,'loaded details are not fetched again');
+  timeline.dispose();
+});
+
+test('visible subagents read every detail page and share an in-flight page across redraws',async()=>{
+  const {timeline}=setup();timeline.fillRecent=()=>{};
+  const create=document.createElement;document.createElement=tag=>Object.assign(create(tag),{isConnected:true});
+  const prompt='长'.repeat(16800),text=prompt+'\n最终结果',requests=[];
+  let release;
+  timeline.read=async(action,{offset})=>{
+    requests.push(offset);
+    if(offset===0)await new Promise(resolve=>{release=resolve;});
+    return {version:'v1',offset,next:offset===0?16000:null,text:text.slice(offset,offset+16000)};
+  };
+  const row={key:'child',order:0,turnId:'turn',role:'activity',kind:'subagent',status:'closed',title:'检查',text:prompt.slice(0,180),subagentPrompt:prompt,truncated:true,version:'v1'};
+  timeline.setVisibility({showProcess:false,showReasoning:true});
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
+  assert.deepEqual(requests,[]);
+  timeline.setVisibility({showProcess:true,showReasoning:true});
+  const old=timeline.nodes.get(row.key).node;
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[{...row,order:1}]});
+  old.isConnected=false;
+  assert.deepEqual(requests,[0]);
+  release();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[0,16000]);
+  assert.equal(timeline.details.get(row.key).next,null);
+  assert.equal(timeline.nodes.get(row.key).node.children[1].children[1].textContent,'最终结果');
+  timeline.dispose();
+});
+
+test('stored tool results show their tool name and output even without call arguments',async()=>{
+  const{timeline}=setup();timeline.fillRecent=()=>{};
+  const output='目录中有两个文件\nREADME.md\nmain.go';
+  for(const [key,title] of [['named','list_files'],['orphan','工具结果']]){
+    const row={key,order:0,role:'activity',kind:'storedToolEvent',title,text:output,truncated:true,version:'v1'};
+    timeline.read=async()=>({offset:0,next:null,text:output,version:'v1'});
+    timeline.apply({epoch:'e',sequence:1,meta:{agent:'codex'},rows:[row]},true);
+    const node=timeline.nodes.get(key).node;
+    assert.equal(node.tagName,'DETAILS');assert.equal(node.children[0].textContent,title);
+    node.isConnected=true;node.open=true;await node.children[2].onclick();
+    assert.equal(node.children[1].textContent,output);
+  }
   timeline.dispose();
 });
 

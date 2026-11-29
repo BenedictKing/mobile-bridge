@@ -65,6 +65,7 @@ func injectSourceMaintenance(view *jsoncompat.Object) {
 		view.Set("turns", turns)
 	}
 	existing := map[string]bool{}
+	recovery, _ := view.MustGet("nativeCompactionRecovery").(*jsoncompat.Object)
 	for _, value := range turns.Items {
 		if turn, ok := value.(*jsoncompat.Object); ok {
 			existing[stringField(turn, "id")] = true
@@ -75,11 +76,15 @@ func injectSourceMaintenance(view *jsoncompat.Object) {
 		if !ok {
 			continue
 		}
-		id := "gateway-maintenance:" + stringField(notice, "requestId")
+		requestID := stringField(notice, "requestId")
+		operation := stringField(notice, "operation")
+		if recovery != nil && operation == "compact" && requestID == stringField(recovery, "requestId") {
+			recovery.Set("completed", true)
+		}
+		id := "gateway-maintenance:" + requestID
 		if existing[id] {
 			continue
 		}
-		operation := stringField(notice, "operation")
 		kind := "gatewayMigration"
 		if operation == "compact" {
 			kind = "gatewayCompaction"
@@ -212,7 +217,7 @@ func migrationHarnessRecord(entry migrationEntry) (migrationEntry, bool) {
 	text := entry.text
 	switch {
 	case strings.HasPrefix(text, "<command-name>"), strings.HasPrefix(text, "<local-command-stdout>"),
-		strings.HasPrefix(text, "# AGENTS.md instructions for "):
+		isAgentsInstructionsMessage(text):
 		return entry, false
 	case strings.HasPrefix(text, "[Request interrupted"):
 		return migrationEntry{"activity", text}, true
@@ -220,6 +225,20 @@ func migrationHarnessRecord(entry migrationEntry) (migrationEntry, bool) {
 		return migrationEntry{"activity", "子代理结果：" + subagentNotificationResult(text)}, true
 	}
 	return entry, true
+}
+
+// Keep quoted instructions when the user asks about them after the closing tag.
+func isAgentsInstructionsMessage(text string) bool {
+	header, body, ok := strings.Cut(text, "\n")
+	if !ok || !strings.HasPrefix(header, "# AGENTS.md instructions for ") {
+		return false
+	}
+	body, ok = strings.CutPrefix(strings.TrimSpace(body), "<INSTRUCTIONS>")
+	if !ok {
+		return false
+	}
+	_, tail, closed := strings.Cut(body, "</INSTRUCTIONS>")
+	return closed && strings.TrimSpace(tail) == ""
 }
 
 // subagentNotificationResult extracts the status text of a Codex subagent
@@ -328,6 +347,7 @@ func migrationTranscript(view *jsoncompat.Object, scope string) ([]migrationEntr
 func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes int) ([]migrationEntry, bool) {
 	entries := []migrationEntry{}
 	contentTruncated := false
+	recovery, _ := view.MustGet("nativeCompactionRecovery").(*jsoncompat.Object)
 	turns, _ := view.MustGet("turns").(*jsoncompat.Array)
 	if turns != nil {
 		for _, item := range turns.Items {
@@ -350,6 +370,10 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 					continue
 				}
 				text := strings.TrimSpace(migrationText(stringField(message, "text")))
+				if role == "user" && recovery != nil && stringField(turn, "id") == stringField(recovery, "turnId") &&
+					text == stringField(recovery, "prompt") {
+					continue
+				}
 				if text != strings.TrimSpace(stringField(message, "text")) {
 					// An attachment belongs to its preceding question. It must not
 					// become the last user question in the latest-exchange scope.

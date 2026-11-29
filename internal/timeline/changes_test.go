@@ -206,3 +206,15 @@ func TestUserIndexListsAllUserRows(t *testing.T) {
 		t.Fatalf("refreshed=%v", refreshed)
 	}
 }
+
+func TestUserIndexFlagsOnlyTruncatedPreviews(t *testing.T) {
+	tl := New(func() string { return "epoch1" })
+	for _, length := range []int{200, 201, TextPreview + 1} {
+		text := strings.Repeat("字", length)
+		updateWith(t, tl, `{"sequence":`+strconv.Itoa(length)+`,"turns":[{"id":"t1","status":"completed","messages":[{"id":"u","role":"user","text":"`+text+`"}]}]}`)
+		row := tl.UserIndex().Items[0].(*jsoncompat.Object)
+		if row.MustGet("text") != strings.Repeat("字", 200) || (row.MustGet("truncated") == true) != (length > 200) {
+			t.Fatalf("index preview for %d runes: %s", length, jsoncompat.EncodeCompact(row))
+		}
+	}
+}

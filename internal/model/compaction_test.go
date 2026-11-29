@@ -6,6 +6,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/timeline"
+	"github.com/google/uuid"
 )
 
 func TestNativeCompactionEncryptedFailureExposesLatestRecovery(t *testing.T) {
@@ -40,6 +41,26 @@ func TestNativeCompactionEncryptedFailureExposesLatestRecovery(t *testing.T) {
 	failed.Set("items", &jsoncompat.Array{Items: []any{normalizeFixture(t, `{"id":"ordinary","type":"userMessage","content":[{"type":"text","text":"继续"}]}`)}})
 	if got := NormalizeState(state, true).MustGet("nativeCompactionRecovery"); got != nil {
 		t.Fatalf("非压缩回合不应触发恢复: %s", jsoncompat.EncodeCompact(got))
+	}
+}
+
+func TestBareCompactionWithInstructionsKeepsStableRecoveryID(t *testing.T) {
+	state := normalizeFixture(t, `{"id":"thread-a","turns":[{"turnId":"native-turn","status":"failed","error":{"message":"encrypted content could not be verified"},"items":[{"type":"userMessage","content":[{"type":"text","text":"/compact\n\n压缩完成后，请按以下用户指示继续：\n运行测试"}]}]}]}`)
+	get := func() string {
+		t.Helper()
+		recovery := obj(NormalizeState(state, false).MustGet("nativeCompactionRecovery"))
+		if recovery == nil || !strings.HasSuffix(recovery.MustGet("prompt").(string), "运行测试") {
+			t.Fatal("missing bare command or instructions")
+		}
+		return recovery.MustGet("requestId").(string)
+	}
+	id := get()
+	if _, err := uuid.Parse(id); err != nil || get() != id {
+		t.Fatal("recovery needs a stable creation request ID")
+	}
+	state.Set("id", "thread-b")
+	if get() == id {
+		t.Fatal("synthetic turn IDs from different threads collided")
 	}
 }
 

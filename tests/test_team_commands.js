@@ -65,6 +65,22 @@ test('failed automatic gateway recovery does not retry in a loop',async()=>{
   assert.equal(calls,1);
 });
 
+test('reopening the source after recovery stays on the source page',async()=>{
+  const turnId='01a22136-bbbb-7df3-bd8c-e1f08612a78d';
+  const view={id:'chat',host:'local',nativeCompactionRecovery:{turnId,requestId:turnId,prompt:'/compact'}};
+  const saved=new Map();
+  const storage={getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)};
+  async function open(source,localStorage){
+    const page=extract();page.localStorage=localStorage;page.toast=()=>{};
+    page.runGatewayCompact=async()=>true;
+    return page.recoverNativeCompaction(source);
+  }
+  assert.equal(await open(view,storage),true);
+  assert.equal(await open(view,storage),false);
+  view.nativeCompactionRecovery.completed=true;
+  assert.equal(await open(view,undefined),false,'a fresh client must honor the gateway receipt');
+});
+
 test('native compaction appends optional instructions without changing the bare prompt',()=>{
   const {nativeCompactPrompt}=extract();
   assert.equal(nativeCompactPrompt('bare',''),'/compact');

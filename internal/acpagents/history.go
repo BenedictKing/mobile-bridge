@@ -93,6 +93,20 @@ func (h *AgentHistory) List() []*jsoncompat.Object {
 
 func (h *AgentHistory) Reset(id string) { h.seen.Delete(id) }
 
+// The native host acquires owner.lock before persisting running and keeps it
+// for the lifetime of the session. A partial lock or failed probe is ambiguous.
+func agentOwnerGone(root *os.Root, id string) bool {
+	raw, err := root.ReadFile(filepath.Join(id, "owner.lock"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	var owner struct{ PID int32 }
+	if json.Unmarshal(raw, &owner) != nil || owner.PID <= 0 {
+		return false
+	}
+	return agentProcessGone(owner.PID)
+}
+
 func (h *AgentHistory) Load(id string) (*acpview.NativeSnapshot, error) {
 	root, err := os.OpenRoot(h.root)
 	if err != nil {
@@ -102,6 +116,11 @@ func (h *AgentHistory) Load(id string) (*acpview.NativeSnapshot, error) {
 	meta, err := readAgentMetadata(root, id)
 	if err != nil {
 		return nil, err
+	}
+	if (meta.Status == "running" || meta.Status == "awaiting_finish") && agentOwnerGone(root, id) {
+		// Include the effective status in the cache stamp: the owner can exit
+		// without writing either agent.json or pi.jsonl again.
+		meta.Status = "incomplete"
 	}
 	file, err := root.Open(filepath.Join(id, "pi.jsonl"))
 	if errors.Is(err, os.ErrNotExist) && meta.Status == "idle" {

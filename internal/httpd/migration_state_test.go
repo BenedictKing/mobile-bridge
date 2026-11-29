@@ -59,11 +59,15 @@ func TestSourceMaintenanceSurvivesReloadAndIsIdempotent(t *testing.T) {
 	}
 	server := &Server{Creations: mustLoadCreations(t, path)}
 	view := jsoncompat.NewObject()
+	view.Set("nativeCompactionRecovery", parseObject(t, `{"requestId":"migration-1"}`))
 	server.annotateSourceMaintenance("source", view)
 	server.annotateSourceMaintenance("source", view)
 	turns := view.MustGet("turns").(*jsoncompat.Array)
 	if len(turns.Items) != 1 || view.MustGet("sourceMaintenance") != nil {
 		t.Fatalf("source notice must be one internal turn: %s", jsoncompat.EncodeCompact(view))
+	}
+	if view.MustGet("nativeCompactionRecovery").(*jsoncompat.Object).MustGet("completed") != true {
+		t.Fatal("reloaded source must report an already recovered turn")
 	}
 	turn := turns.Items[0].(*jsoncompat.Object)
 	message := turn.MustGet("messages").(*jsoncompat.Array).Items[0].(*jsoncompat.Object)
@@ -71,8 +75,9 @@ func TestSourceMaintenanceSurvivesReloadAndIsIdempotent(t *testing.T) {
 		t.Fatalf("wrong source notice: %s", jsoncompat.EncodeCompact(message))
 	}
 	other := jsoncompat.NewObject()
+	other.Set("nativeCompactionRecovery", parseObject(t, `{"requestId":"migration-1"}`))
 	server.annotateSourceMaintenance("other", other)
-	if other.MustGet("turns") != nil {
+	if other.MustGet("turns") != nil || other.MustGet("nativeCompactionRecovery").(*jsoncompat.Object).MustGet("completed") != nil {
 		t.Fatal("source notice leaked to another chat")
 	}
 }

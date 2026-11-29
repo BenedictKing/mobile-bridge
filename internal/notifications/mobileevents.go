@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"slices"
@@ -90,6 +91,8 @@ type MobileEvents struct {
 	generation uint64
 	closed     bool
 	state      *mobileFeedState
+	unwritten  *mobileFeedState // pending appends, invisible until the primary file commits
+	backedUp   *mobileFeedState // last pending snapshot saved across restarts
 }
 
 // NewMobileEvents loads (or creates) <dataDir>/mobile-events.json.
@@ -111,13 +114,40 @@ func randomFeedID() string {
 }
 
 func (f *MobileEvents) load() {
-	raw, err := os.ReadFile(f.path)
-	if err != nil {
+	stored, err := readMobileFeed(f.path)
+	if err == nil {
+		f.state = stored
+	}
+	pending, pendingErr := readMobileFeed(f.path + ".pending")
+	if pendingErr != nil {
+		if !os.IsNotExist(pendingErr) {
+			log.Printf("手机收件箱待写快照读取失败: %v", pendingErr)
+		}
 		return
 	}
-	var state mobileFeedState
-	if err := json.Unmarshal(raw, &state); err != nil || state.StreamID == "" {
+	f.backedUp = pending
+	if stored != nil && (pending.StreamID != stored.StreamID || pending.Cursor <= stored.Cursor) {
+		f.clearBackupLocked()
 		return
+	}
+	f.state.StreamID = pending.StreamID
+	f.unwritten = pending
+	if err := f.flushLocked(); err != nil {
+		log.Printf("恢复手机收件箱待写快照失败: %v", err)
+	}
+}
+
+func readMobileFeed(path string) (*mobileFeedState, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var state mobileFeedState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, err
+	}
+	if state.StreamID == "" {
+		return nil, errors.New("手机通知账本缺少 streamId")
 	}
 	if state.Events == nil {
 		state.Events = []*MobileEvent{}
@@ -135,7 +165,46 @@ func (f *MobileEvents) load() {
 			}
 		}
 	}
-	f.state = &state
+	return &state, nil
+}
+
+func (f *MobileEvents) clearBackupLocked() {
+	if f.backedUp == nil {
+		return
+	}
+	if err := os.Remove(f.path + ".pending"); err != nil && !os.IsNotExist(err) {
+		log.Printf("清理已入账的手机通知待写快照失败: %v", err)
+		return
+	}
+	f.backedUp = nil
+}
+
+// Keep the original timestamp, ordering and provider while an append is pending.
+// A separate snapshot can survive a restart when replacing the primary file fails.
+func (f *MobileEvents) flushLocked() error {
+	if f.unwritten == nil {
+		return nil
+	}
+	if err := f.commitLocked(f.unwritten); err != nil {
+		if f.backedUp != f.unwritten {
+			if backupErr := writeMobileLedger(f.path+".pending", "手机通知待写快照", f.unwritten); backupErr != nil {
+				return errors.Join(err, backupErr)
+			}
+			f.backedUp = f.unwritten
+		}
+		return err
+	}
+	f.unwritten = nil
+	f.clearBackupLocked()
+	return nil
+}
+
+func (f *MobileEvents) retryAppends() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.flushLocked(); err != nil {
+		log.Printf("手机收件箱事件待重试: %v", err)
+	}
 }
 
 func writeMobileLedger(path, name string, state any) error {
@@ -254,14 +323,18 @@ func (f *MobileEvents) Append(keys []string, threadID, host, title, body, kind, 
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, event := range f.state.Events {
+	base := f.state
+	if f.unwritten != nil {
+		base = f.unwritten
+	}
+	for _, event := range base.Events {
 		if event.ID == identity {
-			return nil
+			return f.flushLocked()
 		}
 	}
-	event := &MobileEvent{ID: identity, Sequence: f.state.Cursor + 1, ThreadID: threadID, Host: host,
+	event := &MobileEvent{ID: identity, Sequence: base.Cursor + 1, ThreadID: threadID, Host: host,
 		Trace: trace, Kind: kind, Title: title, Body: body, CreatedAt: f.now()}
-	next := *f.state
+	next := *base
 	next.Cursor = event.Sequence
 	next.Events = append(slices.Clip(next.Events), event)
 	if len(next.Events) > mobileEventLimit {
@@ -276,7 +349,14 @@ func (f *MobileEvents) Append(keys []string, threadID, host, title, body, kind, 
 		}
 		next.Provider[threadID+"|"+host] = provider
 	}
-	return f.commitLocked(&next)
+	previous := f.unwritten
+	f.unwritten = &next
+	err := f.flushLocked()
+	var invalid *json.UnsupportedValueError
+	if errors.As(err, &invalid) {
+		f.unwritten = previous // An unencodable input cannot become retryable.
+	}
+	return err
 }
 
 func sha256DigestString(values ...string) string {
@@ -306,6 +386,9 @@ func (f *MobileEvents) Acknowledge(provider, stream string, through int64) error
 	defer f.mu.Unlock()
 	if stream != f.state.StreamID || through > f.state.Cursor {
 		return errors.New("通知状态已变化，请刷新后重试")
+	}
+	if err := f.flushLocked(); err != nil {
+		return err
 	}
 	seen := maps.Clone(f.state.Seen)
 	known := map[string]bool{}

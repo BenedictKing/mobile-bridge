@@ -12,14 +12,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
-var quickURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com\b`)
+// cloudflared prints the allocated origin on its own line in the startup banner.
+var quickURL = regexp.MustCompile(`^(?:\S+ INF )?\|\s+(https://[a-z0-9-]+\.trycloudflare\.com)\s+\|\s*$`)
 var connectionIndex = regexp.MustCompile(`\bconnIndex=\d+\b`)
+var connectionLog = regexp.MustCompile(`^\S+ (?:INF|WRN|ERR) (Registered tunnel connection|Unregistered tunnel connection|Connection terminated|Retrying connection in|Serve tunnel error)\b`)
 
 type Quick struct {
 	Executable string
@@ -87,15 +88,19 @@ func (q *Quick) read(command *exec.Cmd, output io.Reader, cancel context.CancelF
 		if logFile != nil {
 			_, _ = logFile.WriteString(line + "\n")
 		}
-		if match := quickURL.FindString(line); match != "" && !strings.HasPrefix(match, "https://api.") {
-			address = match
+		if match := quickURL.FindStringSubmatch(line); match != nil {
+			if address != "" && address != match[1] {
+				clear(connected)
+			}
+			address = match[1]
 		}
-		switch {
-		case strings.Contains(line, "Registered tunnel connection"):
-			connected[connectionIndex.FindString(line)] = true
-		case strings.Contains(line, "Unregistered tunnel connection"), strings.Contains(line, "Connection terminated"),
-			strings.Contains(line, "Retrying connection in"), strings.Contains(line, "Serve tunnel error"):
-			delete(connected, connectionIndex.FindString(line))
+		if match := connectionLog.FindStringSubmatch(line); match != nil {
+			index := connectionIndex.FindString(line)
+			if match[1] == "Registered tunnel connection" {
+				connected[index] = true
+			} else {
+				delete(connected, index)
+			}
 		}
 		readyURL := ""
 		if len(connected) > 0 {

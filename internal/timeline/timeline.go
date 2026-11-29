@@ -232,7 +232,10 @@ func (t *Timeline) Update(view *jsoncompat.Object) {
 				}
 				text := textValue
 				if outputKind == 's' {
-					text += "\n\n" + outputValue
+					if text != "" {
+						text += "\n\n"
+					}
+					text += outputValue
 				}
 				role, _ := message.MustGet("role").(string)
 				activity := role == "activity"
@@ -897,7 +900,11 @@ func (t *Timeline) UserIndex() *jsoncompat.Array {
 		entry := jsoncompat.NewObject()
 		entry.Set("key", record.key)
 		if text, _ := record.obj.MustGet("text").(string); text != "" {
-			entry.Set("text", previewRunes(text, 200))
+			preview := previewRunes(text, 200)
+			entry.Set("text", preview)
+			if len(preview) < len(text) || record.obj.MustGet("truncated") == true {
+				entry.Set("truncated", true)
+			}
 		}
 		index.Items = append(index.Items, entry)
 	}

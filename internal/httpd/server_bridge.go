@@ -434,15 +434,20 @@ func (s *Server) View(threadID string) any {
 	if resolution := s.resolveACPHistory(threadID); resolution.manager != nil && resolution.session != nil {
 		return s.acpViewState(resolution.kind, resolution.manager, resolution.session)
 	}
+	var retained *jsoncompat.Object
 	if s.Codex != nil {
-		if state, ok := s.liveViewForBridge(threadID); ok && (state.MustGet("connected") == true || s.Store == nil) {
-			return state
+		retained, _ = s.liveViewForBridge(threadID)
+		if retained != nil && retained.MustGet("connected") == true {
+			return retained
 		}
 	}
 	if s.Store != nil {
 		if history, err := s.Store.HistoryFor(threadID, nil); err == nil {
 			return s.savedCodexView(threadID, history)
 		}
+	}
+	if retained != nil {
+		return retained
 	}
 	return jsoncompat.NewObject()
 }

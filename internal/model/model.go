@@ -348,6 +348,14 @@ func NormalizeItem(item *jsoncompat.Object) *jsoncompat.Object {
 	return normalizeTurnItem(item, "")
 }
 
+func toolOutputText(item *jsoncompat.Object) string {
+	value := getDefault(item, "output", "")
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return string(jsoncompat.EncodePythonDefault(value))
+}
+
 func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.Object {
 	kindValue := any("unknown")
 	if value, ok := item.Get("type"); ok {
@@ -502,6 +510,16 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 		row.Set("title", getDefault(item, "tool", "子 Agent 工具调用"))
 		row.Set("text", getDefault(item, "prompt", ""))
 		row.Set("output", "")
+	case "function_call_output", "custom_tool_call_output":
+		title, _ := item.MustGet("name").(string)
+		if title == "" {
+			title = "工具结果"
+		}
+		row.Set("kind", "storedToolEvent")
+		row.Set("role", "activity")
+		row.Set("title", title)
+		row.Set("text", "")
+		row.Set("output", toolOutputText(item))
 	case "toolCall", "tool_call", "subagent":
 		title := item.MustGet("title")
 		if !jsoncompat.Truthy(title) {

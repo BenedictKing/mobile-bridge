@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
@@ -212,6 +213,32 @@ func TestMigrationHarnessRecordsAreNotUserQuestions(t *testing.T) {
 		}
 		if scope != "latest" && (!strings.Contains(joined, "activity:子代理结果：复核通过，发现 3 个问题。\n") || !strings.Contains(joined, "activity:[Request interrupted by user]\n")) {
 			t.Fatalf("%s lost subagent result or interruption: %s", scope, joined)
+		}
+	}
+}
+
+func TestLatestRecoveryUsesSavedDialogueBeforeFailedCompact(t *testing.T) {
+	raw := storedDialogue + `{"type":"event_msg","payload":{"type":"task_started","turn_id":"compact-turn"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/compact 只保留最新提问和结果，其余历史尽量压缩。\n\n压缩完成后，请按以下用户指示继续：\n查阅测试报告"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"compact-turn","error":{"message":"encrypted content could not be verified"}}}
+`
+	view := buildHistoryView(store.History("chat", jsoncompat.NewObject(), []byte(raw), nil))
+	if view.MustGet("nativeCompactionRecovery") == nil {
+		t.Fatal("failed compaction was not found in saved history")
+	}
+	message := migrationMessage("Codex", view, "zh-CN", "latest", "查阅测试报告")
+	if !strings.Contains(message, "磁盘上的提问") || !strings.Contains(message, "磁盘上的回答") || strings.Contains(message, "/compact") || strings.Count(message, "查阅测试报告") != 1 {
+		t.Fatalf("unexpected recovery transcript: %s", message)
+	}
+}
+
+func TestMigrationKeepsUserQuestionAboutAgentsInstructions(t *testing.T) {
+	block := "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nUse gofmt.\n</INSTRUCTIONS>"
+	for _, text := range []string{block + "\n\n请审查以上规则是否覆盖子目录", "# AGENTS.md instructions for /work\n请解释这个标题"} {
+		entry := migrationEntry{"user", text}
+		entries, _ := migrationTranscript(migrationHistoryView(entry), "latest")
+		if len(entries) != 1 || entries[0] != entry {
+			t.Fatalf("user's question about quoted instructions was changed: %#v", entries)
 		}
 	}
 }
