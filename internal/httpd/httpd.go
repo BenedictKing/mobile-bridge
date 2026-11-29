@@ -587,11 +587,14 @@ func (h *handler) handleMethod(write bool) {
 		if h.session(write) == nil {
 			return
 		}
+		h.server.reviveHiddenProjects()
 		result, err := h.sessionList(h.request.URL.Query(), true)
 		if err != nil {
 			h.fail(http.StatusConflict, errorBody(err.Error()))
 			return
 		}
+		// 客户端按 hiddenCwds 过滤列表；随列表下发让自动恢复的项目立即可见。
+		result.Set("hiddenCwds", h.server.HiddenProjects.list())
 		if h.server.Mobile != nil {
 			checkpoint := jsoncompat.NewObject()
 			for key, value := range h.server.Mobile.Checkpoint() {
@@ -742,6 +745,10 @@ func (h *handler) handleMethod(write bool) {
 		}
 		if execution == "cli" {
 			h.server.Codex.RegisterCLI(created, cwd)
+		}
+		if explicitCwd {
+			// 自定义目录表示用户重新选择了该项目：已隐藏的同目录项目随之恢复。
+			h.server.restoreHiddenProject(cwd)
 		}
 		h.output(http.StatusOK, h.createResponse(created, kind, title, cwd), contentTypeJSON, "")
 	case path == "/api/inbox":
@@ -899,6 +906,7 @@ func (h *handler) handleMethod(write bool) {
 		if h.session(write) == nil {
 			return
 		}
+		h.server.reviveHiddenProjects()
 		h.output(http.StatusOK, h.projectList(projectListLimit), contentTypeJSON, "")
 	case !write && path == "/api/accounts":
 		if h.session(write) == nil {

@@ -407,6 +407,7 @@ async function loadList(reset=false){
     const result=await api('/api/sessions?q='+encodeURIComponent(listQuery)+'&offset='+listOffset+'&archived='+$('archived').checked);
     if(generation!==listGeneration)return;
     const rows=new Map(listRows.map(row=>[chatKey(row.id,row.host),row]));
+    if(Array.isArray(result.hiddenCwds))hiddenProjectCwds=new Set(result.hiddenCwds);
     for(const row of result.sessions){
       if(row.host==='local'&&hiddenProjectCwds.has(chatProjectCwd(row)))continue;
       const key=chatKey(row.id,row.host);row.recency=Math.max(row.recency,recentInteractions.get(key)||0);rows.set(key,row);
