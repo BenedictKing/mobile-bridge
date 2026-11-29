@@ -255,6 +255,9 @@ func buildHistoryView(history *jsoncompat.Object) *jsoncompat.Object {
 	}
 	state.Set("sequence", sequence)
 	view := model.NormalizeState(state, false)
+	if codexThreadActive(state) {
+		view.Set("recordedTurnOpen", true)
+	}
 	// Saved rollouts parsed since the store's change.go carry the same
 	// camelCase fileChange/commandExecution items live feeds do, so the
 	// annotation gives history and live projections of one thread identical

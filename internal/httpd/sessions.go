@@ -22,6 +22,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpgoal"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
+	"github.com/BenedictKing/mobile-bridge/internal/command"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/notifications"
 	"github.com/BenedictKing/mobile-bridge/internal/planstore"
@@ -590,7 +591,7 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			}
 			var skills []codex.SkillInput
 			if raw := bodyList(body, "skills"); len(raw) > 0 {
-				resolved, skillErr := h.server.Codex.Catalog().ValidateSkills(h.codexCatalogCwd(threadID), raw, false)
+				resolved, skillErr := h.server.Codex.Catalog().ValidateSkills(h.server.codexCatalogCwd(threadID), raw, false)
 				if skillErr != nil {
 					h.fail(http.StatusBadRequest, errorBody(skillErr.Error()))
 					return true
@@ -599,7 +600,9 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 					skills = append(skills, codex.SkillInput{Name: entry["name"], Path: entry["path"]})
 				}
 			}
-			if _, connectErr := h.server.watchCodexForWrite(threadID); connectErr != nil {
+			nativeAttempted = true // Preflight validation is complete; preserve the exact receipt below.
+			desktopQueue, connectErr := h.server.codexInputRoute(threadID)
+			if connectErr != nil {
 				if h.server.Queue != nil {
 					if saveErr := h.server.Queue.failEntry(threadID, id, connectErr.Error()); saveErr != nil {
 						h.fail(http.StatusInternalServerError, errorBody(saveErr.Error()))
@@ -612,12 +615,17 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			if h.queueBlockedDirect(threadID, readSubmissionPayload(body.(*jsoncompat.Object))) {
 				return true
 			}
-			nativeAttempted = true
-			result, callErr := h.server.Codex.StartTurnWithOptions(threadID, id, text, mode, workMode, skills, attachments)
+			result, callErr := h.server.sendCodexInput(desktopQueue, threadID, id, text, mode, workMode, skills, attachments)
 			if callErr != nil {
+				if h.server.Queue != nil && command.IsRejected(callErr) {
+					if saveErr := h.server.Queue.failEntry(threadID, id, callErr.Error()); saveErr != nil {
+						h.fail(http.StatusInternalServerError, errorBody(saveErr.Error()))
+						return true
+					}
+				}
 				h.fail(http.StatusConflict, errorBody(callErr.Error()))
 			} else {
-				if !h.acceptDirectSubmission(threadID, id) {
+				if !h.acceptDirectSubmission(threadID, id, stringField(result, "desktopQueueId")) {
 					return true
 				}
 				h.output(http.StatusOK, result, contentTypeJSON, "")
@@ -1019,7 +1027,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			}
 			if injected {
 				dispatched = true
-				if !h.acceptDirectSubmission(threadID, stringField(object, "id")) {
+				if !h.acceptDirectSubmission(threadID, stringField(object, "id"), "") {
 					return true
 				}
 				result := jsoncompat.NewObject()
@@ -1057,7 +1065,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 		callErr := session.PromptWithBlocks(text, extra, 3600*time.Second, attachmentFiles...)
 		if callErr == nil {
 			dispatched = true
-			if !h.acceptDirectSubmission(threadID, stringField(object, "id")) {
+			if !h.acceptDirectSubmission(threadID, stringField(object, "id"), "") {
 				return true
 			}
 			h.output(http.StatusOK, jsoncompat.NewObject(), contentTypeJSON, "")

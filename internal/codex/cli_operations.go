@@ -2,7 +2,6 @@ package codex
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -38,18 +37,8 @@ func (b *Bridge) callCLI(id, method string, params *jsoncompat.Object, timeout t
 			return nil, errors.New("缺少 Codex CLI 输入")
 		}
 		request, _ = jsoncompat.Clone(input).(*jsoncompat.Object)
-		if context, ok := start.MustGet("context").(*jsoncompat.Object); ok {
-			if files := cliArray(context.MustGet("fileAttachments")); files != nil && len(files.Items) > 0 {
-				lines := []string{"# Files mentioned by the user:"}
-				for _, raw := range files.Items {
-					if file, ok := raw.(*jsoncompat.Object); ok {
-						lines = append(lines, "- "+cliText(file.MustGet("path")))
-					}
-				}
-				inputs := cliArray(request.MustGet("input"))
-				inputs.Items = append([]any{object(map[string]any{"type": "text", "text": strings.Join(lines, "\n")})}, inputs.Items...)
-			}
-		}
+		context, _ := start.MustGet("context").(*jsoncompat.Object)
+		addAppServerFileReferences(request, context)
 		operation = "turn/start"
 	case "thread-follower-steer-turn":
 		request.Set("input", params.MustGet("input"))

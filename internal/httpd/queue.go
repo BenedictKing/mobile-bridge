@@ -26,6 +26,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpadapter"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
+	"github.com/BenedictKing/mobile-bridge/internal/command"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
@@ -65,6 +66,7 @@ type submissionEntry struct {
 	QueueOrder      int      `json:"queueOrder,omitempty"`
 	QueueAttempts   int      `json:"queueAttempts,omitempty"`
 	InternalTask    bool     `json:"internalTask,omitempty"`
+	DesktopQueueID  string   `json:"desktopQueueId,omitempty"`
 }
 
 // submissions is the durable ledger: key "threadID:submissionID" -> entry,
@@ -218,6 +220,14 @@ func (q *submissions) mutate(threadID, submissionID string, fn func(entry *submi
 
 func (q *submissions) setStatus(threadID, submissionID, status string) error {
 	_, err := q.mutate(threadID, submissionID, func(entry *submissionEntry) { entry.Status = status })
+	return err
+}
+
+func (q *submissions) accept(threadID, id, desktopQueueID string) error {
+	_, err := q.mutate(threadID, id, func(entry *submissionEntry) {
+		entry.Status = SubAccepted
+		entry.DesktopQueueID = desktopQueueID
+	})
 	return err
 }
 
@@ -667,21 +677,13 @@ func (s *Server) dispatchACPSubmission(threadID string, resolution acpResolution
 }
 
 func (s *Server) dispatchCodexSubmission(threadID string, entry *submissionEntry) (dispatchOutcome, string) {
-	session, err := s.watchCodexForWrite(threadID)
-	if err != nil || session == nil {
-		// No turn RPC was sent, so this submission can safely remain queued.
-		if err != nil {
-			return outcomeRequeue, err.Error()
-		}
-		return outcomeRequeue, "Codex 会话尚未连接"
-	}
-	if s.Codex.Owner(session) == "" {
-		return outcomeRequeue, s.Codex.ErrorOr(session, "请先在桌面 App 打开此聊天")
+	desktopQueue, err := s.codexInputRoute(threadID)
+	if err != nil {
+		return outcomeRequeue, err.Error()
 	}
 	var skills []codex.SkillInput
 	if len(entry.Skills) > 0 {
-		state, _, _, _ := s.Codex.Snapshot(threadID)
-		cwd, _ := state.MustGet("cwd").(string)
+		cwd := s.codexCatalogCwd(threadID)
 		resolved, skillErr := s.Codex.Catalog().ValidateSkills(cwd, entry.Skills, false)
 		if skillErr != nil {
 			return outcomeFailed, skillErr.Error()
@@ -701,11 +703,15 @@ func (s *Server) dispatchCodexSubmission(threadID string, entry *submissionEntry
 		image, _ := file.MustGet("image").(string)
 		attachments = append(attachments, codex.AttachmentInput{Name: name, Path: path, Image: image != ""})
 	}
-	if _, callErr := s.Codex.StartTurnWithOptions(threadID, entry.ID, entry.Text, "send", entry.WorkMode, skills, attachments); callErr != nil {
+	receipt, callErr := s.sendCodexInput(desktopQueue, threadID, entry.ID, entry.Text, "send", entry.WorkMode, skills, attachments)
+	if callErr != nil {
+		if command.IsRejected(callErr) {
+			return outcomeFailed, callErr.Error()
+		}
 		// The RPC reached the desktop; whether the turn started is unknown.
 		return outcomeUnknown, ""
 	}
-	return outcomeAccepted, ""
+	return outcomeAccepted, stringField(receipt, "desktopQueueId")
 }
 
 // resolveSubmissionThread locates the owning agent of one thread for queue
@@ -725,8 +731,8 @@ func (s *Server) threadConnected(threadID string, resolution acpResolution) bool
 	if s.Codex == nil {
 		return false
 	}
-	session, err := s.watchCodexForWrite(threadID)
-	return err == nil && session != nil && s.Codex.Owner(session) != ""
+	_, err := s.codexInputRoute(threadID)
+	return err == nil
 }
 
 // dispatchQueuedThread sends the thread's first queued entry when the agent
@@ -782,7 +788,7 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 	outcome, message := s.dispatchSubmission(threadID, resolution, first)
 	switch outcome {
 	case outcomeAccepted:
-		if err := s.Queue.setStatus(threadID, first.ID, SubAccepted); err != nil {
+		if err := s.Queue.accept(threadID, first.ID, message); err != nil {
 			log.Printf("队列接受状态落账失败（thread=%s submission=%s）: %v", threadID, first.ID, err)
 		}
 	case outcomeRequeue:
@@ -1317,7 +1323,7 @@ func (h *handler) queueSendNow(threadID, submissionID string) {
 	outcome, message := h.server.dispatchSubmission(threadID, resolution, entry)
 	switch outcome {
 	case outcomeAccepted:
-		if err := h.server.Queue.setStatus(threadID, submissionID, SubAccepted); err != nil {
+		if err := h.server.Queue.accept(threadID, submissionID, message); err != nil {
 			h.fail(http.StatusInternalServerError, errorBody("消息已发送，但接受状态落账失败，结果按未知处理: "+err.Error()))
 			return
 		}
@@ -1325,6 +1331,9 @@ func (h *handler) queueSendNow(threadID, submissionID string) {
 		result.Set("status", SubAccepted)
 		result.Set("id", submissionID)
 		result.Set("result", jsoncompat.NewObject())
+		if message != "" {
+			result.Set("desktopQueueId", message)
+		}
 		h.output(http.StatusOK, result, contentTypeJSON, "")
 	case outcomeUnknown:
 		result := jsoncompat.NewObject()
@@ -1348,5 +1357,8 @@ func submissionDuplicateResponse(entry *submissionEntry) *jsoncompat.Object {
 	result.Set("status", entry.Status)
 	result.Set("duplicate", true)
 	result.Set("id", entry.ID)
+	if entry.DesktopQueueID != "" {
+		result.Set("desktopQueueId", entry.DesktopQueueID)
+	}
 	return result
 }

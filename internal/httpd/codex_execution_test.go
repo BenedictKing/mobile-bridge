@@ -78,9 +78,9 @@ func TestRetryBeforeRuntimeSelectionKeepsSavedCLI(t *testing.T) {
 func TestDesktopFailureNeverSelectsCLI(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	base := "/api/sessions/" + f.env.threadID
-	for _, action := range []string{"reconnect", "send"} {
+	for action, want := range map[string]string{"reconnect": "桌面 App 实时连接不可用", "send": "此聊天不支持桌面队列"} {
 		response := f.env.request("POST", base+"/"+action, `{"activate":true,"id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","text":"保留草稿"}`)
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "显式交给网关") {
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
 			t.Fatalf("missing desktop error: %d %s", response.Code, response.Body.String())
 		}
 	}

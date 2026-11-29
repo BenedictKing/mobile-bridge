@@ -17,7 +17,9 @@ func (s *Server) codexExecutionTarget(id string) string {
 }
 
 func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object) {
-	view.Set("executionTarget", s.codexExecutionTarget(id))
+	target := s.codexExecutionTarget(id)
+	view.Set("executionTarget", target)
+	view.Set("desktopQueueAvailable", s.Codex != nil && target == "desktop")
 	view.Set("executionSwitchSupported", codex.CLISupported())
 	owner := ""
 	if s.Codex != nil {
@@ -103,7 +105,26 @@ func (h *handler) handleCodexExecution(id string, write bool) {
 			h.fail(http.StatusBadRequest, errorBody(err.Error()))
 			return
 		}
-		target := stringField(raw.(*jsoncompat.Object), "target")
+		body := raw.(*jsoncompat.Object)
+		if stringField(body, "action") == "openDesktop" {
+			if h.server.Store == nil || h.server.codexExecutionTarget(id) != "desktop" {
+				h.fail(http.StatusConflict, errorBody("请先把这条聊天交给桌面执行"))
+				return
+			}
+			if _, err := h.server.Store.SavedRollout(id); err != nil {
+				h.fail(http.StatusNotFound, errorBody("找不到这条本机聊天"))
+				return
+			}
+			if err := codex.OpenInDesktop(id); err != nil {
+				h.fail(http.StatusConflict, errorBody("电脑未能打开这条聊天："+err.Error()))
+				return
+			}
+			opened := jsoncompat.NewObject()
+			opened.Set("opened", true)
+			h.output(http.StatusOK, opened, contentTypeJSON, "")
+			return
+		}
+		target := stringField(body, "target")
 		if target != "cli" && target != "desktop" {
 			h.fail(http.StatusBadRequest, errorBody("请选择桌面 App 或网关 CLI 执行"))
 			return

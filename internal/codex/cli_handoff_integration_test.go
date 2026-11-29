@@ -110,9 +110,6 @@ func TestExplicitHandoffOfficialRuntime(t *testing.T) {
 		t.Skip("set GATEWAY_CODEX_INTEGRATION=1 to verify explicit handoff")
 	}
 	home, cwd := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("thread_unload_delay_secs = 1\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	first := isolatedOfficialCLI(t, home, cwd)
 	if _, err := first.cli.request("thread/start", object(map[string]any{"cwd": cwd, "ephemeral": true}), 30*time.Second); err != nil {
 		t.Fatal(err)
@@ -136,16 +133,8 @@ func TestExplicitHandoffOfficialRuntime(t *testing.T) {
 	if first.IsCLI(id) || first.ExecutionOwner(id) != "" {
 		t.Fatal("handoff retained first runtime ownership")
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err = second.ClaimCLI(id, cwd, func() error { persisted = true; return nil })
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("released thread could not be claimed: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	if err := second.ClaimCLI(id, cwd, func() error { persisted = true; return nil }); err != nil {
+		t.Fatalf("released thread could not be claimed: %v", err)
 	}
 	view, _, connected, _ := second.Snapshot(id)
 	if !persisted || !connected || view.MustGet("id") != id || !cliPathEqual(cliText(view.MustGet("cwd")), cwd) {

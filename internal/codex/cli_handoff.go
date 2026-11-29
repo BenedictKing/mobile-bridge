@@ -78,7 +78,7 @@ func (b *Bridge) HandOffCLI(id, cwd string, persist func() error) error {
 			if err := c.requireQuiet(id); err != nil {
 				return err
 			}
-			if err := c.unsubscribe(id); err != nil {
+			if err := c.releaseForDesktop(id); err != nil {
 				b.mu.Lock()
 				if session := b.sessions[id]; session != nil {
 					session.Owner, session.Connected = "", false
@@ -113,6 +113,36 @@ func (b *Bridge) HandOffCLI(id, cwd string, persist func() error) error {
 	}
 	b.mu.Unlock()
 	return nil
+}
+
+// Unsubscribe acknowledges the subscription change before the native writer
+// has necessarily exited. Opening the App in that window strands it read-only.
+func (c *cliRuntime) releaseForDesktop(id string) error {
+	if err := c.unsubscribe(id); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(cliLifecycleTimeout)
+	for {
+		read, err := c.lifecycleRequest("thread/read", object(map[string]any{"threadId": id, "includeTurns": false}))
+		if err != nil {
+			return err
+		}
+		thread, _ := read.MustGet("thread").(*jsoncompat.Object)
+		if thread == nil || thread.MustGet("id") != id {
+			return errors.New("Codex 释放回执与聊天不匹配")
+		}
+		if cliStatus(thread.MustGet("status")) == "notLoaded" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("网关 CLI 仍在释放此聊天，请稍后重试交给桌面执行")
+		}
+		select {
+		case <-c.stop:
+			return errors.New("网关正在关闭")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func (c *cliRuntime) requireQuiet(id string) error {

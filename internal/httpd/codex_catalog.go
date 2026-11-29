@@ -56,7 +56,7 @@ func (h *handler) handleCodexCatalog(threadID string, query map[string][]string)
 		return
 	}
 	refresh := queryValue(query, "refresh", "") == "true"
-	cwd := h.codexCatalogCwd(threadID)
+	cwd := h.server.codexCatalogCwd(threadID)
 	view, _, ok := h.liveView(threadID)
 	if !ok {
 		view = jsoncompat.NewObject()
@@ -163,20 +163,20 @@ func (h *handler) handleCodexCatalog(threadID string, query map[string][]string)
 
 // codexCatalogCwd resolves the directory a catalog read applies to: the live
 // thread's cwd, else the stored row's, else the codex home.
-func (h *handler) codexCatalogCwd(threadID string) string {
-	if view, _, ok := h.liveView(threadID); ok {
+func (s *Server) codexCatalogCwd(threadID string) string {
+	if view, ok := s.Codex.View(threadID); ok {
 		if cwd := stringField(view, "cwd"); cwd != "" {
 			return cwd
 		}
 	}
-	if h.server.Store != nil {
-		if row, err := h.server.Store.Get(threadID); err == nil && row != nil {
+	if s.Store != nil {
+		if row, err := s.Store.Get(threadID); err == nil && row != nil {
 			if cwd := stringField(row, "cwd"); cwd != "" {
 				return cwd
 			}
 		}
 	}
-	return h.server.Codex.Home
+	return s.Codex.Home
 }
 
 func anySlice(items []*jsoncompat.Object) []any {

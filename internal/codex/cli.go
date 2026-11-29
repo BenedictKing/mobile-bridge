@@ -159,7 +159,10 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 			}
 		}
 	}
-	resumed, err := c.request("thread/resume", object(map[string]any{"threadId": id, "excludeTurns": false}), 60*time.Second)
+	resumed, err := c.request("thread/resume", object(map[string]any{
+		"threadId": id, "excludeTurns": false,
+		"config": object(map[string]any{"thread_unload_delay_secs": 0}),
+	}), 60*time.Second)
 	if err != nil {
 		if strings.Contains(err.Error(), "already has an active writer") {
 			err = errors.New("此聊天仍由另一个 Codex 应用占用；已短暂等待，原生写入锁尚未释放。请稍后重试或在原应用关闭此聊天")

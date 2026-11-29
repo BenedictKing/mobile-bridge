@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -87,14 +88,18 @@ func (c *Catalog) executable() (string, error) {
 	return name, nil
 }
 
-// fetch opens one short-lived app-server connection and hands the typed
-// request closure the RPC surface (initialize plus read-only methods).
 func (c *Catalog) fetch(cwd string, run func(request func(method string, params any) (*jsoncompat.Object, error)) error) error {
+	return c.withAppServer(context.Background(), cwd, run)
+}
+
+// The helper never resumes a thread. A caller may read the catalog or submit
+// to Codex's shared durable queue without becoming the conversation's writer.
+func (c *Catalog) withAppServer(ctx context.Context, cwd string, run func(request func(method string, params any) (*jsoncompat.Object, error)) error) error {
 	executable, err := c.executable()
 	if err != nil {
 		return err
 	}
-	command := exec.Command(executable, "app-server", "--listen", "stdio://")
+	command := exec.CommandContext(ctx, executable, "app-server", "--listen", "stdio://")
 	command.Dir = cwd
 	command.Env = append(os.Environ(), "CODEX_HOME="+c.bridge.Home)
 	stdin, err := command.StdinPipe()
@@ -112,7 +117,7 @@ func (c *Catalog) fetch(cwd string, run func(request func(method string, params 
 	defer func() {
 		_ = stdin.Close()
 		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
+		_ = command.Wait()
 	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
@@ -707,6 +712,13 @@ func savedOpenAIKey(home string) string {
 // appRequestTimeout is appRequest with a configurable deadline and the
 // caller's own error message surface (the catalog surfaces runtime errors
 // like "目录读取失败" instead of the create flow's wording).
+type appServerError struct {
+	code    int
+	message string
+}
+
+func (e *appServerError) Error() string { return e.message }
+
 func appRequestTimeout(stdin io.Writer, scanner *bufio.Scanner, method string, params any, timeout time.Duration) (*jsoncompat.Object, error) {
 	requestID := appRequestID.Add(1)
 	payload := map[string]any{"id": requestID, "method": method, "params": params}
@@ -725,12 +737,14 @@ func appRequestTimeout(stdin io.Writer, scanner *bufio.Scanner, method string, p
 		}
 		if response["error"] != nil {
 			message := "目录读取失败"
+			var code float64
 			if problem, ok := response["error"].(map[string]any); ok {
+				code, _ = problem["code"].(float64)
 				if text, ok := problem["message"].(string); ok && text != "" {
 					message = text
 				}
 			}
-			return nil, errors.New(message)
+			return nil, &appServerError{code: int(code), message: message}
 		}
 		raw, _ := json.Marshal(response["result"])
 		value, err := jsoncompat.Unmarshal(raw)
