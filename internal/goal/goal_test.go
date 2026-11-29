@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestNewFallsBackToCodexOnPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got := New(t.TempDir(), "").Executable; got != path {
+		t.Fatalf("executable=%q want %q", got, path)
+	}
+	if got := New(t.TempDir(), "/explicit/codex").Executable; got != "/explicit/codex" {
+		t.Fatalf("explicit executable overridden: %q", got)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := New(t.TempDir(), "").Executable; got != "" {
+		t.Fatalf("missing codex should stay unavailable, got %q", got)
+	}
+}
+
 func TestGoalRPCMethodsAreWhitelisted(t *testing.T) {
 	script := `#!/usr/bin/env python3
 import json,sys

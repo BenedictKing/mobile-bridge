@@ -21,7 +21,15 @@ type Manager struct {
 	sidecar          *goalSidecar
 }
 
-func New(home, executable string) *Manager { return &Manager{Home: home, Executable: executable} }
+// New resolves the Codex binary like the rest of the codex wiring: an explicit
+// path wins, otherwise `codex` on PATH, so launchd deployments without
+// GATEWAY_CODEX_BIN still expose native goals.
+func New(home, executable string) *Manager {
+	if executable == "" {
+		executable, _ = exec.LookPath("codex")
+	}
+	return &Manager{Home: home, Executable: executable}
+}
 
 func (m *Manager) Get(threadID string) (*jsoncompat.Object, error) {
 	result, err := m.request("thread/goal/get", map[string]any{"threadId": threadID})
