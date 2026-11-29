@@ -24,6 +24,9 @@ func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object) {
 	owner := ""
 	if s.Codex != nil {
 		owner = s.Codex.ExecutionOwner(id)
+		if s.Codex.DesktopDaemonAttached(id) {
+			view.Set("executionTransport", "sharedDaemon")
+		}
 	}
 	view.Set("executionOwner", owner)
 }

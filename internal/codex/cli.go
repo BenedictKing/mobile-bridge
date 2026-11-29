@@ -2,8 +2,7 @@ package codex
 
 import (
 	"errors"
-	"os"
-	"os/exec"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 // history never resumes a thread or starts a second execution owner.
 type cliRuntime struct {
 	bridge    *Bridge
+	daemon    bool // Only dial the existing standard daemon socket.
 	connectMu sync.Mutex
 	attachMu  sync.Mutex
 	mu        sync.Mutex
@@ -41,9 +41,7 @@ func (b *Bridge) RegisterCLI(id, cwd string) {
 func (b *Bridge) ensureCLIRuntimeLocked() *cliRuntime {
 	if b.cliThreads == nil {
 		b.cliThreads = map[string]string{}
-		b.cli = &cliRuntime{bridge: b, pending: map[string]*jsoncompat.Object{},
-			lastUsed: map[string]time.Time{}, stop: make(chan struct{}), done: make(chan struct{})}
-		go b.cli.maintain()
+		b.cli = newCLIRuntime(b, false)
 	}
 	return b.cli
 }
@@ -57,10 +55,14 @@ func (b *Bridge) IsCLI(id string) bool {
 
 func (b *Bridge) watchCLI(id string) (*Session, error) {
 	b.mu.Lock()
-	c, cwd, closing := b.cli, b.cliThreads[id], b.closing
+	c, cwd := b.nativeRouteLocked(id)
+	closing := b.closing
 	b.mu.Unlock()
 	if closing {
 		return nil, errors.New("网关正在关闭")
+	}
+	if c == nil {
+		return nil, errNativeRouteChanged
 	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
@@ -75,7 +77,12 @@ func (b *Bridge) watchCLILocked(id string, c *cliRuntime, cwd string) (*Session,
 		b.mu.Unlock()
 		return session, errors.New("网关正在关闭")
 	}
-	ready := session.Connected && session.Owner == "cli"
+	route, _ := b.nativeRouteLocked(id)
+	if route != c {
+		b.mu.Unlock()
+		return session, errNativeRouteChanged
+	}
+	ready := session.Connected && session.Owner == c.ownerName()
 	sequence := session.Sequence
 	if ready {
 		c.lastUsed[id] = time.Now()
@@ -133,6 +140,9 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 	if thread == nil || thread.MustGet("id") != id || !cliPathEqual(cliText(thread.MustGet("cwd")), cwd) {
 		return nil, nil, errors.New("Codex CLI 会话身份或目录不匹配，未接管")
 	}
+	if c.daemon && !daemonThreadLoaded(thread) {
+		return nil, nil, ErrDesktopDaemonNotLoaded
+	}
 	if handoff {
 		switch cliStatus(thread.MustGet("status")) {
 		case "notLoaded":
@@ -159,10 +169,11 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 			}
 		}
 	}
-	resumed, err := c.request("thread/resume", object(map[string]any{
-		"threadId": id, "excludeTurns": false,
-		"config": object(map[string]any{"thread_unload_delay_secs": 0}),
-	}), 60*time.Second)
+	params := object(map[string]any{"threadId": id, "excludeTurns": false})
+	if !c.daemon {
+		params.Set("config", object(map[string]any{"thread_unload_delay_secs": 0}))
+	}
+	resumed, err := c.request("thread/resume", params, 60*time.Second)
 	if err != nil {
 		if strings.Contains(err.Error(), "already has an active writer") {
 			err = errors.New("此聊天仍由另一个 Codex 应用占用；已短暂等待，原生写入锁尚未释放。请稍后重试或在原应用关闭此聊天")
@@ -178,13 +189,16 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 
 func (b *Bridge) readCLI(id string) (*Session, error) {
 	b.mu.Lock()
-	c, cwd := b.cli, b.cliThreads[id]
+	c, cwd := b.nativeRouteLocked(id)
 	b.mu.Unlock()
+	if c == nil {
+		return nil, errNativeRouteChanged
+	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
 	session := b.session(id)
 	b.mu.Lock()
-	ready, closing := session.Connected && session.Owner == "cli", b.closing
+	ready, closing := session.Connected && session.Owner == c.ownerName(), b.closing
 	b.mu.Unlock()
 	if closing {
 		return session, errors.New("网关正在关闭")
@@ -204,7 +218,7 @@ func (c *cliRuntime) readThread(id, cwd string, timeout time.Duration) (*jsoncom
 	}
 	c.bridge.mu.Lock()
 	session := c.bridge.sessions[id]
-	connected := session != nil && session.Connected && session.Owner == "cli"
+	connected := session != nil && session.Connected && session.Owner == c.ownerName()
 	c.bridge.mu.Unlock()
 	return c.readThreadSnapshot(id, cwd, timeout, nil, connected)
 }
@@ -251,21 +265,25 @@ func (c *cliRuntime) connect() error {
 		return nil
 	}
 	b := c.bridge
-	executable := b.Executable
-	if executable == "" {
-		executable = os.Getenv("GATEWAY_CODEX_BIN")
+	var stream io.ReadWriteCloser
+	var err error
+	if c.daemon {
+		path, lookupErr := filepath.EvalSymlinks(b.daemonSocket())
+		if lookupErr != nil {
+			return lookupErr
+		}
+		stream, err = dialCLI(path)
+	} else {
+		executable, lookupErr := b.Catalog().executable()
+		if lookupErr != nil {
+			return lookupErr
+		}
+		path := b.CLIPath
+		if path == "" {
+			path = filepath.Join(b.Home, "mobile-bridge-cli.sock")
+		}
+		stream, err = connectCLITransport(executable, b.Home, path)
 	}
-	if executable == "" {
-		executable, _ = exec.LookPath("codex")
-	}
-	if executable == "" {
-		return errors.New("找不到 Codex CLI 运行时")
-	}
-	path := b.CLIPath
-	if path == "" {
-		path = filepath.Join(b.Home, "mobile-bridge-cli.sock")
-	}
-	stream, err := connectCLITransport(executable, b.Home, path)
 	if err != nil {
 		return err
 	}
@@ -337,11 +355,16 @@ func (c *cliRuntime) disconnected(process *acp.Process) {
 	b := c.bridge
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for id := range b.cliThreads {
-		if session := b.sessions[id]; session != nil {
+	for id, session := range b.sessions {
+		if route, _ := b.nativeRouteLocked(id); route == c {
 			session.Connected = false
 			session.ReplyEpoch = ""
-			session.Error = "Codex CLI 连接已断开，正在重新接入原运行时"
+			if c.daemon {
+				c.detachedLocked(session)
+				session.Error = "桌面共享运行时已断开，请重新接入实时控制"
+			} else {
+				session.Error = "Codex CLI 连接已断开，正在重新接入原运行时"
+			}
 			c.changedLocked(session)
 		}
 	}
@@ -355,8 +378,13 @@ func (c *cliRuntime) changedLocked(session *Session) {
 
 func (b *Bridge) closeCLI() {
 	b.mu.Lock()
-	c := b.cli
+	dedicated, daemon := b.cli, b.daemon
 	b.mu.Unlock()
+	dedicated.close()
+	daemon.close()
+}
+
+func (c *cliRuntime) close() {
 	if c == nil {
 		return
 	}

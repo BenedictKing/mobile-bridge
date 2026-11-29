@@ -343,7 +343,7 @@ func (s *Server) codexCapabilities() *jsoncompat.Array {
 
 func (s *Server) codexCapabilitiesFor(threadID string) *jsoncompat.Array {
 	capabilities := s.codexCapabilities()
-	if s.Codex == nil || !s.Codex.IsCLI(threadID) {
+	if s.Codex == nil || !s.Codex.UsesAppServer(threadID) {
 		return capabilities
 	}
 	filtered := &jsoncompat.Array{}

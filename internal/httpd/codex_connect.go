@@ -2,6 +2,8 @@ package httpd
 
 import (
 	"errors"
+	"os"
+	"syscall"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
@@ -15,11 +17,26 @@ var errDesktopNotFollowing = errors.New("桌面 App 尚未接管此聊天，请�
 // A connection failure never changes this conversation's execution target.
 func (s *Server) watchCodexForWrite(threadID string) (*codex.Session, error) {
 	session, err := s.Codex.WatchForWrite(threadID, 1500*time.Millisecond)
-	if errors.Is(err, ipc.ErrUnavailable) {
-		return session, errDesktopOffline
+	if s.Codex.IsCLI(threadID) {
+		return session, err
 	}
-	if err == nil && !s.Codex.IsCLI(threadID) && (session == nil || s.Codex.Owner(session) == "") {
-		return session, errDesktopNotFollowing
+	switch {
+	case errors.Is(err, ipc.ErrUnavailable), errors.Is(err, codex.ErrDesktopDaemonNotLoaded):
+		err = errDesktopOffline
+	case err == nil && (session == nil || s.Codex.Owner(session) == ""):
+		err = errDesktopNotFollowing
+	default:
+		return session, err
+	}
+	if s.Store != nil && s.Codex.DesktopDaemonAvailable() {
+		rollout, readErr := s.Store.SavedRollout(threadID)
+		if readErr != nil {
+			return session, readErr
+		}
+		live, followErr := s.Codex.FollowDesktopDaemon(threadID, rollout.WorkingDirectory())
+		if !errors.Is(followErr, codex.ErrDesktopDaemonNotLoaded) && !errors.Is(followErr, os.ErrNotExist) && !errors.Is(followErr, syscall.ECONNREFUSED) {
+			return live, followErr
+		}
 	}
 	return session, err
 }

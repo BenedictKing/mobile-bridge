@@ -29,17 +29,32 @@ type cliFixture struct {
 }
 
 func newCLIFixture(t *testing.T) (*Bridge, *cliFixture) {
+	return newSocketFixture(t, false)
+}
+
+func newSocketFixture(t *testing.T, daemon bool) (*Bridge, *cliFixture) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "mbcli-")
+	tempRoot := ""
+	if daemon {
+		tempRoot = "/tmp" // Keep the standard nested socket under sockaddr_un's limit.
+	}
+	dir, err := os.MkdirTemp(tempRoot, "mbcli-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "cli.sock")
+	b := New(t.TempDir(), "unused-desktop")
+	if daemon {
+		b.Home = dir
+		path = b.daemonSocket()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New(t.TempDir(), "unused-desktop")
 	b.CLIPath = path
 	cwd := t.TempDir()
 	f := &cliFixture{home: b.Home, thread: object(map[string]any{
@@ -108,7 +123,9 @@ func newCLIFixture(t *testing.T) (*Bridge, *cliFixture) {
 		},
 	}}
 	go server.Serve(listener)
-	b.RegisterCLI("cli-thread", cwd)
+	if !daemon {
+		b.RegisterCLI("cli-thread", cwd)
+	}
 	t.Cleanup(func() { b.Close(); server.Close(); listener.Close(); f.disconnect(); os.RemoveAll(dir) })
 	return b, f
 }

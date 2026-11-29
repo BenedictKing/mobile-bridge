@@ -19,7 +19,7 @@ func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected 
 	session := c.bridge.session(id)
 	c.bridge.mu.Lock()
 	defer c.bridge.mu.Unlock()
-	if session.Sequence != sequence {
+	if route, _ := c.bridge.nativeRouteLocked(id); route != c || session.Sequence != sequence {
 		return false // Retry a snapshot that raced with a native event.
 	}
 	state, _ := session.State.(*jsoncompat.Object)
@@ -59,7 +59,7 @@ func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected 
 	}
 	session.Owner, session.Connected, session.Error = "", connected, ""
 	if connected {
-		session.Owner = "cli"
+		session.Owner = c.ownerName()
 		state.Set("writerReleased", false)
 	}
 	c.changedLocked(session)
@@ -133,12 +133,12 @@ func (c *cliRuntime) onEvent(message *jsoncompat.Object) {
 		return
 	}
 	id := jsoncompat.PyStr(params.MustGet("threadId"))
-	if !c.bridge.IsCLI(id) {
+	if c.bridge.nativeRuntime(id) != c {
 		return
 	}
 	session := c.bridge.session(id)
 	c.bridge.mu.Lock()
-	if _, selected := c.bridge.cliThreads[id]; !selected {
+	if route, _ := c.bridge.nativeRouteLocked(id); route != c {
 		c.bridge.mu.Unlock()
 		return
 	}
@@ -237,19 +237,24 @@ func (c *cliRuntime) onRequest(message *jsoncompat.Object) {
 		return
 	}
 	id := cliText(params.MustGet("threadId"))
-	if !c.bridge.IsCLI(id) {
+	if c.bridge.nativeRuntime(id) != c {
 		c.rejectRequest(message)
 		return
 	}
 	requestID := jsoncompat.PyStr(message.MustGet("id"))
 	session := c.bridge.session(id)
 	c.bridge.mu.Lock()
-	if _, selected := c.bridge.cliThreads[id]; !selected {
+	if route, _ := c.bridge.nativeRouteLocked(id); route != c {
 		c.bridge.mu.Unlock()
 		c.rejectRequest(message)
 		return
 	}
 	c.mu.Lock()
+	if _, exists := c.pending[id+"\x00"+requestID]; exists {
+		c.mu.Unlock()
+		c.bridge.mu.Unlock()
+		return
+	}
 	c.pending[id+"\x00"+requestID] = message
 	c.mu.Unlock()
 	state, _ := session.State.(*jsoncompat.Object)
@@ -272,6 +277,9 @@ func (c *cliRuntime) onRequest(message *jsoncompat.Object) {
 }
 
 func (c *cliRuntime) rejectRequest(message *jsoncompat.Object) {
+	if c.daemon {
+		return
+	} // Another desktop client may own this request.
 	c.mu.Lock()
 	process := c.process
 	c.mu.Unlock()

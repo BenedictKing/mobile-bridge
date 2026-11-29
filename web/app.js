@@ -1309,6 +1309,7 @@ function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChat
   $('execution-host').textContent=view.host==='local'?t('在本机运行'):t('在 ')+(view.hostLabel||t('SSH 主机'))+t(' 运行');$('chat-title').textContent=view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');$('provider').textContent=[view.model,view.provider].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
 const desktopQueue=view.desktopQueueAvailable&&desktopRuntime&&view.host==='local'&&!readOnly&&!view.connected;
 $('open-desktop-chat').hidden=!desktopQueue;
+$('reconnect').querySelector('span').textContent=t(desktopQueue?'接入实时控制':'重新连接');
 const migrationText=migrationNotice(view.migration);$('notice').hidden=view.connected&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   // 运行中统一排队；需要立即执行时在排队消息中操作。
   renderExecutionState(view);
@@ -1910,7 +1911,8 @@ function renderExecutionState(view){
   if(codex){
     $('chat-context').textContent=chatProjectLabel(view)+' · '+label;
     $('execution-host').textContent=t('执行方：')+label;
-    $('execution-status').textContent=t('执行方：')+label+' · '+t(view.executionOwner?'已连接':'未连接');
+    const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':'未连接';
+    $('execution-status').textContent=t('执行方：')+label+' · '+t(connection);
   }
   $('execution-control').hidden=!codex||view.host!=='local'||view.readOnly||!view.executionSwitchSupported;
   const button=$('execution-switch');

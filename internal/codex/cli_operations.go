@@ -10,10 +10,14 @@ import (
 
 func (b *Bridge) callCLI(id, method string, params *jsoncompat.Object, timeout time.Duration) (*jsoncompat.Object, error) {
 	b.mu.Lock()
-	c, cwd, closing := b.cli, b.cliThreads[id], b.closing
+	c, cwd := b.nativeRouteLocked(id)
+	closing := b.closing
 	b.mu.Unlock()
 	if closing {
 		return nil, errors.New("网关正在关闭")
+	}
+	if c == nil {
+		return nil, errNativeRouteChanged
 	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
@@ -119,10 +123,16 @@ func (b *Bridge) activeCLITurn(id string) string {
 }
 
 func (b *Bridge) respondCLI(id, requestID string, response *jsoncompat.Object) (*jsoncompat.Object, error) {
-	c := b.cli
+	c := b.nativeRuntime(id)
+	if c == nil {
+		return nil, errNativeRouteChanged
+	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
 	defer c.touch(id)
+	if b.nativeRuntime(id) != c {
+		return nil, errNativeRouteChanged
+	}
 	key := id + "\x00" + requestID
 	c.mu.Lock()
 	pending, process := c.pending[key], c.process

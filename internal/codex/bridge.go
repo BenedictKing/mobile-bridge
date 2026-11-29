@@ -19,6 +19,7 @@ import (
 )
 
 type Session struct {
+	daemonCwd  string // Explicit subscription on the desktop shared server.
 	ReplyEpoch string // guarded by bridge.mu; reset when the native owner disconnects
 	ID         string
 	Owner      string
@@ -38,6 +39,7 @@ type Bridge struct {
 	Commands   *command.Ledger
 	CLIPath    string
 	cli        *cliRuntime
+	daemon     *cliRuntime
 	cliThreads map[string]string
 	mu         sync.Mutex
 	sessions   map[string]*Session
@@ -80,7 +82,7 @@ func (b *Bridge) session(id string) *Session {
 // Watch attaches to a desktop conversation. Following is deliberately kept
 // active after the short wait: the owner may publish its first snapshot later.
 func (b *Bridge) Watch(id string, timeout time.Duration) (*Session, error) {
-	if b.IsCLI(id) {
+	if b.nativeRuntime(id) != nil {
 		return b.readCLI(id)
 	}
 	if err := b.IPC.Connect(timeout); err != nil {
@@ -126,7 +128,7 @@ func (b *Bridge) Watch(id string, timeout time.Duration) (*Session, error) {
 // WatchForWrite explicitly acquires execution ownership. History/SSE readers
 // use Watch so observing an idle CLI thread never reacquires its writer lock.
 func (b *Bridge) WatchForWrite(id string, timeout time.Duration) (*Session, error) {
-	if b.IsCLI(id) {
+	if b.nativeRuntime(id) != nil {
 		return b.watchCLI(id)
 	}
 	return b.Watch(id, timeout)
@@ -200,6 +202,10 @@ func (b *Bridge) FollowerStatus(id string) (int, <-chan struct{}, bool, bool) {
 // Network discovery must never block a client's cancellation or idle wait.
 func (b *Bridge) EnsureWatching(id string) {
 	b.mu.Lock()
+	if s := b.sessions[id]; s != nil && s.daemonCwd != "" && s.Connected && b.daemon != nil {
+		// An explicitly attached viewer keeps its own subscription while open.
+		b.daemon.lastUsed[id] = time.Now()
+	}
 	if b.closing || b.following[id] || time.Since(b.followAt[id]) < 5*time.Second {
 		b.mu.Unlock()
 		return
@@ -346,12 +352,12 @@ func (b *Bridge) handleEvent(message *jsoncompat.Object) {
 	if id == "" || change == nil {
 		return
 	}
-	if b.IsCLI(id) {
+	if b.nativeRuntime(id) != nil {
 		return
 	}
 	session := b.session(id)
 	b.mu.Lock()
-	if _, cli := b.cliThreads[id]; cli {
+	if route, _ := b.nativeRouteLocked(id); route != nil {
 		b.mu.Unlock()
 		return
 	}
@@ -464,7 +470,7 @@ func (b *Bridge) disconnectDesktopSessions(owner, id string) {
 		if owner != "" && session.Owner != owner || id != "" && session.ID != id {
 			continue
 		}
-		if _, cli := b.cliThreads[session.ID]; cli {
+		if route, _ := b.nativeRouteLocked(session.ID); route != nil {
 			continue
 		}
 		session.Connected, session.Owner, session.Revision = false, "", nil
@@ -531,7 +537,7 @@ func (b *Bridge) ownerAndError(session *Session) (string, string) {
 
 // Call sends a follower operation to the conversation owner.
 func (b *Bridge) Call(id, method string, params *jsoncompat.Object, timeout time.Duration) (*jsoncompat.Object, error) {
-	if b.IsCLI(id) {
+	if b.nativeRuntime(id) != nil {
 		return b.callCLI(id, method, params, timeout)
 	}
 	session, err := b.Watch(id, 1500*time.Millisecond)
@@ -757,7 +763,7 @@ func (b *Bridge) Respond(id, requestID string, response *jsoncompat.Object, comm
 		result, _ := value.(*jsoncompat.Object)
 		return result, err
 	}
-	if b.Commands == nil && b.IsCLI(id) && !strings.HasPrefix(requestID, "async:") {
+	if b.Commands == nil && b.nativeRuntime(id) != nil && !strings.HasPrefix(requestID, "async:") {
 		return b.respondCLI(id, requestID, response)
 	}
 	if strings.HasPrefix(requestID, "async:") {
@@ -802,12 +808,12 @@ func (b *Bridge) Respond(id, requestID string, response *jsoncompat.Object, comm
 		// UI normalization omits native identity fields such as turnId. Hash
 		// the original request so a reused RPC id cannot consume an old receipt.
 		nativeParams := pending.MustGet("params")
-		if b.IsCLI(id) {
-			b.cli.mu.Lock()
-			if raw := b.cli.pending[id+"\x00"+requestID]; raw != nil {
+		if c := b.nativeRuntime(id); c != nil {
+			c.mu.Lock()
+			if raw := c.pending[id+"\x00"+requestID]; raw != nil {
 				nativeParams = jsoncompat.Clone(raw.MustGet("params"))
 			}
-			b.cli.mu.Unlock()
+			c.mu.Unlock()
 		} else {
 			for _, value := range model.PendingRequests(state).Items {
 				if raw, ok := value.(*jsoncompat.Object); ok && jsoncompat.PyStr(raw.MustGet("id")) == requestID {
@@ -821,7 +827,7 @@ func (b *Bridge) Respond(id, requestID string, response *jsoncompat.Object, comm
 			commandID = target
 		}
 		raw, err := b.Commands.Run(command.Intent{ID: commandID, Scope: scope, Target: target, Payload: response}, func() (any, error) {
-			if b.IsCLI(id) {
+			if b.nativeRuntime(id) != nil {
 				return b.respondCLI(id, requestID, response)
 			}
 			return b.respondDesktop(id, requestID, method, response)

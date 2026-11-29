@@ -431,6 +431,11 @@ func (r *SavedRollout) History() (*jsoncompat.Object, error) {
 	return r.store.readRollout(r.id, r.meta, r.path, nil)
 }
 
+func (r *SavedRollout) WorkingDirectory() string {
+	cwd, _ := r.meta.MustGet("cwd").(string)
+	return cwd
+}
+
 func (s *SessionStore) historySource(threadID string, allowSubagent bool) (*jsoncompat.Object, string, error) {
 	paths, err := s.databasePaths()
 	if errors.Is(err, errNoSessionIndex) {

@@ -76,3 +76,26 @@ for line in sys.stdin:
 		})
 	}
 }
+
+func TestDesktopReconnectUsesExistingSharedDaemon(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, false)
+	f.loaded.Store(true)
+	path := filepath.Join(f.env.bridge.Home, "app-server-control", "app-server-control.sock")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.env.bridge.CLIPath, path); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/sessions/" + f.env.threadID
+	read := f.env.request(http.MethodGet, base, "")
+	if read.Code != http.StatusOK || f.resumes.Load() != 0 {
+		t.Fatal("reading history subscribed to the writer")
+	}
+	live := f.env.request(http.MethodPost, base+"/reconnect", `{"activate":true}`)
+	state := f.env.request(http.MethodGet, base+"/execution", "")
+	if live.Code != http.StatusOK || state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"executionTransport": "sharedDaemon"`) ||
+		!strings.Contains(state.Body.String(), `"executionTarget": "desktop"`) || f.resumes.Load() != 1 || f.sends.Load() != 0 {
+		t.Fatalf("HTTP did not attach to the running desktop: %s / %s", live.Body.String(), state.Body.String())
+	}
+}

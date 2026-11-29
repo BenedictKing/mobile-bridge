@@ -34,9 +34,22 @@ func (c *cliRuntime) touch(id string) {
 // explicit write resumes the same thread; passive reads never resubscribe.
 func (c *cliRuntime) detachedLocked(session *Session) {
 	delete(c.lastUsed, session.ID)
+	if c.daemon {
+		session.daemonCwd, session.ReplyEpoch = "", ""
+		c.mu.Lock()
+		for key := range c.pending {
+			if strings.HasPrefix(key, session.ID+"\x00") {
+				delete(c.pending, key)
+			}
+		}
+		c.mu.Unlock()
+	}
 	session.Owner, session.Connected, session.Error = "", false, ""
 	if state, ok := session.State.(*jsoncompat.Object); ok {
-		state.Set("writerReleased", true)
+		state.Set("writerReleased", !c.daemon)
+		if c.daemon {
+			state.Set("requests", &jsoncompat.Array{})
+		}
 	}
 }
 
@@ -127,7 +140,11 @@ func (c *cliRuntime) releaseThread(id string, now time.Time) error {
 		return nil
 	}
 	used, sequence := c.lastUsed[id], c.bridge.sessions[id].Sequence
-	cwd := c.bridge.cliThreads[id]
+	route, cwd := c.bridge.nativeRouteLocked(id)
+	if route != c {
+		c.bridge.mu.Unlock()
+		return nil
+	}
 	c.bridge.mu.Unlock()
 	read, err := c.lifecycleRequest("thread/read", object(map[string]any{"threadId": id, "includeTurns": false}))
 	if err != nil {

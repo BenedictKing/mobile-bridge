@@ -14,7 +14,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
-func isolatedOfficialCLI(t *testing.T, home, cwd string) *Bridge {
+func isolatedOfficialCLI(t *testing.T, home, cwd string, socket ...string) *Bridge {
 	t.Helper()
 	executable, err := exec.LookPath("codex")
 	if err != nil {
@@ -26,6 +26,9 @@ func isolatedOfficialCLI(t *testing.T, home, cwd string) *Bridge {
 	}
 	b := New(home, "unused-desktop")
 	b.Executable, b.CLIPath = executable, filepath.Join(dir, "cli.sock")
+	if len(socket) != 0 {
+		b.CLIPath = socket[0]
+	}
 	b.RegisterCLI("placeholder", cwd)
 	t.Cleanup(func() {
 		b.Close()
