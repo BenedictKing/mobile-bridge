@@ -136,3 +136,24 @@ func TestStripArtifactPathHint(t *testing.T) {
 		t.Fatalf("envelope title = %q", got)
 	}
 }
+
+func TestStripInternalRemindersAgentsInstructions(t *testing.T) {
+	block := "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n---\nname: engineer-professional\n---\n\n# 工程师专业版输出样式\n</INSTRUCTIONS>"
+	if got := StripInternalReminders(block); got != "" {
+		t.Fatalf("injected rule block = %q", got)
+	}
+	if got := StripInternalReminders(block + "\n\n请审查以上规则是否覆盖子目录"); got != "请审查以上规则是否覆盖子目录" {
+		t.Fatalf("question after the block = %q", got)
+	}
+	if got := TitleFromText(block); got != "" {
+		t.Fatalf("injected rule block title = %q", got)
+	}
+	quoted := "# AGENTS.md instructions for /work\n请解释这个标题"
+	if got := StripInternalReminders(quoted); got != quoted {
+		t.Fatalf("quoted header changed: %q", got)
+	}
+	unclosed := block[:len(block)-len("</INSTRUCTIONS>")]
+	if got := StripInternalReminders(unclosed); got != unclosed {
+		t.Fatalf("unclosed block changed: %q", got)
+	}
+}

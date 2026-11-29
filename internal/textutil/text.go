@@ -15,6 +15,19 @@ var internalReminder = regexp.MustCompile(`(?s)<system-reminder(?:\s[^>]*)?>.*?<
 // metadata, never a user question.
 var environmentContext = regexp.MustCompile(`(?s)<environment_context(?:\s[^>]*)?>.*?</environment_context>`)
 
+// agentsInstructions matches the `# AGENTS.md instructions for <dir>` block a
+// Codex-style runtime prepends to a user-role message. It is the workspace rule
+// file the target agent loads itself, not a user question. The closing tag must
+// be present, and any text the user wrote after it is kept.
+var agentsInstructions = regexp.MustCompile(`(?s)# AGENTS\.md instructions for [^\n]*\n\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>`)
+
+// IsAgentsInstructionsMessage reports whether the message is only a harness
+// rule-file injection. Text the user added after the closing tag keeps it.
+func IsAgentsInstructionsMessage(text string) bool {
+	return strings.TrimSpace(agentsInstructions.ReplaceAllString(text, "")) == "" &&
+		strings.HasPrefix(text, "# AGENTS.md instructions for ")
+}
+
 // localCommandBlock matches the slash-command wrappers Claude-style CLIs
 // persist as user messages; none of them is a user question, so titles skip them.
 var localCommandBlock = regexp.MustCompile(`(?s)<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>.*?</(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr)>`)
@@ -83,6 +96,7 @@ func transcriptTitle(text string) (string, bool) {
 func StripInternalReminders(text string) string {
 	cleaned := internalReminder.ReplaceAllString(text, "")
 	cleaned = environmentContext.ReplaceAllString(cleaned, "")
+	cleaned = agentsInstructions.ReplaceAllString(cleaned, "")
 	cleaned = StripArtifactPathHint(cleaned)
 	if cleaned == text {
 		return text
