@@ -28,10 +28,35 @@ const codexErrorText=text=>{
   return message;
 };
 // Kimi 把后台任务事件作为 origin=task 的回合注入，正文是 <notification …> 包裹的纯文本。
-// 按系统通知展示：不当作用户发言，不进入跳转列表，也不提供编辑/分支。
-// 截断预览可能缺少闭合标签，因此只要求开头是通知且闭合标签之后没有其他正文。
+// Claude 则是 <task-notification>。两者都按系统通知展示：不当作用户发言，不进入跳转列表，
+// 也不提供编辑/分支。截断预览可能缺少闭合标签，因此只要求开头是通知且闭合标签之后没有其他正文。
+// Claude 的 <task-notification> 同时承载后台命令/子代理结果与定时监控事件。能对应
+// 工具调用的已由后端折进工具行；走到这里的定时事件与上个会话遗留任务仍是用户记录。
+// summary 进标题，event/result/note 等正文保留；task-id、output-file 是内部定位与
+// 本机私有路径，status 只换成颜色，都不进正文。
+const claudeTaskNotice=text=>{
+  const match=String(text||'').match(/^\s*<task-notification>([\s\S]*?)(?:<\/task-notification>\s*)?$/);
+  if(!match||match[1].includes('</task-notification>'))return null;
+  const internal=new Set(['task-id','tool-use-id','output-file','usage']),body=match[1],parts=[];
+  let summary='',status='',cursor=0,field;
+  const keep=value=>{const trimmed=value.trim();if(trimmed)parts.push(trimmed);};
+  const fields=/<([a-z][\w-]*)>([\s\S]*?)<\/\1>/g;
+  while((field=fields.exec(body))){
+    keep(body.slice(cursor,field.index));cursor=field.index+field[0].length;
+    if(field[1]==='summary')summary=field[2].trim();
+    else if(field[1]==='status')status=field[2].trim().toLowerCase();
+    else if(!internal.has(field[1]))keep(field[2]);
+  }
+  // 截断预览可能停在某个字段内部，剥掉那个未闭合标签，正文仍从内容开始。
+  keep(body.slice(cursor).replace(/^\s*<[a-z][\w-]*>/,''));
+  let title=summary,scheduled=false;
+  const monitor=summary.match(/^Monitor event:\s*([\s\S]+)$/);
+  if(monitor){scheduled=true;title=monitor[1].trim().replace(/^"([\s\S]*)"$/,'$1');}
+  return {title,scheduled,severity:/^(failed|error)$/.test(status)?'error':/^(stopped|killed|cancelled)$/.test(status)?'warning':'',text:parts.join('\n\n')};
+};
 const taskNotice=(row,text=row?.text)=>{
   if(row?.role!=='user'&&row?.role!=null)return null;
+  if(/^\s*<task-notification>/.test(String(text||'')))return claudeTaskNotice(text);
   const match=String(text||'').match(/^\s*<notification\b([^>]*)>([\s\S]*?)(?:<\/notification>\s*)?$/);
   if(!match||match[2].includes('</notification>'))return null;
   const attrs={};for(const [,key,value] of match[1].matchAll(/([\w:-]+)="([^"]*)"/g))attrs[key]=value;
@@ -181,7 +206,7 @@ const subagentPreview=(row,text)=>{
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
   const notice=taskNotice(row,text);
-  if(notice)return timelineText('后台任务通知')+(notice.title?' · '+notice.title:'');
+  if(notice)return timelineText(notice.scheduled?'定时触发':'后台任务通知')+(notice.title?' · '+notice.title:'');
   if(row.backgroundTask)return timelineText('后台任务')+' · '+timelineText(({inProgress:'进行中',completed:'已完成',failed:'失败',outcome_unknown:'结果待确认'})[row.status]||'状态待同步');
   if(row.role!=='activity')return row.role==='user'?timelineText('你'):timelineText('执行错误');
   if(maintenanceRow(row))return row.text;

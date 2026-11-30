@@ -545,6 +545,68 @@ test('Kimi background task notifications render as notices instead of user promp
   timeline.dispose();
 });
 
+test('Claude scheduled monitor notifications render as folded notices instead of user prompts',()=>{
+  const{timeline,ids}=setup();
+  const text='<task-notification>\n<task-id>bab2pqytz</task-id>\n<summary>Monitor event: "每3分钟汇报改名扫描进度及异常"</summary>\n<event>19:06:05 la1=运行中 la2=运行中 la3=未运行或不可达</event>\n</task-notification>';
+  const row={key:'cron1',role:'user',turnId:'t3',editable:true,forkable:true,text};
+  const node=timeline.renderRow(row,false);
+  assert.equal(node.tagName,'DETAILS');
+  assert.equal(node.dataset.kind,'taskNotification');
+  assert.equal(node.dataset.severity,undefined);
+  assert.equal(node.children[0].textContent,'定时触发 · 每3分钟汇报改名扫描进度及异常');
+  assert.equal(node.children[1].textContent,'19:06:05 la1=运行中 la2=运行中 la3=未运行或不可达');
+  assert.ok(!node.textContent.includes('bab2pqytz'),'task ids stay out of the rendered notice');
+  timeline.refreshActions();
+  assert.ok(!node.children.some(child=>child.className==='message-actions'),'scheduled notices offer no copy/edit/branch actions');
+  assert.equal(timeline.rowVisible(row),true);
+  timeline.userIndex=[{key:'cron1',text},{key:'u1',text:'真实问题'}];
+  timeline.renderUserJump([]);
+  assert.deepEqual(ids['user-jump-list'].children.map(button=>button.dataset.key),['u1']);
+  timeline.dispose();
+});
+
+test('Claude leftover background task notices keep the explanation but drop local paths',()=>{
+  const{timeline}=setup();
+  const text='<task-notification>\n<task-id>a6623360fa733897e</task-id>\n<output-file>/private/tmp/claude-501/session/tasks/a6623360fa733897e.output</output-file>\n<status>stopped</status>\n<summary>Background agent "Review previs and delivery code" didn\'t finish before the previous session ended</summary>\n<note>No completion record was found for it in the previous session.</note>\n</task-notification>';
+  const node=timeline.renderRow({key:'leftover',role:'user',text},false);
+  assert.equal(node.tagName,'DETAILS');
+  assert.equal(node.dataset.kind,'taskNotification');
+  assert.equal(node.dataset.severity,'warning');
+  assert.equal(node.children[0].textContent,'后台任务通知 · Background agent "Review previs and delivery code" didn\'t finish before the previous session ended');
+  assert.equal(node.children[1].textContent,'No completion record was found for it in the previous session.');
+  assert.ok(!node.textContent.includes('/private/tmp'),'local output paths are not rendered');
+  assert.ok(!node.textContent.includes('a6623360fa733897e'));
+  timeline.dispose();
+});
+
+test('Truncated scheduled notices fold without leaking the unclosed field tag',()=>{
+  const{timeline}=setup();
+  const full='<task-notification>\n<task-id>bab2pqytz</task-id>\n<summary>Monitor event: "每3分钟汇报改名扫描进度及异常"</summary>\n<event>19:06:05 la1=运行中</event>\n</task-notification>';
+  const row={key:'cron-truncated',role:'user',text:full.slice(0,full.indexOf('</event>')),truncated:true};
+  const node=timeline.renderRow(row,false);
+  assert.equal(node.tagName,'DETAILS');
+  assert.equal(node.children[0].textContent,'定时触发 · 每3分钟汇报改名扫描进度及异常');
+  assert.equal(node.children[1].textContent,'19:06:05 la1=运行中');
+  assert.equal(timeline.rowVisible(row),true);
+  timeline.dispose();
+});
+
+test('Task notification markup quoted inside real user text stays a user prompt',()=>{
+  const{timeline}=setup();
+  // 迁移会话把整段历史打包成一条用户消息，里面的通知只是引用，不是系统事件。
+  const migrated='【从 Claude 迁移的会话】\n标题：每日回测\n<task-notification>\n<task-id>bab2pqytz</task-id>\n<summary>Monitor event: "每3分钟汇报"</summary>\n<event>done</event>\n</task-notification>';
+  const trailing='<task-notification>\n<task-id>bab2pqytz</task-id>\n<summary>Monitor event: "每3分钟汇报"</summary>\n<event>done</event>\n</task-notification>\n请继续';
+  for(const [index,text] of [migrated,trailing].entries()){
+    const row={key:'quoted-'+index,role:'user',text};
+    const node=timeline.renderRow(row,false);
+    assert.equal(node.tagName,'DIV');
+    assert.equal(node.dataset.kind,undefined);
+    assert.ok(node.children.some(child=>child.className==='message-actions'));
+    assert.equal(timeline.rowVisible(row),true);
+  }
+  timeline.dispose();
+});
+
 test('Claude background task status stays visible and updates without looking like a user prompt',()=>{
   const{timeline}=setup();
   const running={key:'claude-bg',role:'activity',kind:'toolCall',title:'Bash',text:'GOFLAGS=-p=2 make check',status:'inProgress',backgroundTask:true,backgroundTaskSummary:'命令已转入后台，Claude 将在完成后继续。'};
