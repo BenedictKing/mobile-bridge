@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/BenedictKing/mobile-bridge/internal/claude"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -121,23 +120,24 @@ func ReferencePath(value, cwd string) string {
 var remoteScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
 // Roots lists the directories artifacts may live in for one session: the
-// agent visualization directories that exist on this machine, Claude Code's
-// auto-memory directory for this cwd (its own notes, linked in replies), plus
-// the cwd.
-func Roots(cwd string) []string {
+// agent visualization directories that exist on this machine, any extra
+// session directories the caller supplies (e.g. Claude Code's auto-memory
+// directory for this cwd, injected by cmd/gateway), plus the cwd.
+func Roots(cwd string, extra ...string) []string {
 	roots := []string{}
+	candidates := []string{}
 	if home, err := os.UserHomeDir(); err == nil {
-		for _, candidate := range []string{
+		candidates = append(candidates,
 			filepath.Join(home, ".zcode", "v2", "visualizations"),
 			filepath.Join(home, ".codex", "visualizations"),
-			claude.MemoryDir(claude.ProjectsRoot(os.Getenv, home), cwd),
-		} {
-			if candidate == "" {
-				continue
-			}
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				roots = append(roots, Identity(candidate))
-			}
+		)
+	}
+	for _, candidate := range append(candidates, extra...) {
+		if candidate == "" {
+			continue
+		}
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			roots = append(roots, Identity(candidate))
 		}
 	}
 	if cwd != "" {
@@ -205,14 +205,15 @@ func userRoots(turns *jsoncompat.Array) []string {
 // Collect gathers the artifacts a chat view references. Markdown links in
 // assistant messages stay bound to the session roots (cwd, visualization
 // directories, and explicit user paths); localImage/image attachments are
-// runtime evidence and may point anywhere on disk. Keys are artifact IDs.
-func Collect(view *jsoncompat.Object, cwd string) map[string]Entry {
+// runtime evidence and may point anywhere on disk. extraRoots extends the
+// session roots (see Roots). Keys are artifact IDs.
+func Collect(view *jsoncompat.Object, cwd string, extraRoots ...string) map[string]Entry {
 	result := map[string]Entry{}
 	turns, _ := view.MustGet("turns").(*jsoncompat.Array)
 	if turns == nil {
 		return result
 	}
-	roots := append(Roots(cwd), userRoots(turns)...)
+	roots := append(Roots(cwd, extraRoots...), userRoots(turns)...)
 	add := func(raw string, trusted bool) {
 		path := ReferencePath(raw, cwd)
 		if path == "" {

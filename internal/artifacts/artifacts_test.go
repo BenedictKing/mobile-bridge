@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/BenedictKing/mobile-bridge/internal/claude"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -336,18 +335,21 @@ func TestServeType(t *testing.T) {
 	}
 }
 
-func TestCollectClaudeMemoryNotes(t *testing.T) {
-	config := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", config)
+func TestCollectExtraRoots(t *testing.T) {
+	projects := t.TempDir()
 	cwd := filepath.Join(t.TempDir(), "ai-trader")
 	writeFile(t, filepath.Join(cwd, "app.py"), []byte("x"))
-	note := filepath.Join(claude.MemoryDir(filepath.Join(config, "projects"), Identity(cwd)), "deploy.md")
+	memory := filepath.Join(projects, "-ai-trader", "memory")
+	note := filepath.Join(memory, "deploy.md")
 	writeFile(t, note, []byte("note"))
-	other := filepath.Join(config, "projects", "-other", "memory", "secret.md")
+	other := filepath.Join(projects, "-other", "memory", "secret.md")
 	writeFile(t, other, []byte("secret"))
 
 	view := viewWithAgentText(t, "- [app.py](app.py)\n- [deploy.md]("+note+")\n- [secret.md]("+other+")")
-	files := Collect(view, Identity(cwd))
+	if files := Collect(view, Identity(cwd)); len(files) != 1 {
+		t.Fatalf("note reachable without its extra root: %+v", files)
+	}
+	files := Collect(view, Identity(cwd), memory, filepath.Join(projects, "missing"), "")
 	if _, ok := files[ID(note)]; !ok {
 		t.Fatalf("own memory note dropped: %+v", files)
 	}

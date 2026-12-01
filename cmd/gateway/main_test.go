@@ -334,3 +334,16 @@ func TestGatewayNativeCandidatesExcludeLoopback(t *testing.T) {
 		t.Fatalf("candidates=%v", candidates)
 	}
 }
+
+func TestClaudeArtifactRootsFollowsConfigDir(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	roots := claudeArtifactRoots("/srv/my_app.v2")
+	want := filepath.Join(config, "projects", "-srv-my-app-v2", "memory")
+	if len(roots) != 1 || roots[0] != want {
+		t.Fatalf("roots=%v want [%s]", roots, want)
+	}
+	if roots := claudeArtifactRoots(""); roots != nil {
+		t.Fatalf("empty cwd roots=%v", roots)
+	}
+}

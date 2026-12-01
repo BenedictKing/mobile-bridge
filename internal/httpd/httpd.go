@@ -169,11 +169,15 @@ type Server struct {
 	projections     map[string]*projectionSlot // per-thread timeline + lock
 	artifactMu      sync.Mutex
 	artifactCache   map[string]*artifactMemo
-	desktopMu       sync.Mutex
-	desktopPaths    map[string]map[string]string
-	subagentOnce    sync.Once
-	codexSubagents  *subagents.Flattener
-	discovery       *listDiscovery
+	// ArtifactRoots 由 cmd/gateway 注入：返回某个会话 cwd 额外可信的产物目录
+	// （如 Claude Code 该 cwd 的自动记忆目录）。适配器包只能由组合根引用，
+	// 因此不在 artifacts 内直接推导。nil 表示没有额外目录。
+	ArtifactRoots  func(cwd string) []string
+	desktopMu      sync.Mutex
+	desktopPaths   map[string]map[string]string
+	subagentOnce   sync.Once
+	codexSubagents *subagents.Flattener
+	discovery      *listDiscovery
 	// SSH 远端读取（remote_hosts.go）：每主机一个只读 reader 与失败退避；
 	// remoteRun 仅测试替换，生产为 nil 走 store.SSHRunner。
 	remoteMu     sync.Mutex

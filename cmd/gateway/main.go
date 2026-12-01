@@ -502,6 +502,7 @@ func runGateway(args []string) {
 	authenticator := auth.NewAuth(config)
 	authenticator.EnablePersistence(dataDir)
 	server := httpd.New(authenticator, gateway.WebFS, port, instanceID)
+	server.ArtifactRoots = claudeArtifactRoots
 	commands, commandsErr := command.Open(filepath.Join(dataDir, "command-receipts.json"))
 	if commandsErr != nil {
 		log.Fatalf("command receipts: %v", commandsErr)
@@ -1590,4 +1591,19 @@ func backfillTeamRunNotifications(ledger *notifications.RunNotificationLedger, s
 	if recorded := ledger.Backfill(now, notifications.RunBackfillMargin, candidates); recorded > 0 {
 		log.Printf("team run 通知补发扫描：%d 条待发通知已入账", recorded)
 	}
+}
+
+// claudeArtifactRoots lets a chat link Claude Code's own auto-memory notes for
+// its cwd (projects/<slug>/memory); other projects' memory stays outside the
+// session roots. Resolved per call so CLAUDE_CONFIG_DIR is honored like the
+// other Claude readers.
+func claudeArtifactRoots(cwd string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	if dir := claude.MemoryDir(claude.ProjectsRoot(os.Getenv, home), cwd); dir != "" {
+		return []string{dir}
+	}
+	return nil
 }

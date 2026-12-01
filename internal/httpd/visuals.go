@@ -63,6 +63,15 @@ func viewCwd(view *jsoncompat.Object) string {
 	return cwd
 }
 
+// collectArtifacts applies the gateway-injected per-cwd roots.
+func (s *Server) collectArtifacts(view *jsoncompat.Object, cwd string) map[string]artifacts.Entry {
+	var extra []string
+	if s.ArtifactRoots != nil {
+		extra = s.ArtifactRoots(cwd)
+	}
+	return artifacts.Collect(view, cwd, extra...)
+}
+
 func (s *Server) artifactFiles(threadID string, view *jsoncompat.Object, cwd string) map[string]artifacts.Entry {
 	sequence := ""
 	if number, ok := view.MustGet("sequence").(json.Number); ok {
@@ -76,7 +85,7 @@ func (s *Server) artifactFiles(threadID string, view *jsoncompat.Object, cwd str
 		return files
 	}
 	s.artifactMu.Unlock()
-	files := artifacts.Collect(view, cwd)
+	files := s.collectArtifacts(view, cwd)
 	s.artifactMu.Lock()
 	s.artifactCache[threadID] = &artifactMemo{sequence: sequence, files: files}
 	s.artifactMu.Unlock()
@@ -198,7 +207,7 @@ func (s *Server) artifactLookup(threadID, id string) (artifacts.Entry, bool) {
 		}
 	}
 	if view := s.bestEffortView(threadID); view != nil {
-		if entry, ok := artifacts.Collect(view, viewCwd(view))[id]; ok {
+		if entry, ok := s.collectArtifacts(view, viewCwd(view))[id]; ok {
 			return entry, true
 		}
 	}
