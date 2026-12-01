@@ -195,7 +195,6 @@ The switch is independent of chat notifications. Messages use current entries ra
 | Original execution | Send, steer, queue; disable queueing per chat, send queued messages now, edit or delete them; stop and respond to supported confirmation cards |
 | Jev triage | Adds risk level, reversibility, confidence and a starred suggestion to confirmation cards, and sorts high-risk requests first; can auto-accept low-risk, reversible, high-confidence one-time operations |
 | Local and SSH | Local chats execute on their original computer. SSH remote sessions are read-only: the gateway reads their list and history over the desktop App's saved SSH aliases (a read-only helper script fed to a remote `python3`), and every write request is rejected with a hint to use the desktop App |
-| Inbox | The sidebar **Pending** view collects unanswered requests and unread results across agents, with badge counts |
 | Search and archive | Search chats by title, filter archived chats, expand or collapse project groups; the new-chat dialog also pins (up to 20) or hides project entries |
 | Session migration | Move a session to another enabled agent from chat details or `/migrate`, with a selectable transcript scope and follow-up instructions; the source session is untouched |
 | Chat navigation | One-tap switching between recent activity and expandable project groups; the browser remembers the selected view |
