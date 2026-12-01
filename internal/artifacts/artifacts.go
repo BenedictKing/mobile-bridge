@@ -51,24 +51,34 @@ type Entry struct {
 	ModTime   int64
 }
 
-func IsAPK(path string) bool {
-	return strings.EqualFold(filepath.Ext(path), ".apk")
-}
-
-var videoMimes = map[string]string{
+// streamMimes lists the bulky binary formats agents hand off as downloads —
+// videos, archives and installable packages — with their response type. These
+// are served from disk with Range support instead of buffered in memory.
+var streamMimes = map[string]string{
 	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
 	".webm": "video/webm", ".mkv": "video/x-matroska",
+	".zip": "application/zip", ".tar": "application/x-tar",
+	".gz": "application/gzip", ".tgz": "application/gzip",
+	".bz2": "application/x-bzip2", ".xz": "application/x-xz",
+	".zst": "application/zstd", ".7z": "application/x-7z-compressed",
+	".rar": "application/vnd.rar",
+	".apk": "application/vnd.android.package-archive",
+	".aab": "application/octet-stream", ".ipa": "application/octet-stream",
+	".dmg": "application/x-apple-diskimage", ".pkg": "application/octet-stream",
+	".deb": "application/vnd.debian.binary-package", ".rpm": "application/x-rpm",
+	".msi": "application/x-msi", ".exe": "application/vnd.microsoft.portable-executable",
 }
 
-func IsVideo(path string) bool {
-	_, ok := videoMimes[strings.ToLower(filepath.Ext(path))]
-	return ok
+func streamMime(path string) (string, bool) {
+	mime, ok := streamMimes[strings.ToLower(filepath.Ext(path))]
+	return mime, ok
 }
 
 // IsStreamed reports whether the artifact is served from disk with Range
 // support instead of being buffered in memory.
 func IsStreamed(path string) bool {
-	return IsAPK(path) || IsVideo(path)
+	_, ok := streamMime(path)
+	return ok
 }
 
 func FileLimit(path string) int64 {
@@ -416,7 +426,7 @@ func ServeType(path string, data []byte) Serve {
 	if mime := SniffImage(data); mime != "" {
 		return Serve{Mime: mime}
 	}
-	if mime, ok := videoMimes[strings.ToLower(filepath.Ext(path))]; ok {
+	if mime, ok := streamMime(path); ok {
 		return Serve{Mime: mime}
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
@@ -434,8 +444,6 @@ func ServeType(path string, data []byte) Serve {
 		return Serve{Mime: "text/javascript; charset=utf-8"}
 	case ".pdf":
 		return Serve{Mime: "application/pdf"}
-	case ".apk":
-		return Serve{Mime: "application/vnd.android.package-archive"}
 	}
 	return Serve{Mime: "application/octet-stream"}
 }

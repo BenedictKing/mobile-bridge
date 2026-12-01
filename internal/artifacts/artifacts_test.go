@@ -290,25 +290,41 @@ func TestCollectAPKMetadataAndLimit(t *testing.T) {
 	if first.MustGet("size") != entry.Size || first.MustGet("modifiedAt") != entry.ModTime {
 		t.Fatalf("apk payload=%v", first)
 	}
-	if FileLimit(apk) != MaxStreamFile || FileLimit(filepath.Join(root, "big.zip")) != MaxFile {
+	if FileLimit(apk) != MaxStreamFile || FileLimit(filepath.Join(root, "big.bin")) != MaxFile {
 		t.Fatal("artifact limits are not extension-specific")
 	}
 }
 
-// Videos above MaxFile still link: they stream from disk like APKs.
-func TestCollectLargeVideoUsesStreamLimit(t *testing.T) {
+// Videos and archives above MaxFile still link: they stream from disk like APKs.
+func TestCollectLargeStreamedArtifacts(t *testing.T) {
 	root := t.TempDir()
-	video := filepath.Join(root, "final.MP4")
-	writeFile(t, video, nil)
-	if err := os.Truncate(video, MaxFile+1); err != nil {
-		t.Fatal(err)
+	cases := map[string]string{
+		"final.MP4":       "video/mp4",
+		"release.zip":     "application/zip",
+		"bundle.tar.gz":   "application/gzip",
+		"Installer.dmg":   "application/x-apple-diskimage",
+		"app-release.apk": "application/vnd.android.package-archive",
 	}
-	files := Collect(viewWithAgentText(t, "[成片](final.MP4)"), root)
-	if entry, ok := files[ID(video)]; !ok || entry.Size != MaxFile+1 || entry.Image {
-		t.Fatalf("video entry=%+v files=%+v", entry, files)
+	text := ""
+	for name := range cases {
+		writeFile(t, filepath.Join(root, name), nil)
+		if err := os.Truncate(filepath.Join(root, name), MaxFile+1); err != nil {
+			t.Fatal(err)
+		}
+		text += "[" + name + "](" + name + ") "
 	}
-	if !IsStreamed(video) || FileLimit(video) != MaxStreamFile || ServeType(video, nil).Mime != "video/mp4" {
-		t.Fatal("video is not served as a streamed mp4")
+	files := Collect(viewWithAgentText(t, text), root)
+	for name, mime := range cases {
+		path := filepath.Join(root, name)
+		if entry, ok := files[ID(path)]; !ok || entry.Size != MaxFile+1 || entry.Image {
+			t.Fatalf("%s entry=%+v files=%+v", name, entry, files)
+		}
+		if !IsStreamed(path) || FileLimit(path) != MaxStreamFile || ServeType(path, nil).Mime != mime {
+			t.Fatalf("%s is not served as streamed %s", name, mime)
+		}
+	}
+	if IsStreamed("notes.txt") || IsStreamed("big.bin") {
+		t.Fatal("regular files must stay buffered")
 	}
 }
 
