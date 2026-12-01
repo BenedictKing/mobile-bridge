@@ -420,6 +420,16 @@ func errorBody(message string) *jsoncompat.Object {
 	return body
 }
 
+// uncertainCreationBody answers a retry whose earlier claim never recorded a
+// created id. The code lets the dialog drop that request id: the user has now
+// been warned, so a deliberate resubmit is a new request instead of hitting
+// the same unresolvable claim forever.
+func uncertainCreationBody() *jsoncompat.Object {
+	body := errorBody("上次创建结果尚不确定，请先刷新聊天列表并检查电脑 App，避免重复创建")
+	body.Set("code", "creation_uncertain")
+	return body
+}
+
 func (h *handler) fail(status int, body *jsoncompat.Object) {
 	if body != nil {
 		h.failure, _ = body.MustGet("error").(string)
@@ -736,7 +746,7 @@ func (h *handler) handleMethod(write bool) {
 				}
 				if entry.ID == "" {
 					logCreation(requestID, agent, cwd, "uncertain-retry", "", started, nil)
-					h.fail(http.StatusConflict, errorBody("上次创建结果尚不确定，请先刷新聊天列表并检查电脑 App，避免重复创建"))
+					h.fail(http.StatusConflict, uncertainCreationBody())
 					return
 				}
 				if h.server.Creations.executionForTarget(entry.ID) == "cli" {

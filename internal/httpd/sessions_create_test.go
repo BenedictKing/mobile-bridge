@@ -79,3 +79,21 @@ for line in sys.stdin:
 		t.Fatalf("成功后的重试应回放同一聊天: %d %s", response.Code, response.Body.String())
 	}
 }
+
+// A claim left without an id (e.g. by a gateway that predates claim release)
+// answers with a machine-readable code so the dialog can drop the request id
+// instead of resubmitting it forever.
+func TestSessionsCreateUncertainClaimCarriesCode(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	env.server.Creations = mustLoadCreations(t, filepath.Join(env.dataDir, "creations.json"))
+	const requestID = "6aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	if _, claimed, err := env.server.Creations.begin(requestID, &creationEntry{Agent: "kimi", Project: env.dataDir,
+		Title: "新聊天", Host: "local", ProjectCwd: env.dataDir}); err != nil || !claimed {
+		t.Fatalf("seed claim: %v %v", claimed, err)
+	}
+	payload := fmt.Sprintf(`{"id":%q,"title":"新聊天","project":%q,"cwd":%q,"agent":"kimi"}`, requestID, env.dataDir, env.dataDir)
+	response := env.request(http.MethodPost, "/api/sessions", payload)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code": "creation_uncertain"`) {
+		t.Fatalf("遗留占位应返回 creation_uncertain: %d %s", response.Code, response.Body.String())
+	}
+}

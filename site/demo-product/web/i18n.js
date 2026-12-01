@@ -1567,6 +1567,7 @@ const en={
   "＋ 添加连接": "＋ Add connection",
   "，有未保存的修改": ", unsaved changes",
   "；若结果不确定，请先刷新列表检查，避免重复创建。": "; if the outcome is uncertain, refresh the list before trying again to avoid duplicate chats.",
+  "；确认列表中没有这条聊天后，再次点击将重新创建。": "; once you have confirmed the chat is not in the list, submit again to create a new one.",
   "新聊天": "New chat",
   "原空聊天已失效，已重新创建": "The empty chat had expired, so a new one was created",
   "原空聊天已失效，已重新创建；附件需重新添加": "The empty chat had expired, so a new one was created. Add the attachments again.",

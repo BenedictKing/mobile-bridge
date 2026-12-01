@@ -114,16 +114,14 @@ func Start(argv []string) (*Process, error) {
 	if err := process.cmd.Start(); err != nil {
 		return nil, &Error{Message: fmt.Sprintf("无法启动 Agent 进程：%s", err), Kind: KindUnavailable}
 	}
-	pid, name := process.cmd.Process.Pid, filepath.Base(argv[0])
-	log.Printf("acp process %s pid=%d started", name, pid)
+	pid, name, started := process.cmd.Process.Pid, filepath.Base(argv[0]), time.Now()
 	// Drain stderr so a chatty agent cannot block; keep only its tail, which
 	// is logged when the process exits (stderr EOF) for post-mortem diagnosis.
+	// Silent exits are not logged: list probes spawn a process every ~10s.
 	go func() {
-		output := drainTail(stderr, stderrTailBytes)
-		if output != "" {
-			log.Printf("acp process %s pid=%d exited; stderr tail:\n%s", name, pid, output)
-		} else {
-			log.Printf("acp process %s pid=%d exited", name, pid)
+		if output := drainTail(stderr, stderrTailBytes); output != "" {
+			log.Printf("acp process %s pid=%d exited after %s; stderr tail:\n%s",
+				name, pid, time.Since(started).Round(time.Millisecond), output)
 		}
 	}()
 	go process.readLoop()

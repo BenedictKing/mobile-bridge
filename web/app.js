@@ -576,8 +576,11 @@ $('new-chat-form').onsubmit=async event=>{
     loadList(true).catch(e=>toast(e.message));toast(result.message);
     await openChat(result.id,result.host);
   }catch(e){
-    // 网关的“结果尚不确定”提示已含刷新指引，不再追加同义后缀。
-    if($('new-chat-dialog').open)$('new-chat-error').textContent=t(e.message)+(/避免重复创建/.test(e.message)?'':t('；若结果不确定，请先刷新列表检查，避免重复创建。'));
+    // 网关已告知结果不确定：丢弃该请求标识，用户核对列表后再次提交即为新请求，
+    // 不再永远命中同一个无法确认的占位。
+    if(e.code==='creation_uncertain')sessionStorage.removeItem('new-chat-attempt');
+    const hint=e.code==='creation_uncertain'?'；确认列表中没有这条聊天后，再次点击将重新创建。':'；若结果不确定，请先刷新列表检查，避免重复创建。';
+    if($('new-chat-dialog').open)$('new-chat-error').textContent=t(e.message)+t(hint);
     else toast(t('聊天已创建，连接暂未完成：')+t(e.message));
   }finally{
     creatingChat=false;setLanguageBusy();$('new-chat-submit').textContent=t('创建并打开');
