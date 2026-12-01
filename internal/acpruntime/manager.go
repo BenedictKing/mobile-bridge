@@ -132,6 +132,14 @@ type Session struct {
 	// ids) becomes the view; later folds keep the settled-tip dedupe so
 	// ordinary gateway turns do not re-key the timeline.
 	nativeBootstrapped bool
+	// nativeTip is the encoded store tip of the last native fold while no
+	// gateway prompt or ACP turn update has touched the view since; empty
+	// means the tip is ACP-built. The settled-tip dedupe only protects
+	// ACP-built tips (re-keying them resets timeline cursors); a native tip
+	// is re-folded once the store's copy changes, e.g. the CLI appending to a
+	// settled turn after attach. Comparing store snapshots (not the view)
+	// ignores Kimi's preserved pending prompts and identical fresh reads.
+	nativeTip string
 	// nativeTurns anchors reconciliation to the last applied store prefix.
 	nativeTurns    int
 	nativePending  []nativePendingPrompt
@@ -1318,6 +1326,7 @@ func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, te
 		s.switchResumeRuns = 0
 	}
 	s.promptRunning = true
+	s.nativeTip = ""
 	promptDone := make(chan struct{})
 	s.promptDone = promptDone
 	s.retrying = nil
@@ -2862,6 +2871,7 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 	}
 	if s.shouldApplyNative(snapshot) && s.View.ApplyNative(s.preserveKimiPrompts(snapshot)) {
 		s.nativeBootstrapped = true
+		s.nativeTip = encodedTip(snapshot)
 		s.nativeTurns = len(snapshot.Turns)
 		s.nativeDeferred = nil
 		changed = true
@@ -2983,7 +2993,17 @@ func (s *Session) shouldApplyNative(snapshot *acpview.NativeSnapshot) bool {
 		return true
 	}
 	s.nativeLagSince = time.Time{}
-	return false
+	// Same settled prompt on both sides: keep an ACP-built tip, but re-fold a
+	// store-built tip whose store copy changed (a no-op fold would keep
+	// re-arming the auto-continue settle timer).
+	return s.nativeTip != "" && s.nativeTip != encodedTip(snapshot)
+}
+
+func encodedTip(snapshot *acpview.NativeSnapshot) string {
+	if snapshot == nil || len(snapshot.Turns) == 0 || snapshot.Turns[len(snapshot.Turns)-1] == nil {
+		return ""
+	}
+	return string(jsoncompat.EncodeCompact(snapshot.Turns[len(snapshot.Turns)-1]))
 }
 
 func snapshotHasUserText(snapshot *acpview.NativeSnapshot, text string) bool {
@@ -3167,6 +3187,12 @@ func (s *Session) onNotification(message *jsoncompat.Object) {
 	}
 	s.View.OnUpdate(params)
 	updateKind, _ := params.MustGet("sessionUpdate").(string)
+	switch updateKind {
+	case "usage_update", "session_info_update", "available_commands_update", "current_mode_update", "config_option_update":
+	default:
+		// Anything else folds into the turns: the tip is ACP-built now.
+		s.nativeTip = ""
+	}
 	if updateKind == "session_info_update" {
 		title, _ := s.View.Title.(string)
 		cleaned := textutil.CleanTitle(title)
