@@ -59,8 +59,8 @@ func Discover(env func(string) string, home string) []Profile {
 		zcodeProfile(env, home),
 		opencodeProfile(env, home),
 		workbuddyProfile(env, home),
-		acpAgentProfile(env, "acpagent", "ACP Agent", "ACP_AGENT_BIN"),
-		acpAgentProfile(env, "acpagent-review", "ACP Agent Review", "ACP_AGENT_REVIEW_BIN"),
+		acpAgentProfile(env, home, "acpagent", "ACP Agent", "ACP_AGENT_BIN", "member", "member"),
+		acpAgentProfile(env, home, "acpagent-review", "ACP Agent Review", "ACP_AGENT_REVIEW_BIN", "reviewer", "review"),
 	}
 }
 
@@ -351,19 +351,24 @@ func workbuddyProfile(env func(string) string, home string) Profile {
 	}
 }
 
-// acpAgentProfile registers the self-hosted acp-agent runtime. It is opt-in
-// only: the launch needs a model endpoint, an absolute --state-dir and a
-// team role (member vs reviewer), so the env var carries the full argv,
-// e.g. `acp-agent acp --role member --state-dir /abs --base-url … --model …`.
-// A bare `acp-agent` on PATH never auto-enables it. The member and reviewer
-// kinds are separate because --role is fixed per process; give each its own
-// --state-dir, since session/list returns every session under that dir and
-// a shared dir would let one kind claim the other's sessions. Sessions
-// persist on session/new, so no lazy warm-up is needed.
-func acpAgentProfile(env func(string) string, kind, label, envVar string) Profile {
+// acpAgentProfile registers the self-hosted acp-agent runtime. The env var
+// carries the full argv and always wins, e.g.
+// `acp-agent acp --role member --state-dir /abs --base-url … --model …`.
+// Without it, auto-discovery needs both an `acp-agent` binary on PATH and a
+// user-level config file (model endpoint and credentials live there); a bare
+// binary alone never enables it. The member and reviewer kinds are separate
+// because --role is fixed per process, and each gets its own absolute
+// --state-dir: session/list returns every session under that dir, so a
+// shared dir would let one kind claim the other's sessions, and the native
+// history reader only accepts an absolute path. Sessions persist on
+// session/new, so no lazy warm-up is needed.
+func acpAgentProfile(env func(string) string, home, kind, label, envVar, role, stateSubdir string) Profile {
 	var argv []string
 	if command := env(envVar); command != "" {
 		argv = SplitArgv(command)
+	} else if executable := lookupPath("acp-agent"); executable != "" && acpAgentConfigExists(env, home) {
+		stateDir := filepath.Join(home, ".local", "share", "mobile-bridge", "acp-agent", stateSubdir)
+		argv = []string{executable, "acp", "--role", role, "--state-dir", stateDir}
 	}
 	return Profile{
 		Kind: kind, Label: label,
@@ -374,6 +379,23 @@ func acpAgentProfile(env func(string) string, kind, label, envVar string) Profil
 		EffortMap:   map[string]string{"none": "off", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh", "ultra": "xhigh"},
 		SteerMethod: "_session/steering",
 	}
+}
+
+// acpAgentConfigExists mirrors acp-agent's own config lookup minus the
+// CWD-relative ./acp-agent.json (the gateway's cwd is not the user's
+// project): ACP_AGENT_CONFIG, else $XDG_CONFIG_HOME/acp-agent/config.json,
+// else ~/.config/acp-agent/config.json.
+func acpAgentConfigExists(env func(string) string, home string) bool {
+	path := env("ACP_AGENT_CONFIG")
+	if path == "" {
+		configHome := env("XDG_CONFIG_HOME")
+		if configHome == "" {
+			configHome = filepath.Join(home, ".config")
+		}
+		path = filepath.Join(configHome, "acp-agent", "config.json")
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // wrapperArgv mirrors the zcode/claude/dsh discovery: env override, then a

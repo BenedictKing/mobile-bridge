@@ -18,7 +18,7 @@
 
 ### 支持的 Agent 与 ACP 接入
 
-内置支持 **Codex、Kimi、MiniMax mcode、Claude Code、DeepSeek Harness、ZCode、OpenCode、WorkBuddy（CodeBuddy）**，也可显式配置自定义 **acp-agent**。八类内置 Agent 共用会话列表、历史、发送、审批、中断、排队和通知界面；差异能力按下表展示，完整协议约束以 [ARCHITECTURE 能力矩阵](ARCHITECTURE.md#能力矩阵)为准。
+内置支持 **Codex、Kimi、MiniMax mcode、Claude Code、DeepSeek Harness、ZCode、OpenCode、WorkBuddy（CodeBuddy）**，也可接入自建的 **acp-agent**（装好并写好配置文件即自动发现）。八类内置 Agent 共用会话列表、历史、发送、审批、中断、排队和通知界面；差异能力按下表展示，完整协议约束以 [ARCHITECTURE 能力矩阵](ARCHITECTURE.md#能力矩阵)为准。
 
 | Agent | 接入方式 | 差异化能力 | 重要边界 |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@
 | ZCode | ACP 包装层 | 动态模型档位、Plan、托管 Goal、账号池与重置卡 | 不支持 steer 和 Skill 选择 |
 | OpenCode | CLI 自带 ACP | 模型变体、Plan、斜杠命令 Skill、托管 Goal | 不支持 steer / Fast；Skill 每次一条 |
 | WorkBuddy（CodeBuddy） | `codebuddy --acp` | 新建会话、托管 Goal、账号池 | 模型、Plan、分支等部分能力尚未验证 |
-| 自定义 acp-agent | 显式 `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | 独立执行成员与审核成员 | 不参与 auto 探测；角色使用独立状态目录，不建议担任团队 Lead |
+| 自定义 acp-agent | PATH 上的 `acp-agent` + 用户配置文件，或显式 `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | 独立执行成员与审核成员 | 角色使用独立状态目录，不建议担任团队 Lead |
 
 安装、登录、环境变量、Agent Host 和账号池操作见[多 Agent 使用说明](#multi-agent)。“已接入”不等于所有客户端都具有原生桌面控制或相同能力；未验证项目不会按已支持宣传。
 
@@ -309,7 +309,7 @@ GATEWAY_AGENTS=codex,kimi,mcode,claude,dsh,zcode,opencode,workbuddy make serve
 
 前提是对应 CLI 已安装并位于 PATH（`kimi` / `mcode` / `npm`，Claude 经 `@agentclientprotocol/claude-agent-acp` 包装层接入，可用 `CLAUDE_ACP_BIN` 环境变量指定其他启动命令；DeepSeek 经 `@openma/deepseek-harness-acp` 包装层接入，可用 `DSH_ACP_BIN` 指定启动命令；ZCode 经 `zcode-acp-server` 包装层接入，可用 `ZCODE_ACP_BIN` 指定启动命令，凭据取自 `~/.zcode`，包装层需要 Node.js 22+；OpenCode 自带 ACP 子命令，经 `opencode acp` 接入，可用 `OPENCODE_BIN` 指定其他启动命令，须先用 `opencode auth login` 登录；WorkBuddy 经 `codebuddy --acp` 接入，可用 `CODEBUDDY_BIN` 指定 CLI 路径），且已完成各自登录（dsh 用 `dsh-acp login` 或 `DEEPSEEK_API_KEY` 环境变量；ZCode 在桌面 App 或 CLI 登录即可；WorkBuddy 在 WorkBuddy 桌面 App 或 CLI 登录即可）。网关会在进程内启动这些 Agent 的子进程，网页会话列表为每条会话标注所属 Agent；列表、历史、发送、审批、中断、排队与通知在多 Agent 间一致。补充当前任务、Skill、Fast 模式等能力按 Agent 支持情况自动隐藏；Goal 的 provider 分流见 `ARCHITECTURE.md` 的能力矩阵。新建聊天时 Agent 与项目两级独立选择，指向同一目录的项目跨 Agent 自动去重，也可以把一个 Agent 已有的本机项目目录交给另一个 Agent 创建会话。
 
-自建的 acp-agent 运行时只在显式配置后启用（`auto` 不会探测它），分执行成员 `acpagent` 与审核成员 `acpagent-review` 两个类型，因为角色由启动参数固定。环境变量给出完整启动命令；`--state-dir` 必须是绝对路径，且两个类型各用一个目录（共用时双方的 `session/list` 会列出对方会话）；团队任务建议调大默认的 40 次请求、30 分钟预算；模型凭据从 `--api-key-env` 指定的变量读取（默认 `MODEL_API_KEY`）。不建议让它担任团队 Lead。
+自建的 acp-agent 运行时分执行成员 `acpagent` 与审核成员 `acpagent-review` 两个类型，因为角色由启动参数固定。`auto` 只在 PATH 上有 `acp-agent` 且存在用户级配置文件（`ACP_AGENT_CONFIG` 指定的文件，否则 `$XDG_CONFIG_HOME/acp-agent/config.json`，未设时为 `~/.config/acp-agent/config.json`；模型端点与凭据写在其中）时启用它，两个类型分别以 `acp-agent acp --role member|reviewer --state-dir ~/.local/share/mobile-bridge/acp-agent/{member,review}` 启动；只装了二进制不会启用。请求次数与时长预算也写进配置文件（`budget.maxRequests` / `budget.maxDurationMs`）。需要自定义启动参数时，用环境变量给出完整启动命令（优先于自动发现）；`--state-dir` 必须是绝对路径，且两个类型各用一个目录（共用时双方的 `session/list` 会列出对方会话）；团队任务建议调大默认的 40 次请求、30 分钟预算；模型凭据从 `--api-key-env` 指定的变量读取（默认 `MODEL_API_KEY`）。不建议让它担任团队 Lead。
 
 ```sh
 ACP_AGENT_BIN='acp-agent acp --role member --state-dir /abs/acp-agent/member --base-url https://… --model MODEL_ID --max-requests 200 --max-duration-minutes 120' \

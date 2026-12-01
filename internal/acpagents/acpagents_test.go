@@ -68,24 +68,26 @@ func TestParseKinds(t *testing.T) {
 	}
 }
 
-func TestAcpAgentProfilesAreOptIn(t *testing.T) {
-	byKind := func(env func(string) string) map[string]Profile {
-		profiles := map[string]Profile{}
-		for _, profile := range Discover(env, t.TempDir()) {
-			profiles[profile.Kind] = profile
-		}
-		return profiles
+func acpAgentProfilesByKind(env func(string) string, home string) map[string]Profile {
+	profiles := map[string]Profile{}
+	for _, profile := range Discover(env, home) {
+		profiles[profile.Kind] = profile
 	}
+	return profiles
+}
+
+func TestAcpAgentProfilesEnvOverride(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	for _, kind := range []string{"acpagent", "acpagent-review"} {
-		if command := byKind(emptyEnv)[kind].Command; command != nil {
-			t.Fatalf("%s enabled without env: %v", kind, command)
+		if command := acpAgentProfilesByKind(emptyEnv, t.TempDir())[kind].Command; command != nil {
+			t.Fatalf("%s enabled without env, binary or config: %v", kind, command)
 		}
 	}
 	env := map[string]string{
 		"ACP_AGENT_BIN":        `acp-agent acp --role member --state-dir "/data/acp agent"`,
 		"ACP_AGENT_REVIEW_BIN": "acp-agent acp --role reviewer",
 	}
-	profiles := byKind(func(key string) string { return env[key] })
+	profiles := acpAgentProfilesByKind(func(key string) string { return env[key] }, t.TempDir())
 	member := profiles["acpagent"]
 	if len(member.Command) != 6 || member.Command[5] != "/data/acp agent" {
 		t.Fatalf("member argv=%v", member.Command)
@@ -95,6 +97,78 @@ func TestAcpAgentProfilesAreOptIn(t *testing.T) {
 	}
 	if review := profiles["acpagent-review"]; len(review.Command) != 4 || review.Command[3] != "reviewer" {
 		t.Fatalf("review argv=%v", review.Command)
+	}
+}
+
+func TestAcpAgentAutoDiscovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PATH fixture uses a bare executable name")
+	}
+	bin := t.TempDir()
+	executable := filepath.Join(bin, "acp-agent")
+	writeExecutableFixture(t, executable)
+	t.Setenv("PATH", bin)
+	writeConfig := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"baseUrl":"https://example.invalid","model":"m"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Binary alone: no endpoint config, so neither kind auto-enables.
+	if command := acpAgentProfilesByKind(emptyEnv, t.TempDir())["acpagent"].Command; command != nil {
+		t.Fatalf("enabled without config: %v", command)
+	}
+
+	// Default ~/.config location: both roles, separate absolute state dirs.
+	home := t.TempDir()
+	writeConfig(filepath.Join(home, ".config", "acp-agent", "config.json"))
+	profiles := acpAgentProfilesByKind(emptyEnv, home)
+	stateRoot := filepath.Join(home, ".local", "share", "mobile-bridge", "acp-agent")
+	for kind, want := range map[string][]string{
+		"acpagent":        {executable, "acp", "--role", "member", "--state-dir", filepath.Join(stateRoot, "member")},
+		"acpagent-review": {executable, "acp", "--role", "reviewer", "--state-dir", filepath.Join(stateRoot, "review")},
+	} {
+		got := profiles[kind].Command
+		if len(got) != len(want) {
+			t.Fatalf("%s argv=%v want %v", kind, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s argv=%v want %v", kind, got, want)
+			}
+		}
+		if NewAgentHistory(got) == nil {
+			t.Fatalf("%s argv has no usable --state-dir: %v", kind, got)
+		}
+	}
+
+	// XDG_CONFIG_HOME replaces ~/.config, and ACP_AGENT_CONFIG replaces both.
+	xdg := t.TempDir()
+	writeConfig(filepath.Join(xdg, "acp-agent", "config.json"))
+	explicit := filepath.Join(t.TempDir(), "custom.json")
+	writeConfig(explicit)
+	for name, env := range map[string]map[string]string{
+		"xdg":             {"XDG_CONFIG_HOME": xdg},
+		"explicit config": {"ACP_AGENT_CONFIG": explicit, "XDG_CONFIG_HOME": t.TempDir()},
+	} {
+		lookup := func(key string) string { return env[key] }
+		if command := acpAgentProfilesByKind(lookup, t.TempDir())["acpagent"].Command; command == nil {
+			t.Fatalf("%s: not discovered", name)
+		}
+	}
+	missing := map[string]string{"ACP_AGENT_CONFIG": filepath.Join(t.TempDir(), "missing.json")}
+	if command := acpAgentProfilesByKind(func(key string) string { return missing[key] }, home)["acpagent"].Command; command != nil {
+		t.Fatalf("missing ACP_AGENT_CONFIG fell back to ~/.config: %v", command)
+	}
+
+	// An explicit env argv still wins over discovery.
+	override := map[string]string{"ACP_AGENT_BIN": "custom acp --role member"}
+	if command := acpAgentProfilesByKind(func(key string) string { return override[key] }, home)["acpagent"].Command; len(command) != 4 || command[0] != "custom" {
+		t.Fatalf("env override lost: %v", command)
 	}
 }
 

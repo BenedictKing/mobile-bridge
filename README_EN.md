@@ -18,7 +18,7 @@ The phone and desktop use the same chat. Read replies, send messages, choose mod
 
 ### Supported agents and ACP runtimes
 
-Built-in support covers **Codex, Kimi, MiniMax mcode, Claude Code, DeepSeek Harness, ZCode, OpenCode and WorkBuddy (CodeBuddy)**; a custom **acp-agent** runtime can also be configured explicitly. All eight built-in agents share the chat list, history, sending, approvals, interruption, queues and notifications. Their differences are shown below; the authoritative protocol details remain in the [ARCHITECTURE capability matrix](ARCHITECTURE.md#能力矩阵).
+Built-in support covers **Codex, Kimi, MiniMax mcode, Claude Code, DeepSeek Harness, ZCode, OpenCode and WorkBuddy (CodeBuddy)**; a self-hosted **acp-agent** runtime is auto-discovered once installed with a config file. All eight built-in agents share the chat list, history, sending, approvals, interruption, queues and notifications. Their differences are shown below; the authoritative protocol details remain in the [ARCHITECTURE capability matrix](ARCHITECTURE.md#能力矩阵).
 
 | Agent | Connection | Distinctive capabilities | Important boundary |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ Built-in support covers **Codex, Kimi, MiniMax mcode, Claude Code, DeepSeek Harn
 | ZCode | ACP wrapper | Dynamic model options, Plan, managed Goal, account pool and reset credits | No steering or Skill picker |
 | OpenCode | Native CLI ACP | Model variants, Plan, slash-command Skills, managed Goal | No steering / Fast; one Skill per message |
 | WorkBuddy (CodeBuddy) | `codebuddy --acp` | New chats, managed Goal, account pool | Some model, Plan and branch capabilities remain unverified |
-| Custom acp-agent | Explicit `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | Separate execution and review members | Excluded from auto-discovery; roles need separate state directories and are not recommended as team leads |
+| Custom acp-agent | `acp-agent` on PATH + user config file, or explicit `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | Separate execution and review members | Roles use separate state directories; not recommended as team leads |
 
 See [Multiple agents](#multiple-agents-source-runs) for installation, sign-in, environment variables, Agent Host and account-pool operations. Integration does not imply native desktop control or identical capabilities; unverified features are not presented as supported.
 
