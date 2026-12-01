@@ -94,6 +94,29 @@ func TestTerminalToolCallFoldsIntoUniquePendingCall(t *testing.T) {
 	}
 }
 
+// 子 Agent 正文是任务 prompt；终态 tool_call 用新事件 id 上报时仍按 prompt
+// 折叠进唯一的在途行，不产生重复子 Agent。
+func TestTerminalSubagentCallFoldsIntoUniquePendingCall(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("写剧本")
+	input := `{"description":"写剧本","prompt":"第一行\n\n第二行","subagent_type":"general-purpose"}`
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"event-start","title":"Agent","status":"in_progress","rawInput":`+input+`}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"event-result","title":"Agent","status":"completed","rawInput":`+input+`,"content":[{"type":"text","text":"已完成"}]}`))
+
+	turn := view.Turns[0]
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	if len(messages.Items) != 2 {
+		t.Fatalf("user + folded subagent rows = %d, want 2: %s", len(messages.Items), jsoncompat.EncodeCompact(turn))
+	}
+	message, _ := messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("status") != "completed" || message.MustGet("output") != "已完成" ||
+		message.MustGet("text") != "第一行\n\n第二行" {
+		t.Fatalf("终态子 Agent 调用应更新在途行: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
 func TestToolCallUsesDescriptionAsTitleAndKeepsCommand(t *testing.T) {
 	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
 	view.BeginTurn("检查测试")
@@ -206,6 +229,24 @@ func TestToolCallPreservesStructuredExecuteKind(t *testing.T) {
 		`{"sessionUpdate":"tool_call_update","toolCallId":"call-execute","kind":"execute","status":"completed"}`))
 	if message.MustGet("toolKind") != "execute" || message.MustGet("status") != "completed" {
 		t.Fatalf("更新后工具类型与状态应保留: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+func TestSubagentTextIsPromptRatherThanRawInputJSON(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("写剧本")
+	input := `{"description":"写剧本","prompt":"第一行\n第二行","subagent_type":"general-purpose"}`
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Agent","status":"in_progress","rawInput":`+input+`}`))
+	messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	message, _ := messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("text") != "第一行\n第二行" {
+		t.Fatalf("子 Agent 正文应为任务 prompt 而非入参 JSON: %s", jsoncompat.EncodeCompact(message))
+	}
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","rawInput":`+input+`,"content":"启动回执"}`))
+	if message.MustGet("text") != "第一行\n第二行" || message.MustGet("output") != "启动回执" {
+		t.Fatalf("更新后正文仍应为 prompt，结果为工具输出: %s", jsoncompat.EncodeCompact(message))
 	}
 }
 

@@ -190,6 +190,10 @@ const subagentLabel=row=>{
   else if(row.status)label+=' · '+timelineText('状态待同步');
   return label;
 };
+// 异步子 Agent 的启动回执是写给模型看的内部元数据（agentId、transcript 路径、
+// 后台通知说明），不是用户要读的结果。折叠预览跳过这些行；展开正文仍是原文。
+const SUBAGENT_INTERNAL_LINE=/^(?:Async agent launched successfully|agentId:|output_file:|The agent is working in the background|Do not duplicate this agent's work|Do NOT Read or tail this file)/;
+const subagentRest=text=>String(text||'').split('\n').filter(line=>!SUBAGENT_INTERNAL_LINE.test(line.trimStart())).join('\n').replace(/\n{3,}/g,'\n\n').trim();
 const subagentPreview=(row,text)=>{
   const full=String(text||''),source=String(row.subagentPrompt||'');
   let index=source?full.indexOf(source):-1,partial=false;
@@ -197,10 +201,10 @@ const subagentPreview=(row,text)=>{
     index=full.indexOf(source.slice(0,Math.min(32,source.length)));
     partial=index>=0&&source.startsWith(full.slice(index));
   }
-  if(index<0||!partial&&full.slice(index,index+source.length)!==source)return{prompt:'',rest:full};
+  if(index<0||!partial&&full.slice(index,index+source.length)!==source)return{prompt:'',rest:subagentRest(full)};
   const before=full.slice(0,index).trimEnd(),after=partial?'':full.slice(index+source.length).trimStart();
   const flattened=source.trim().replace(/\s+/g,' '),chars=[...flattened];
-  return{prompt:chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:before+(before&&after?'\n\n':'')+after};
+  return{prompt:chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:subagentRest(before+(before&&after?'\n\n':'')+after)};
 };
 
 // Heading label for one row; plan rows surface live completion counts.

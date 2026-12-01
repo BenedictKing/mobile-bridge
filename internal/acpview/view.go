@@ -456,6 +456,17 @@ func isSubagentCall(metadata *jsoncompat.Object) bool {
 	return jsoncompat.Truthy(metadata.MustGet("subagentDescription")) && jsoncompat.Truthy(metadata.MustGet("subagentPrompt"))
 }
 
+// subagentText 用子 Agent 的任务正文替代工具入参 JSON。description 已经在
+// 标题里，原始参数只会让正文变成一整段噪声（还会被 CommandSummary 截断），
+// 前端的折叠预览也正是靠 prompt 与正文对齐来收起任务部分的。
+func subagentText(metadata *jsoncompat.Object) string {
+	if !isSubagentCall(metadata) {
+		return ""
+	}
+	prompt, _ := metadata.MustGet("subagentPrompt").(string)
+	return prompt
+}
+
 func orArray(list *jsoncompat.Array) *jsoncompat.Array {
 	if list == nil {
 		return &jsoncompat.Array{}
@@ -538,16 +549,25 @@ func (v *View) foldTerminalToolCall(callID string, update *jsoncompat.Object) bo
 	metadata := SubagentMeta(update.MustGet("rawInput"), "")
 	description, _ := metadata.MustGet("subagentDescription").(string)
 	command := CommandSummary(update.MustGet("rawInput"))
+	prompt := subagentText(metadata)
 	turn := v.currentTurn()
-	if description == "" || command == "" || turn == nil {
+	if description == "" || command == "" && prompt == "" || turn == nil {
 		return false
 	}
 	var pending *jsoncompat.Object
 	for _, item := range messages(turn).Items {
 		message := obj(item)
 		if message == nil || message.MustGet("status") != "inProgress" ||
-			message.MustGet("subagentDescription") != description ||
-			toolCommandText(message.MustGet("text")) != command {
+			message.MustGet("subagentDescription") != description {
+			continue
+		}
+		// 与 apply 的正文取值保持一致：子 Agent 正文是完整任务 prompt，
+		// 命令正文仍按首个空行截断比较。
+		if prompt != "" {
+			if message.MustGet("text") != prompt {
+				continue
+			}
+		} else if toolCommandText(message.MustGet("text")) != command {
 			continue
 		}
 		if pending != nil {
@@ -656,6 +676,9 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		if text == "" {
 			text = CommandSummary(update.MustGet("rawInput"))
 		}
+		if prompt := subagentText(metadata); prompt != "" {
+			text = prompt
+		}
 		message.Set("text", text)
 		output := flattenContentText(update.MustGet("content"))
 		if question {
@@ -717,6 +740,9 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 			if command := CommandSummary(update.MustGet("rawInput")); command != "" {
 				message.Set("text", command)
 			}
+		}
+		if prompt := subagentText(message); prompt != "" {
+			message.Set("text", prompt)
 		}
 		if v.questionTools[callID] {
 			message.Set("output", "")

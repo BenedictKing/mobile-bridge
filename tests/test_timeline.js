@@ -828,6 +828,31 @@ test('collapsed subagents shorten only the prompt and keep all other content',()
   timeline.dispose();
 });
 
+test('collapsed subagents hide the async launch receipt but keep real results',()=>{
+  const{timeline}=setup();
+  const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',
+    "agentId: a0576d1ffb8675a1d (internal ID - do not mention to user.)",
+    'The agent is working in the background. You will be notified automatically when it completes.',
+    "Do not duplicate this agent's work — avoid working with the same files or topics it is using.",
+    'output_file: /private/tmp/tasks/a0576d1ffb8675a1d.output',
+    'Do NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript.'].join('\n');
+  const prompt='写剧本\n'+ '补充要求'.repeat(30);
+  const row={key:'async',role:'activity',kind:'subagent',title:'子 Agent · 写剧本',status:'open',subagentPrompt:prompt,text:prompt+'\n\n'+receipt,version:'v1'};
+  const node=timeline.renderRow(row,false),preview=node.children[1];
+  assert.equal(preview.children[0].hidden,false);assert.equal([...preview.children[0].textContent].length,81);
+  assert.equal(preview.children[1].hidden,true,'启动回执整体是内部元数据，折叠预览不再展示');
+  assert.equal(node.children[2].textContent,row.text,'展开正文保留完整 prompt 与回执');
+
+  const withResult=timeline.renderRow({...row,key:'done',status:'closed',text:prompt+'\n\n'+receipt+'\n\n剧本已完成'},false);
+  assert.equal(withResult.children[1].children[1].hidden,false);
+  assert.equal(withResult.children[1].children[1].textContent,'剧本已完成');
+
+  const orphan=timeline.renderRow({...row,key:'orphan',subagentPrompt:undefined,text:receipt},false);
+  assert.equal(orphan.children[1].children[0].hidden,true);
+  assert.equal(orphan.children[1].children[1].hidden,true);
+  timeline.dispose();
+});
+
 test('expanding a subagent group loads complete non-prompt content on demand',async()=>{
   const requests=[],full='[任务]\n提示\n\n[Agent]\n'+'完整结果'.repeat(80);
   const{timeline}=setup({request:async url=>{requests.push(url);return{version:'v1',offset:0,next:null,text:full};}});timeline.fillRecent=()=>{};
