@@ -1,3 +1,9 @@
+## 移除独立待处理列表（2026-11-29，本地验证）
+
+- 删除侧栏“待处理”入口、数字徽标、汇总弹窗及专用 `web/inbox.js`，同步移除 `/api/inbox`、活动响应的 `inboxCount`、静态资源注册和演示站快照。会话列表的“待确认”状态、系统通知与原会话审批卡片保持不变。
+- `npm run check:web` 通过（507 项 Web 测试、2 项脚本测试、类型检查及演示站一致性）；`go test -count=1 ./internal/httpd` 与对应 race 检查通过；`make conformance` 的 27 条 HTTP 合约全部匹配。合约基线同时补齐了既有 `hiddenCwds` 响应字段。
+- `make check` 已完成 Go build 与 vet，但全量测试被 `TestClaudeTranscriptFollowsExternalUpdatesAfterAttach` 阻断；该用例单独复跑及在未修改 `HEAD` 的归档副本中均同样失败，属于既有问题，本次未改动其实现。未重启真实网关。
+
 ## 会话恢复、通知与工具结果（2026-11-29，隔离验证）
 
 - Codex 保存转录中的工具返回通过 HTTP 时间线与详情接口回放。Chromium 展开两条缺少可配对调用的结果，显示工具名、页面返回值和快照文本。带关联 ID 的正常调用仍只有一行。

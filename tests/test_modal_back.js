@@ -96,7 +96,7 @@ test('a busy dialog that refuses cancel stays open and keeps its entry',async()=
 test('navigating from a dialog keeps the new route and skips the dead entry later',async()=>{
   reset('/');
   const dialog=new HTMLDialogElement();dialog.showModal();
-  // 如待处理列表：先关弹窗，同步压入聊天路由，close 事件随后才到。
+  // 先关弹窗，同步压入聊天路由，close 事件随后才到。
   dialog.close();history.pushState(null,'','/#chat');
   await settle();
   assert.equal(history.entries[history.index].url,'/#chat');
