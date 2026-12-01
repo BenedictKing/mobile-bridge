@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/BenedictKing/mobile-bridge/internal/claude"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -120,14 +121,20 @@ func ReferencePath(value, cwd string) string {
 var remoteScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
 // Roots lists the directories artifacts may live in for one session: the
-// agent visualization directories that exist on this machine plus the cwd.
+// agent visualization directories that exist on this machine, Claude Code's
+// auto-memory directory for this cwd (its own notes, linked in replies), plus
+// the cwd.
 func Roots(cwd string) []string {
 	roots := []string{}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, candidate := range []string{
 			filepath.Join(home, ".zcode", "v2", "visualizations"),
 			filepath.Join(home, ".codex", "visualizations"),
+			claude.MemoryDir(claude.ProjectsRoot(os.Getenv, home), cwd),
 		} {
+			if candidate == "" {
+				continue
+			}
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 				roots = append(roots, Identity(candidate))
 			}

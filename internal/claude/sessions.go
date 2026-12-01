@@ -29,6 +29,34 @@ func ProjectsRoot(env func(string) string, home string) string {
 	return filepath.Join(home, ".claude", "projects")
 }
 
+// maxProjectSlug mirrors Claude Code's sanitizePath limit: longer slugs get a
+// hash suffix the gateway cannot reproduce, so those cwds have no memory dir.
+const maxProjectSlug = 200
+
+// MemoryDir is Claude Code's auto-memory directory for one cwd:
+// <root>/<cwd with every non-alphanumeric UTF-16 unit replaced by '-'>/memory
+// (the CLI's JavaScript replace counts astral runes as two units).
+func MemoryDir(root, cwd string) string {
+	if root == "" || cwd == "" {
+		return ""
+	}
+	var slug strings.Builder
+	for _, r := range cwd {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			slug.WriteRune(r)
+		case r > 0xFFFF:
+			slug.WriteString("--")
+		default:
+			slug.WriteByte('-')
+		}
+	}
+	if slug.Len() > maxProjectSlug {
+		return ""
+	}
+	return filepath.Join(root, slug.String(), "memory")
+}
+
 // indexTTL bounds how long one session-id → transcript map serves lookups
 // before the project directories are re-enumerated. A list refresh asks for
 // every row in one burst; the TTL keeps that at a single readdir pass.

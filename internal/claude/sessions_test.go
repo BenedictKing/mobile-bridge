@@ -113,3 +113,20 @@ func TestProjectsRoot(t *testing.T) {
 		t.Fatalf("ProjectsRoot=%q want the home default", got)
 	}
 }
+
+func TestMemoryDir(t *testing.T) {
+	root := "/home/u/.claude/projects"
+	cases := map[string]string{
+		"/Users/petaflops/works/quant-trading/trading-systems/ai-trader": root + "/-Users-petaflops-works-quant-trading-trading-systems-ai-trader/memory",
+		"/srv/my_app.v2":               root + "/-srv-my-app-v2/memory",
+		"/srv/项目":                      root + "/-srv---/memory",
+		"/srv/\U0001F600":              root + "/-srv---/memory",
+		"":                             "",
+		"/" + strings.Repeat("a", 200): "",
+	}
+	for cwd, want := range cases {
+		if got := MemoryDir(root, cwd); got != filepath.FromSlash(want) && !(want == "" && got == "") {
+			t.Errorf("MemoryDir(%q)=%q want %q", cwd, got, want)
+		}
+	}
+}

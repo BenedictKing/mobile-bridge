@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/BenedictKing/mobile-bridge/internal/claude"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -332,5 +333,28 @@ func TestServeType(t *testing.T) {
 	}
 	if serve := ServeType("app.apk", nil); serve.Mime != "application/vnd.android.package-archive" {
 		t.Fatalf("apk serve: %+v", serve)
+	}
+}
+
+func TestCollectClaudeMemoryNotes(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	cwd := filepath.Join(t.TempDir(), "ai-trader")
+	writeFile(t, filepath.Join(cwd, "app.py"), []byte("x"))
+	note := filepath.Join(claude.MemoryDir(filepath.Join(config, "projects"), Identity(cwd)), "deploy.md")
+	writeFile(t, note, []byte("note"))
+	other := filepath.Join(config, "projects", "-other", "memory", "secret.md")
+	writeFile(t, other, []byte("secret"))
+
+	view := viewWithAgentText(t, "- [app.py](app.py)\n- [deploy.md]("+note+")\n- [secret.md]("+other+")")
+	files := Collect(view, Identity(cwd))
+	if _, ok := files[ID(note)]; !ok {
+		t.Fatalf("own memory note dropped: %+v", files)
+	}
+	if _, ok := files[ID(other)]; ok {
+		t.Fatal("another project's memory leaked")
+	}
+	if len(files) != 2 {
+		t.Fatalf("files=%d want 2: %+v", len(files), files)
 	}
 }
