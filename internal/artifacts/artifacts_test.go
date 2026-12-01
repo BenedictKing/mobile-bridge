@@ -290,8 +290,25 @@ func TestCollectAPKMetadataAndLimit(t *testing.T) {
 	if first.MustGet("size") != entry.Size || first.MustGet("modifiedAt") != entry.ModTime {
 		t.Fatalf("apk payload=%v", first)
 	}
-	if FileLimit(apk) != MaxAPKFile || FileLimit(filepath.Join(root, "big.zip")) != MaxFile {
+	if FileLimit(apk) != MaxStreamFile || FileLimit(filepath.Join(root, "big.zip")) != MaxFile {
 		t.Fatal("artifact limits are not extension-specific")
+	}
+}
+
+// Videos above MaxFile still link: they stream from disk like APKs.
+func TestCollectLargeVideoUsesStreamLimit(t *testing.T) {
+	root := t.TempDir()
+	video := filepath.Join(root, "final.MP4")
+	writeFile(t, video, nil)
+	if err := os.Truncate(video, MaxFile+1); err != nil {
+		t.Fatal(err)
+	}
+	files := Collect(viewWithAgentText(t, "[成片](final.MP4)"), root)
+	if entry, ok := files[ID(video)]; !ok || entry.Size != MaxFile+1 || entry.Image {
+		t.Fatalf("video entry=%+v files=%+v", entry, files)
+	}
+	if !IsStreamed(video) || FileLimit(video) != MaxStreamFile || ServeType(video, nil).Mime != "video/mp4" {
+		t.Fatal("video is not served as a streamed mp4")
 	}
 }
 

@@ -18,9 +18,11 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
-// MaxFile bounds regular artifacts; APKs need a larger limit for mobile builds.
+// MaxFile bounds regular artifacts, which are read whole into memory. Streamed
+// artifacts (APKs, videos) are served from disk with Range support, so they
+// get the larger MaxStreamFile bound.
 const MaxFile = 50 * 1024 * 1024
-const MaxAPKFile = 512 * 1024 * 1024
+const MaxStreamFile = 512 * 1024 * 1024
 
 // markdownPath matches image and plain markdown links, angle-bracket targets
 // included: `!?\[[^\]\n]*\]\((?:<target>|target)\)`.
@@ -53,9 +55,25 @@ func IsAPK(path string) bool {
 	return strings.EqualFold(filepath.Ext(path), ".apk")
 }
 
+var videoMimes = map[string]string{
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+	".webm": "video/webm", ".mkv": "video/x-matroska",
+}
+
+func IsVideo(path string) bool {
+	_, ok := videoMimes[strings.ToLower(filepath.Ext(path))]
+	return ok
+}
+
+// IsStreamed reports whether the artifact is served from disk with Range
+// support instead of being buffered in memory.
+func IsStreamed(path string) bool {
+	return IsAPK(path) || IsVideo(path)
+}
+
 func FileLimit(path string) int64 {
-	if IsAPK(path) {
-		return MaxAPKFile
+	if IsStreamed(path) {
+		return MaxStreamFile
 	}
 	return MaxFile
 }
@@ -396,6 +414,9 @@ type Serve struct {
 // same-origin preview entirely.
 func ServeType(path string, data []byte) Serve {
 	if mime := SniffImage(data); mime != "" {
+		return Serve{Mime: mime}
+	}
+	if mime, ok := videoMimes[strings.ToLower(filepath.Ext(path))]; ok {
 		return Serve{Mime: mime}
 	}
 	switch strings.ToLower(filepath.Ext(path)) {

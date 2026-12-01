@@ -303,8 +303,8 @@ func (h *handler) serveWorkspaceArtifact(threadID, id string) {
 		h.fail(http.StatusNotFound, errorBody("文件不存在或不属于此聊天"))
 		return
 	}
-	if artifacts.IsAPK(entry.Path) {
-		h.serveAPK(entry)
+	if artifacts.IsStreamed(entry.Path) {
+		h.serveStream(entry)
 		return
 	}
 	data, _, ok := readServableFile(entry.Path)
@@ -331,7 +331,10 @@ func contentDisposition(disposition, name string) string {
 	return disposition + `; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
 }
 
-func (h *handler) serveAPK(entry artifacts.Entry) {
+// serveStream serves a large artifact (APK, video) straight from disk as a
+// download; http.ServeContent supplies Range and conditional requests so the
+// file is never buffered whole and interrupted transfers can resume.
+func (h *handler) serveStream(entry artifacts.Entry) {
 	file, err := os.Open(entry.Path)
 	if err != nil {
 		h.fail(http.StatusNotFound, errorBody("文件已不可用"))
@@ -339,7 +342,7 @@ func (h *handler) serveAPK(entry artifacts.Entry) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > artifacts.MaxAPKFile {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > artifacts.FileLimit(entry.Path) {
 		h.fail(http.StatusNotFound, errorBody("文件已不可用"))
 		return
 	}
@@ -348,7 +351,7 @@ func (h *handler) serveAPK(entry artifacts.Entry) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("X-Frame-Options", "DENY")
-	header.Set("Content-Type", "application/vnd.android.package-archive")
+	header.Set("Content-Type", artifacts.ServeType(entry.Path, nil).Mime)
 	header.Set("Content-Disposition", contentDisposition("attachment", entry.Name))
 	http.ServeContent(h.writer, h.request, entry.Name, info.ModTime(), file)
 }

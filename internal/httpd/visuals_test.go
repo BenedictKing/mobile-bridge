@@ -45,7 +45,8 @@ for line in sys.stdin:
   with open(os.path.join(CWD,"shot.png"),"wb") as fh: fh.write(PNG)
   with open(os.path.join(CWD,"viz.html"),"w") as fh: fh.write("<html>ok</html>")
   with open(os.path.join(CWD,"app.apk"),"wb") as fh: fh.write(b"apk-binary-content")
-  text="看图 ![截图](shot.png)、[可视化](viz.html) 与 [安装包](app.apk)"
+  with open(os.path.join(CWD,"final.mp4"),"wb") as fh: fh.write(b"mp4-head"); fh.truncate(50*1024*1024+16)
+  text="看图 ![截图](shot.png)、[可视化](viz.html)、[成片](final.mp4) 与 [安装包](app.apk)"
   for project in ["fridge-master","best-workout","unmentioned"]:
    path=os.path.join(OUTSIDE,project,"app-debug.apk")
    os.makedirs(os.path.dirname(path),exist_ok=True)
@@ -126,7 +127,7 @@ func TestVisualResultsEndToEnd(t *testing.T) {
 
 	// files: the markdown references resolve to servable workspace artifacts.
 	files, _ := payload.MustGet("files").(*jsoncompat.Array)
-	var imageID, htmlID, apkID string
+	var imageID, htmlID, apkID, videoID string
 	externalAPKIDs := []string{}
 	for _, item := range files.Items {
 		file, _ := item.(*jsoncompat.Object)
@@ -137,6 +138,8 @@ func TestVisualResultsEndToEnd(t *testing.T) {
 			imageID, _ = file.MustGet("id").(string)
 		} else if reference, _ := file.MustGet("reference").(string); reference == "viz.html" {
 			htmlID, _ = file.MustGet("id").(string)
+		} else if reference, _ := file.MustGet("reference").(string); reference == "final.mp4" {
+			videoID, _ = file.MustGet("id").(string)
 		} else if reference, _ := file.MustGet("reference").(string); reference == "app.apk" {
 			apkID, _ = file.MustGet("id").(string)
 			if file.MustGet("size") == nil || file.MustGet("modifiedAt") == nil {
@@ -147,8 +150,8 @@ func TestVisualResultsEndToEnd(t *testing.T) {
 			externalAPKIDs = append(externalAPKIDs, id)
 		}
 	}
-	if imageID == "" || htmlID == "" || apkID == "" || len(externalAPKIDs) != 2 {
-		t.Fatalf("files incomplete (image=%q html=%q apk=%q): %s", imageID, htmlID, apkID, page.Body.String())
+	if imageID == "" || htmlID == "" || apkID == "" || videoID == "" || len(externalAPKIDs) != 2 {
+		t.Fatalf("files incomplete (image=%q html=%q apk=%q video=%q): %s", imageID, htmlID, apkID, videoID, page.Body.String())
 	}
 
 	// The persisted inline image comes back as a desktopId attachment, and
@@ -222,6 +225,14 @@ func TestVisualResultsEndToEnd(t *testing.T) {
 	if partial.Code != http.StatusPartialContent || partial.Body.String() != "apk-" ||
 		partial.Header().Get("Content-Range") != "bytes 0-3/18" {
 		t.Fatalf("apk range status=%d headers=%v body=%q", partial.Code, partial.Header(), partial.Body.String())
+	}
+	// Videos above the in-memory bound stream from disk with Range support.
+	video := request(http.MethodGet, "/api/sessions/km-visual/files/"+videoID, "", "Range", "bytes=0-7")
+	if video.Code != http.StatusPartialContent || video.Body.String() != "mp4-head" ||
+		video.Header().Get("Content-Type") != "video/mp4" ||
+		video.Header().Get("Content-Range") != "bytes 0-7/52428816" ||
+		video.Header().Get("Content-Disposition") != `attachment; filename="final.mp4"; filename*=UTF-8''final.mp4` {
+		t.Fatalf("video range status=%d headers=%v body=%q", video.Code, video.Header(), video.Body.String())
 	}
 	for _, id := range externalAPKIDs {
 		apk := request(http.MethodGet, "/api/sessions/km-visual/files/"+id, "")
