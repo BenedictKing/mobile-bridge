@@ -128,6 +128,9 @@ serve 参数：
   --ipc-path PATH  桌面 IPC 端点（GATEWAY_IPC_PATH）
   --codex-bin PATH Codex 可执行文件（GATEWAY_CODEX_BIN）
 
+日志：
+  GATEWAY_LOG_FILE          log 输出文件；被删除或替换后自动重建
+
 ACP Host 可选环境变量：
   GATEWAY_ACP_HOST_SOCKET   通用 ACP Host Unix socket
   GATEWAY_ACP_HOST_SOCKETS  按 Agent 映射的 JSON socket 配置
@@ -447,6 +450,9 @@ func configureClaudeTranscript(manager *acpruntime.Manager, root, mediaDir strin
 }
 
 func runGateway(args []string) {
+	if path := os.Getenv("GATEWAY_LOG_FILE"); path != "" {
+		log.SetOutput(openReopeningLog(path, os.Stderr))
+	}
 	if err := applyServeFlags(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		writeUsage(os.Stderr)
@@ -804,6 +810,7 @@ func runGateway(args []string) {
 			continue
 		}
 		manager := acpruntime.NewCommand(profile.Command)
+		manager.Prepare = profile.Prepare
 		manager.Commands = server.Commands
 		manager.HostSocket = hostSockets[profile.Kind]
 		manager.Label = profile.Label
@@ -821,6 +828,18 @@ func runGateway(args []string) {
 		}
 		server.ACPAgents[profile.Kind] = manager
 		enabled = append(enabled, profile.Kind)
+		if profile.Prepare != nil && manager.HostSocket == "" {
+			// Install a missing managed wrapper now so the first chat does
+			// not wait for the download; launches still block on Prepare.
+			go func(kind, path string, prepare func() error) {
+				started := time.Now()
+				if err := prepare(); err != nil {
+					log.Printf("acp wrapper %s: install failed: %v", kind, err)
+					return
+				}
+				log.Printf("acp wrapper %s: ready at %s (%s)", kind, path, time.Since(started).Round(time.Millisecond))
+			}(profile.Kind, profile.Command[0], profile.Prepare)
+		}
 		if profile.Kind == "zcode" {
 			// Real launches (auto-discovered, not env-forced argv) keep the
 			// coding-plan key slot healed, mirroring zcode.py's

@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -112,10 +114,38 @@ func Start(argv []string) (*Process, error) {
 	if err := process.cmd.Start(); err != nil {
 		return nil, &Error{Message: fmt.Sprintf("无法启动 Agent 进程：%s", err), Kind: KindUnavailable}
 	}
-	// Drain stderr so a chatty agent cannot block.
-	go func() { _, _ = io.Copy(io.Discard, stderr) }()
+	pid, name := process.cmd.Process.Pid, filepath.Base(argv[0])
+	log.Printf("acp process %s pid=%d started", name, pid)
+	// Drain stderr so a chatty agent cannot block; keep only its tail, which
+	// is logged when the process exits (stderr EOF) for post-mortem diagnosis.
+	go func() {
+		output := drainTail(stderr, stderrTailBytes)
+		if output != "" {
+			log.Printf("acp process %s pid=%d exited; stderr tail:\n%s", name, pid, output)
+		} else {
+			log.Printf("acp process %s pid=%d exited", name, pid)
+		}
+	}()
 	go process.readLoop()
 	return process, nil
+}
+
+const stderrTailBytes = 2048
+
+// drainTail reads reader to EOF and returns at most limit trailing bytes.
+func drainTail(reader io.Reader, limit int) string {
+	tail := make([]byte, 0, limit)
+	chunk := make([]byte, 4096)
+	for {
+		n, err := reader.Read(chunk)
+		tail = append(tail, chunk[:n]...)
+		if len(tail) > limit {
+			tail = append(tail[:0], tail[len(tail)-limit:]...)
+		}
+		if err != nil {
+			return strings.TrimSpace(string(tail))
+		}
+	}
 }
 
 // StartSocket connects to an external ACP host. The host owns the agent

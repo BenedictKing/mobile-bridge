@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -253,6 +254,7 @@ type handler struct {
 	writer          http.ResponseWriter
 	request         *http.Request
 	closeConnection bool
+	failure         string // error text of the last fail(), for the operation log
 }
 
 // trackedWriter remembers whether the handler already committed a status or
@@ -260,15 +262,22 @@ type handler struct {
 // Flush keeps SSE (which type-asserts http.Flusher) working through it.
 type trackedWriter struct {
 	http.ResponseWriter
-	wrote bool
+	wrote  bool
+	status int
 }
 
 func (w *trackedWriter) WriteHeader(status int) {
+	if !w.wrote {
+		w.status = status
+	}
 	w.wrote = true
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *trackedWriter) Write(body []byte) (int, error) {
+	if !w.wrote {
+		w.status = http.StatusOK
+	}
 	w.wrote = true
 	return w.ResponseWriter.Write(body)
 }
@@ -315,10 +324,30 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if h.handleDirectPreflight() {
 		return
 	}
+	started := time.Now()
 	h.handleMethod(request.Method == http.MethodPost)
 	if h.closeConnection {
 		writer.Header().Set("Connection", "close")
 	}
+	logOperation(request, tracked.status, h.failure, started)
+}
+
+// quietOperations are background POSTs too frequent for the operation log.
+var quietOperations = map[string]bool{"/api/activity": true}
+
+// logOperation records each write request (method, path, status, latency and
+// the error shown to the user) so the steps behind a reported failure can be
+// reconstructed from the gateway log. Bodies and queries are never logged.
+func logOperation(request *http.Request, status int, failure string, started time.Time) {
+	if request.Method != http.MethodPost || quietOperations[request.URL.Path] {
+		return
+	}
+	line := fmt.Sprintf("op %s %s status=%d took=%s", request.Method, request.URL.Path, status,
+		time.Since(started).Round(time.Millisecond))
+	if failure != "" {
+		line += fmt.Sprintf(" err=%q", failure)
+	}
+	log.Print(line)
 }
 
 // output mirrors BaseHTTPRequestHandler.output: serialize with json.dumps
@@ -392,6 +421,9 @@ func errorBody(message string) *jsoncompat.Object {
 }
 
 func (h *handler) fail(status int, body *jsoncompat.Object) {
+	if body != nil {
+		h.failure, _ = body.MustGet("error").(string)
+	}
 	h.closeConnection = true
 	h.output(status, body, contentTypeJSON, "")
 }
@@ -478,7 +510,6 @@ var staticRoutes = map[string]staticRoute{
 	"/timeline.js":                {"timeline.js", "text/javascript; charset=utf-8"},
 	"/selection.js":               {"selection.js", "text/javascript; charset=utf-8"},
 	"/plan-review.js":             {"plan-review.js", "text/javascript; charset=utf-8"},
-	"/inbox.js":                   {"inbox.js", "text/javascript; charset=utf-8"},
 	"/diff.js":                    {"diff.js", "text/javascript; charset=utf-8"},
 	"/transport.js":               {"transport.js", "text/javascript; charset=utf-8"},
 	"/connection.js":              {"connection.js", "text/javascript; charset=utf-8"},
@@ -687,6 +718,7 @@ func (h *handler) handleMethod(write bool) {
 		}
 		// Idempotency ledger: the same phone request retried after a network
 		// hiccup must return the same chat, never a duplicate.
+		started := time.Now()
 		ledger := h.server.Creations
 		if ledger != nil {
 			entry, claimed, claimErr := ledger.begin(requestID, &creationEntry{Agent: agent, Project: project, Title: title,
@@ -703,12 +735,14 @@ func (h *handler) handleMethod(write bool) {
 					return
 				}
 				if entry.ID == "" {
+					logCreation(requestID, agent, cwd, "uncertain-retry", "", started, nil)
 					h.fail(http.StatusConflict, errorBody("上次创建结果尚不确定，请先刷新聊天列表并检查电脑 App，避免重复创建"))
 					return
 				}
 				if h.server.Creations.executionForTarget(entry.ID) == "cli" {
 					h.server.Codex.RegisterCLI(entry.ID, cwd)
 				}
+				logCreation(requestID, agent, cwd, "replayed", entry.ID, started, nil)
 				h.output(http.StatusOK, h.createResponse(entry.ID, kind, title, cwd), contentTypeJSON, "")
 				return
 			}
@@ -720,6 +754,18 @@ func (h *handler) handleMethod(write bool) {
 			// that minted it).
 			session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
 			if createErr != nil {
+				// A definite failure frees the request id: otherwise every retry
+				// of the same dialog answers "上次创建结果尚不确定" forever.
+				outcome := "failed-uncertain"
+				if ledger != nil && definiteCreateFailure(createErr) {
+					if releaseErr := ledger.release(requestID); releaseErr != nil {
+						logCreation(requestID, agent, cwd, "failed-release-error", "", started, releaseErr)
+						h.fail(http.StatusServiceUnavailable, errorBody(releaseErr.Error()))
+						return
+					}
+					outcome = "failed-released"
+				}
+				logCreation(requestID, agent, cwd, outcome, "", started, createErr)
 				h.fail(http.StatusConflict, errorBody(createErr.Error()))
 				return
 			}
@@ -732,6 +778,7 @@ func (h *handler) handleMethod(write bool) {
 		} else {
 			id, createErr := h.server.Codex.CreateConversation(cwd, title)
 			if createErr != nil {
+				logCreation(requestID, agent, cwd, "failed-uncertain", "", started, createErr)
 				h.fail(http.StatusConflict, errorBody(createErr.Error()))
 				return
 			}
@@ -739,10 +786,12 @@ func (h *handler) handleMethod(write bool) {
 		}
 		if ledger != nil {
 			if err := ledger.complete(requestID, created); err != nil {
+				logCreation(requestID, agent, cwd, "ledger-error", created, started, err)
 				h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
 				return
 			}
 		}
+		logCreation(requestID, agent, cwd, "created", created, started, nil)
 		if execution == "cli" {
 			h.server.Codex.RegisterCLI(created, cwd)
 		}
@@ -751,15 +800,6 @@ func (h *handler) handleMethod(write bool) {
 			h.server.restoreHiddenProject(cwd)
 		}
 		h.output(http.StatusOK, h.createResponse(created, kind, title, cwd), contentTypeJSON, "")
-	case path == "/api/inbox":
-		if h.request.Method != http.MethodGet {
-			h.fail(http.StatusMethodNotAllowed, errorBody("待处理列表只支持读取"))
-			return
-		}
-		if h.session(false) == nil {
-			return
-		}
-		h.handleInbox()
 	case write && path == "/api/activity":
 		if h.session(write) == nil {
 			return
@@ -882,8 +922,6 @@ func (h *handler) handleMethod(write bool) {
 		}
 		result := jsoncompat.NewObject()
 		result.Set("sessions", rows)
-		// 侧栏“待处理”徽标与 Inbox 同源计数，覆盖列表分页外的已连接聊天。
-		result.Set("inboxCount", len(h.server.inboxItems().Items))
 		if discovery := h.server.discovery; discovery != nil {
 			discovery.touch()
 			result.Set("listRevision", discovery.Revision())

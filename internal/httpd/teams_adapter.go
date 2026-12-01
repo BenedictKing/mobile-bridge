@@ -22,7 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acp"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
@@ -199,9 +198,7 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 	}
 	session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
 	if createErr != nil {
-		var acpErr *acp.Error
-		definite := !errors.As(createErr, &acpErr) || acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
-		if definite {
+		if definiteCreateFailure(createErr) {
 			if releaseErr := ledger.release(requestID); releaseErr != nil {
 				return "", releaseErr
 			}

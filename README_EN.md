@@ -218,7 +218,7 @@ Large history pages also have a byte budget, so a large reply may require multip
 - The gateway runs on macOS, Windows 10/11 and Linux; viewing devices only need a modern browser on any OS.
 - Codex sessions need the Codex App (new Unix chats can instead run on the gateway's own Codex CLI). Other agents need their CLI installed and signed in — see [Multiple agents](#multiple-agents-source-runs).
 - The gateway is a single Go binary: no Python needed to run it; building from source requires Go (`make build-gateway-package`).
-- The ACP multi-agent npx fallback needs Node.js 22+.
+- The ACP npm wrappers (Claude/DeepSeek/ZCode) need Node.js 22+.
 - Keep the computer awake, network reachable and gateway running. In-flight ACP turns are owned by gateway (or Agent Host) child processes, so stopping the gateway interrupts them.
 - For SSH remote sessions: hosts and projects come from the desktop App's saved connections; the gateway reads them through a read-only helper script over `ssh`, never writes to the remote host and has no remote execution owner, so sending, approvals, settings, attachments and rename are refused. Remote model/Skill catalogs are empty. SSH entry profiles (own-server forwarding) are a separate feature and need OpenSSH `ssh` on PATH (`ssh.exe` on Windows).
 - Source runs install cloudflared separately.
@@ -272,13 +272,13 @@ By default the gateway listens on `127.0.0.1` plus every non-link-local address 
 
 ### Multiple agents (source runs)
 
-The default `auto` probes for locally installed agents (Codex is always enabled; Kimi Code CLI, MiniMax mcode, Claude Code, DeepSeek Harness dsh, ZCode, OpenCode and WorkBuddy codebuddy are enabled when a local install is detected — an npx download fallback alone does not count). You can also declare them explicitly with the `GATEWAY_AGENTS` environment variable, comma-separated:
+The default `auto` probes for locally installed agents (Codex is always enabled; Kimi Code CLI, MiniMax mcode, Claude Code, DeepSeek Harness dsh, ZCode, OpenCode and WorkBuddy codebuddy are enabled when a local install is detected — a wrapper npm could merely install does not count). You can also declare them explicitly with the `GATEWAY_AGENTS` environment variable, comma-separated:
 
 ```sh
 GATEWAY_AGENTS=codex,kimi,mcode,claude,dsh,zcode,opencode,workbuddy make serve
 ```
 
-The corresponding CLI (`kimi` / `mcode` / `npx`; Claude is reached through the `@agentclientprotocol/claude-agent-acp` wrapper, overridable via the `CLAUDE_ACP_BIN` environment variable; DeepSeek through the `@openma/deepseek-harness-acp` wrapper, overridable via `DSH_ACP_BIN`; ZCode through the `zcode-acp-server` wrapper, overridable via `ZCODE_ACP_BIN`, credentials read from `~/.zcode`, Node.js 22+ required; OpenCode ships ACP natively and is reached through its `opencode acp` subcommand, overridable via `OPENCODE_BIN`, sign in first with `opencode auth login`; WorkBuddy through `codebuddy --acp`, overridable via `CODEBUDDY_BIN`) must be installed on PATH and signed in (for dsh use `dsh-acp login` or the `DEEPSEEK_API_KEY` environment variable; for ZCode and WorkBuddy sign in via the desktop app or CLI). The gateway spawns these agents as child processes; the phone chat list labels each session with its agent, and listing, history, sending, approvals, interrupt, queueing and notifications behave the same across agents. Unsupported capabilities (goals, steer, skills, Fast mode, …) are hidden per agent; see the capability matrix in the "多 Agent 适配" section of `ARCHITECTURE.md`. When creating a chat, the agent and the project are picked independently; projects pointing at the same directory are deduplicated across agents, and a local project directory known to one agent can be handed to another agent for the new session.
+The corresponding CLI (`kimi` / `mcode` / `npm`; Claude is reached through the `@agentclientprotocol/claude-agent-acp` wrapper, overridable via the `CLAUDE_ACP_BIN` environment variable; DeepSeek through the `@openma/deepseek-harness-acp` wrapper, overridable via `DSH_ACP_BIN`; ZCode through the `zcode-acp-server` wrapper, overridable via `ZCODE_ACP_BIN`, credentials read from `~/.zcode`, Node.js 22+ required; OpenCode ships ACP natively and is reached through its `opencode acp` subcommand, overridable via `OPENCODE_BIN`, sign in first with `opencode auth login`; WorkBuddy through `codebuddy --acp`, overridable via `CODEBUDDY_BIN`) must be installed on PATH and signed in (for dsh use `dsh-acp login` or the `DEEPSEEK_API_KEY` environment variable; for ZCode and WorkBuddy sign in via the desktop app or CLI). The gateway spawns these agents as child processes; the phone chat list labels each session with its agent, and listing, history, sending, approvals, interrupt, queueing and notifications behave the same across agents. Unsupported capabilities (goals, steer, skills, Fast mode, …) are hidden per agent; see the capability matrix in the "多 Agent 适配" section of `ARCHITECTURE.md`. When creating a chat, the agent and the project are picked independently; projects pointing at the same directory are deduplicated across agents, and a local project directory known to one agent can be handed to another agent for the new session.
 
 Kimi, ZCode, MiniMax and WorkBuddy also have account pools, shown as per-agent tabs in the web account dialog (only the active tab is loaded):
 
@@ -394,7 +394,7 @@ The product icon source is `assets/icon.png`.
 
 The product website lives in `site/` and is hosted on GitHub Pages. Pushing changes under `site/` to `main` automatically publishes them through the **Product website** workflow; no separate build step is required.
 
-Building from source requires Go; the ACP multi-agent npx fallback needs Node.js 22+.
+Building from source requires Go; the ACP npm wrappers (Claude/DeepSeek/ZCode) need Node.js 22+.
 
 On macOS, build the Go gateway with `make build-gateway-package` for the current architecture. Cross-compile gateway binaries with `make build-matrix`.
 

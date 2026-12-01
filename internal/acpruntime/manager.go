@@ -192,8 +192,11 @@ type ApprovalHook func(sessionID, requestID, method string, params *jsoncompat.O
 const approvalRetryPause = 2 * time.Second
 
 type Manager struct {
-	Executable  string
-	Command     []string
+	Executable string
+	Command    []string
+	// Prepare runs before every Command launch (gateway-managed npm wrapper
+	// install); a failure means no process was started.
+	Prepare     func() error
 	HostSocket  string
 	AutoApprove ApprovalHook
 	Commands    *command.Ledger
@@ -208,8 +211,8 @@ type Manager struct {
 
 	// Label, Capabilities and EffortMap mirror the Python adapter profile
 	// (bridge/agents/*.py): list rows, views and the settings validator all
-	// read them. InitializeTimeout is the handshake budget — agents launched
-	// through npx need the long 180s first-run download window.
+	// read them. InitializeTimeout is the handshake budget — npm-distributed
+	// wrappers keep the long 180s window for their slow cold start.
 	Label             string
 	Capabilities      []string
 	EffortMap         map[string]string
@@ -371,6 +374,11 @@ func (m *Manager) start() (*acp.Process, error) {
 		return acp.StartSocket(m.HostSocket)
 	}
 	if len(m.Command) > 0 {
+		if m.Prepare != nil {
+			if err := m.Prepare(); err != nil {
+				return nil, fmt.Errorf("Agent 包装层未就绪：%w", err)
+			}
+		}
 		return acp.Start(m.Command)
 	}
 	if m.Executable == "" {

@@ -169,7 +169,7 @@ NAS 方案：Docker 只部署 HTTP 入口，原电脑仍需保持唤醒并运行
 
 ### 从源码运行与打包
 
-网关为单一 Go 二进制，目标系统需要 Go；ACP 多 Agent 的 npx 回退需要 Node.js 22+。
+网关为单一 Go 二进制，目标系统需要 Go；ACP 多 Agent 的 npm 包装层（Claude/DeepSeek/ZCode）需要 Node.js 22+。
 
 ```bash
 git switch main
@@ -227,7 +227,7 @@ make build-gateway-package
 - 网关可在 macOS、Windows 10/11 与 Linux 上运行；访问端只需现代浏览器，系统不必与电脑相同。
 - 使用 Codex 会话时需要 Codex App（Unix 平台也可由网关专用 Codex CLI 执行新建聊天）；使用其他 Agent 时需要对应 CLI 已安装并完成登录，见[多 Agent](#multi-agent)。
 - 网关为单一 Go 二进制：直接运行无需 Python；从源码构建需要 Go（`make build-gateway-package`）。
-- ACP 多 Agent 的 npx 回退需要 Node.js 22+。
+- ACP 多 Agent 的 npm 包装层（Claude/DeepSeek/ZCode）需要 Node.js 22+。
 - 电脑保持唤醒、联网，网关进程保持运行；ACP 会话的进行中的回合由网关（或 Agent Host）子进程持有，停止网关会中断它们。
 - 外网隧道：`cloudflared` 需自行安装（`scripts/bundle-cloudflared.py` 按锁定版本与 SHA-256 获取）；不提交到仓库。
 
@@ -302,13 +302,13 @@ launchd 托管（`make start`）开机自启、崩溃自动拉活；登录会话
 
 ### 多 Agent（源码运行）
 
-默认 `auto` 会自动探测本机已安装的 Agent（Codex 始终启用；Kimi Code CLI、MiniMax mcode、Claude Code、DeepSeek Harness dsh、ZCode、OpenCode、WorkBuddy codebuddy 按本机安装情况启用，仅有 npx 兜底下载的不算已安装）。也可以用 `GATEWAY_AGENTS` 环境变量显式声明，多个类型用逗号分隔：
+默认 `auto` 会自动探测本机已安装的 Agent（Codex 始终启用；Kimi Code CLI、MiniMax mcode、Claude Code、DeepSeek Harness dsh、ZCode、OpenCode、WorkBuddy codebuddy 按本机安装情况启用，仅能由 npm 现装包装层的不算已安装）。也可以用 `GATEWAY_AGENTS` 环境变量显式声明，多个类型用逗号分隔：
 
 ```sh
 GATEWAY_AGENTS=codex,kimi,mcode,claude,dsh,zcode,opencode,workbuddy make serve
 ```
 
-前提是对应 CLI 已安装并位于 PATH（`kimi` / `mcode` / `npx`，Claude 经 `@agentclientprotocol/claude-agent-acp` 包装层接入，可用 `CLAUDE_ACP_BIN` 环境变量指定其他启动命令；DeepSeek 经 `@openma/deepseek-harness-acp` 包装层接入，可用 `DSH_ACP_BIN` 指定启动命令；ZCode 经 `zcode-acp-server` 包装层接入，可用 `ZCODE_ACP_BIN` 指定启动命令，凭据取自 `~/.zcode`，包装层需要 Node.js 22+；OpenCode 自带 ACP 子命令，经 `opencode acp` 接入，可用 `OPENCODE_BIN` 指定其他启动命令，须先用 `opencode auth login` 登录；WorkBuddy 经 `codebuddy --acp` 接入，可用 `CODEBUDDY_BIN` 指定 CLI 路径），且已完成各自登录（dsh 用 `dsh-acp login` 或 `DEEPSEEK_API_KEY` 环境变量；ZCode 在桌面 App 或 CLI 登录即可；WorkBuddy 在 WorkBuddy 桌面 App 或 CLI 登录即可）。网关会在进程内启动这些 Agent 的子进程，网页会话列表为每条会话标注所属 Agent；列表、历史、发送、审批、中断、排队与通知在多 Agent 间一致。补充当前任务、Skill、Fast 模式等能力按 Agent 支持情况自动隐藏；Goal 的 provider 分流见 `ARCHITECTURE.md` 的能力矩阵。新建聊天时 Agent 与项目两级独立选择，指向同一目录的项目跨 Agent 自动去重，也可以把一个 Agent 已有的本机项目目录交给另一个 Agent 创建会话。
+前提是对应 CLI 已安装并位于 PATH（`kimi` / `mcode` / `npm`，Claude 经 `@agentclientprotocol/claude-agent-acp` 包装层接入，可用 `CLAUDE_ACP_BIN` 环境变量指定其他启动命令；DeepSeek 经 `@openma/deepseek-harness-acp` 包装层接入，可用 `DSH_ACP_BIN` 指定启动命令；ZCode 经 `zcode-acp-server` 包装层接入，可用 `ZCODE_ACP_BIN` 指定启动命令，凭据取自 `~/.zcode`，包装层需要 Node.js 22+；OpenCode 自带 ACP 子命令，经 `opencode acp` 接入，可用 `OPENCODE_BIN` 指定其他启动命令，须先用 `opencode auth login` 登录；WorkBuddy 经 `codebuddy --acp` 接入，可用 `CODEBUDDY_BIN` 指定 CLI 路径），且已完成各自登录（dsh 用 `dsh-acp login` 或 `DEEPSEEK_API_KEY` 环境变量；ZCode 在桌面 App 或 CLI 登录即可；WorkBuddy 在 WorkBuddy 桌面 App 或 CLI 登录即可）。网关会在进程内启动这些 Agent 的子进程，网页会话列表为每条会话标注所属 Agent；列表、历史、发送、审批、中断、排队与通知在多 Agent 间一致。补充当前任务、Skill、Fast 模式等能力按 Agent 支持情况自动隐藏；Goal 的 provider 分流见 `ARCHITECTURE.md` 的能力矩阵。新建聊天时 Agent 与项目两级独立选择，指向同一目录的项目跨 Agent 自动去重，也可以把一个 Agent 已有的本机项目目录交给另一个 Agent 创建会话。
 
 自建的 acp-agent 运行时只在显式配置后启用（`auto` 不会探测它），分执行成员 `acpagent` 与审核成员 `acpagent-review` 两个类型，因为角色由启动参数固定。环境变量给出完整启动命令；`--state-dir` 必须是绝对路径，且两个类型各用一个目录（共用时双方的 `session/list` 会列出对方会话）；团队任务建议调大默认的 40 次请求、30 分钟预算；模型凭据从 `--api-key-env` 指定的变量读取（默认 `MODEL_API_KEY`）。不建议让它担任团队 Lead。
 

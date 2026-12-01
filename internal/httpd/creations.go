@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/BenedictKing/mobile-bridge/internal/acp"
 )
 
 // creationEntry is one idempotent create request (Python service.Bridge's
@@ -123,6 +126,33 @@ func (c *creations) release(requestID string) error {
 		return err
 	}
 	return nil
+}
+
+// definiteCreateFailure reports whether a failed ACP session creation surely
+// left no session behind, so its idempotency claim may be released: the agent
+// answered with an error (or auth demand), or the failure is not an ACP
+// transport error at all (e.g. the wrapper install failed before launch).
+// Timeouts and mid-request process exits keep the claim — the outcome is unknown.
+func definiteCreateFailure(err error) bool {
+	var acpErr *acp.Error
+	return !errors.As(err, &acpErr) || acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
+}
+
+// logCreation records one create-chat outcome so a reported failure can be
+// traced to the exact request (retries share the phone's request id).
+func logCreation(requestID, agent, cwd, outcome, id string, started time.Time, err error) {
+	if agent == "" {
+		agent = "codex"
+	}
+	line := fmt.Sprintf("create chat request=%s agent=%s cwd=%q outcome=%s", requestID, agent, cwd, outcome)
+	if id != "" {
+		line += " id=" + id
+	}
+	line += " took=" + time.Since(started).Round(time.Millisecond).String()
+	if err != nil {
+		line += fmt.Sprintf(" err=%q", err.Error())
+	}
+	log.Print(line)
 }
 
 // markSent records that a migration's transcript injection dispatched, so a

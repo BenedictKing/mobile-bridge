@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acp"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
@@ -3596,9 +3595,7 @@ func (h *handler) createTeamProjectSession(entry *jsoncompat.Object, teamName, r
 	manager := h.server.acpAgentSet()[agent]
 	session, err := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
 	if err != nil {
-		var acpErr *acp.Error
-		definiteFailure := !errors.As(err, &acpErr) || acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
-		if ledger != nil && definiteFailure {
+		if ledger != nil && definiteCreateFailure(err) {
 			if releaseErr := ledger.release(creationID); releaseErr != nil {
 				return "", http.StatusServiceUnavailable, releaseErr
 			}

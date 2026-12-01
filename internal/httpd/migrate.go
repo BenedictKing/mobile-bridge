@@ -958,6 +958,12 @@ func (h *handler) handleMigrate(threadID string) {
 		if target != nil {
 			session, createErr := target.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
 			if createErr != nil {
+				if ledger != nil && definiteCreateFailure(createErr) {
+					if releaseErr := ledger.release(requestID); releaseErr != nil {
+						h.fail(http.StatusServiceUnavailable, errorBody(releaseErr.Error()))
+						return
+					}
+				}
 				h.fail(http.StatusConflict, errorBody(createErr.Error()))
 				return
 			}

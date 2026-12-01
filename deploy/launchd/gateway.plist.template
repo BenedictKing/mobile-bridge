@@ -17,10 +17,15 @@
 	<string>@CURDIR@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
-		<!-- ACP agent 自动发现依赖 PATH 里的 npx/node（zcode/claude/dsh 的
-		     npx 回退）；注入 fnm 稳定安装路径，launchd 无 shell 钩子。 -->
+		<!-- ACP agent 自动发现依赖 PATH 里的 npm/node（zcode/claude/dsh 的
+		     包装层安装到 ~/.local/share/mobile-bridge/acp）；注入 fnm 稳定安装
+		     路径，launchd 无 shell 钩子。 -->
 		<key>PATH</key>
 		<string>@HOME@/.local/bin:@HOME@/.local/share/fnm/node-versions/v24.18.0/installation/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<!-- 与 StandardOutPath 同一文件：清理工具删掉它后网关自动重建，
+		     否则 launchd 会一直写进已删除的 inode，日志全部丢失。 -->
+		<key>GATEWAY_LOG_FILE</key>
+		<string>@HOME@/Library/Logs/mobile-bridge-gateway.log</string>
 		<key>GATEWAY_ACP_HOST_SOCKETS</key>
 		<string>@ACP_HOST_SOCKETS@</string>
 		<!-- ACP 账号池导入源：zcode-switcher Tauri 版数据目录（含 accounts-kimi/ 等）。 -->

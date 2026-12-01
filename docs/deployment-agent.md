@@ -20,7 +20,7 @@
 | --- | --- |
 | 部署主机 | 在运行 Codex App 的 电脑 上部署网关；SSH 服务器保留原有 Codex 执行环境 |
 | 安装目录 | 使用用户指定目录；已有仓库先检查版本与本地修改，保留 `.local/` 内的账号、去重和队列记录 |
-| 系统与运行时 | 检查 macOS/Windows（Linux 为实验性）、App 是否运行，以及 App 内置 Codex 运行时版本；仅源码运行时检查 Go（版本见 `go.mod`），ACP 多 Agent 的 npx 回退另需 Node.js 22+；不要给安装包用户额外安装 Go、Python 或 Node.js；不要因版本不同就宣称兼容 |
+| 系统与运行时 | 检查 macOS/Windows（Linux 为实验性）、App 是否运行，以及 App 内置 Codex 运行时版本；仅源码运行时检查 Go（版本见 `go.mod`），ACP 多 Agent 的 npm 包装层另需 Node.js 22+；不要给安装包用户额外安装 Go、Python 或 Node.js；不要因版本不同就宣称兼容 |
 | 数据目录 | 按实际 `--codex-home`、`CODEX_HOME` 或默认 `~/.codex` 定位；检查会话数据库和 macOS 的 `ipc/ipc.sock` 或 Windows 的 `\\.\pipe\codex-ipc`，保留已有认证配置 |
 | 端口与进程 | 检查计划使用的端口及本项目 `gateway.pid`；已有可用服务优先复用，停止或重启前核对进程归属 |
 | 登录 | 默认账号密码；仅在用户明确选择免密时，在桌面 App 开启或将 `.local/config.json` 的 `auth.mode` 设为 `none`；不要求用户提供模型 API key |

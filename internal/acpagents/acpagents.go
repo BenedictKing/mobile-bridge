@@ -1,6 +1,6 @@
 // Package acpagents ports bridge/agents' local agent discovery to the Go
 // gateway: the same env overrides, PATH probes, home-directory markers and
-// npx fallbacks that decided which ACP agents the Python gateway exposed.
+// npm wrapper fallbacks that decided which ACP agents the Python gateway exposed.
 package acpagents
 
 import (
@@ -19,9 +19,12 @@ import (
 // constants the HTTP surface needs (label, capabilities, effort folding,
 // handshake budget, placeholder canonicalization).
 type Profile struct {
-	Kind              string
-	Label             string
-	Command           []string // nil when the agent is not detectable locally
+	Kind    string
+	Label   string
+	Command []string // nil when the agent is not detectable locally
+	// Prepare, when set, must succeed before each launch of Command: it
+	// installs a gateway-managed npm wrapper that is missing (see managed.go).
+	Prepare           func() error
 	InitializeTimeout time.Duration
 	Capabilities      []string
 	EffortMap         map[string]string
@@ -226,17 +229,18 @@ func mcodeProfile(env func(string) string, home string) Profile {
 }
 
 func claudeProfile(env func(string) string, home string) Profile {
-	argv := wrapperArgv(env, "CLAUDE_ACP_BIN", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
-	// The npx fallback does not count: any machine with npx would otherwise
-	// auto-enable claude and trigger the ~130s first-run download.
+	argv, prepare := wrapperArgv(env, home, "CLAUDE_ACP_BIN", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
+	// The managed-install fallback does not count: any machine with npm would
+	// otherwise auto-enable claude and trigger the ~130s first-run download.
 	available := env("CLAUDE_ACP_BIN") != "" ||
 		lookupPath("claude-agent-acp") != "" || lookupPath("claude") != ""
 	if !available {
-		argv = nil
+		argv, prepare = nil, nil
 	}
 	return Profile{
 		Kind: "claude", Label: "Claude",
 		Command:           argv,
+		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
 		Capabilities:      []string{"steer", "fork"},
 		EffortMap:         map[string]string{"none": "default", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "max"},
@@ -245,17 +249,18 @@ func claudeProfile(env func(string) string, home string) Profile {
 }
 
 func dshProfile(env func(string) string, home string) Profile {
-	argv := wrapperArgv(env, "DSH_ACP_BIN", "dsh-acp", "@openma/deepseek-harness-acp")
+	argv, prepare := wrapperArgv(env, home, "DSH_ACP_BIN", "dsh-acp", "@openma/deepseek-harness-acp")
 	// A ~/.dsh directory counts: dsh may only ever have run via npx yet
 	// still leave its credentials and config there.
 	available := env("DSH_ACP_BIN") != "" || lookupPath("dsh-acp") != "" ||
 		lookupPath("dsh") != "" || dirExists(DshHome(env, home))
 	if !available {
-		argv = nil
+		argv, prepare = nil, nil
 	}
 	return Profile{
 		Kind: "dsh", Label: "DeepSeek",
 		Command:           argv,
+		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
 		Capabilities:      []string{"steer", "fork"},
 		EffortMap:         map[string]string{"none": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "ultra": "max"},
@@ -265,9 +270,9 @@ func dshProfile(env func(string) string, home string) Profile {
 }
 
 func zcodeProfile(env func(string) string, home string) Profile {
-	argv := wrapperArgv(env, "ZCODE_ACP_BIN", "zcode-acp-server", "zcode-acp-server")
+	argv, prepare := wrapperArgv(env, home, "ZCODE_ACP_BIN", "zcode-acp-server", "zcode-acp-server")
 	if argv == nil {
-		argv = wrapperArgv(env, "", "zcode-acp", "zcode-acp-server")
+		argv, prepare = wrapperArgv(env, home, "", "zcode-acp", "zcode-acp-server")
 	}
 	// A ~/.zcode directory counts: the wrapper reads its credentials from
 	// there, so a machine that only ever ran the desktop app still hosts
@@ -276,11 +281,12 @@ func zcodeProfile(env func(string) string, home string) Profile {
 		lookupPath("zcode-acp") != "" || lookupPath("zcode") != "" ||
 		dirExists(zcodeHome(env, home))
 	if !available {
-		argv = nil
+		argv, prepare = nil, nil
 	}
 	return Profile{
 		Kind: "zcode", Label: "ZCode",
 		Command:           argv,
+		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
 		Capabilities:      []string{"fork"},
 		EffortMap:         map[string]string{"none": "off", "minimal": "enabled", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "ultra"},
@@ -371,18 +377,23 @@ func acpAgentProfile(env func(string) string, kind, label, envVar string) Profil
 }
 
 // wrapperArgv mirrors the zcode/claude/dsh discovery: env override, then a
-// PATH binary, then npx -y (only when npx itself exists).
-func wrapperArgv(env func(string) string, envVar, binary, npmPackage string) []string {
-	if candidate := env(envVar); candidate != "" {
-		return SplitArgv(candidate)
+// PATH binary, then a gateway-managed npm install (when it already exists or
+// npm can create it). The returned prepare installs it on demand; it replaces
+// the old `npx -y` fallback, whose cache is not safe under live agents.
+func wrapperArgv(env func(string) string, home, envVar, binary, npmPackage string) ([]string, func() error) {
+	if envVar != "" {
+		if candidate := env(envVar); candidate != "" {
+			return SplitArgv(candidate), nil
+		}
 	}
 	if path := lookupPath(binary); path != "" {
-		return []string{path}
+		return []string{path}, nil
 	}
-	if lookupPath("npx") != "" {
-		return []string{"npx", "-y", npmPackage}
+	managed := newManagedWrapper(home, npmPackage, binary)
+	if _, err := exec.LookPath("npm"); err == nil || managed.installed() {
+		return []string{managed.Executable()}, managed.Ensure
 	}
-	return nil
+	return nil, nil
 }
 
 func dirExists(path string) bool {
