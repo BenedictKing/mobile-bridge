@@ -42,7 +42,7 @@ function matches(node,sel){
 }
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-function setup({sameRow=true,insideButton=false,readOnly=false,messageOnly=true,plainContent=false,actions,onPick}={}){
+function setup({sameRow=true,insideButton=false,readOnly=false,messageOnly=true,plainContent=false,selectedText='原文内容',actions,onPick}={}){
   const body=new FakeElement('body');
   const messages=new FakeElement('div');
   const row=(key)=>{
@@ -73,7 +73,7 @@ function setup({sameRow=true,insideButton=false,readOnly=false,messageOnly=true,
   };
   const selection={
     isCollapsed:false,rangeCount:1,
-    toString:()=>'原文内容',
+    toString:()=>selectedText,
     getRangeAt:()=>range,
     removeAllRanges(){this.isCollapsed=true;}
   };
@@ -86,11 +86,13 @@ function setup({sameRow=true,insideButton=false,readOnly=false,messageOnly=true,
   const window={innerWidth:390,innerHeight:844,addEventListener(){},getSelection:()=>selection};
   global.document=document;global.window=window;
   const textarea=new FakeElement('textarea');textarea.readOnly=readOnly;
+  const form=new FakeElement('form');form.requestSubmit=()=>{form.submits=(form.submits||0)+1;};form.append(textarea);textarea.form=form;
   const notes=[];
   BridgeSelection.attach({root:messages,textarea,enabled:()=>true,notify:message=>notes.push(message),messageOnly,actions,onPick});
   const bar=body.children[body.children.length-1];
   const button=bar.children[0];
-  return {document,selection,textarea,bar,button,notes,messages};
+  const executeButton=bar.children.find(item=>item.dataset.action==='execute');
+  return {document,selection,textarea,form,bar,button,executeButton,notes,messages};
 }
 
 test('选中同一条消息的文字后浮出「评论」',async()=>{
@@ -98,6 +100,7 @@ test('选中同一条消息的文字后浮出「评论」',async()=>{
   env.document.emit('selectionchange');
   await sleep(220);
   assert.equal(env.bar.hidden,false);
+  assert.equal(env.executeButton.hidden,true);
   assert.equal(env.bar.style.top,'226px');
   assert.equal(env.bar.style.left,'70px');
 });
@@ -169,4 +172,46 @@ test('计划卡片的自定义动作把选区交给调用方，不写输入框',
   assert.equal(env.textarea.value,'');
   assert.equal(env.selection.isCollapsed,true);
   assert.equal(env.bar.hidden,true);
+});
+
+test('完整 ! 命令同时显示评论和执行，点击执行等同于输入并提交',async()=>{
+  const env=setup({selectedText:'  ! git status  \n'});
+  let inputs=0;env.textarea.addEventListener('input',()=>inputs++);
+  env.document.emit('selectionchange');
+  await sleep(220);
+  assert.equal(env.button.hidden,false);
+  assert.equal(env.executeButton.hidden,false);
+  assert.equal(env.executeButton.textContent,'执行');
+  env.bar.fire('click',{target:env.executeButton});
+  assert.equal(env.textarea.value,'! git status');
+  assert.equal(inputs,1);
+  assert.equal(env.form.submits,1);
+  assert.equal(env.selection.isCollapsed,true);
+  assert.equal(env.bar.hidden,true);
+});
+
+test('裸感叹号不提供执行按钮',async()=>{
+  const env=setup({selectedText:'!  \n'});
+  env.document.emit('selectionchange');
+  await sleep(220);
+  assert.equal(env.bar.hidden,false);
+  assert.equal(env.executeButton.hidden,true);
+});
+
+test('截断的长命令不提供执行按钮，避免运行不完整内容',async()=>{
+  const env=setup({selectedText:'!'+ 'x'.repeat(4000)});
+  env.document.emit('selectionchange');
+  await sleep(220);
+  assert.equal(env.bar.hidden,false);
+  assert.equal(env.button.hidden,false);
+  assert.equal(env.executeButton.hidden,true);
+});
+
+test('只读会话的命令选区只提示，不提交表单',async()=>{
+  const env=setup({selectedText:'! git status',readOnly:true});
+  env.document.emit('selectionchange');
+  await sleep(220);
+  env.bar.fire('click',{target:env.executeButton});
+  assert.equal(env.form.submits||0,0);
+  assert.deepEqual(env.notes,['这条聊天当前只读，不能执行命令']);
 });

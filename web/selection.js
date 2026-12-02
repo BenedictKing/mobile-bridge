@@ -1,7 +1,7 @@
 'use strict';
-// 选中一条消息里的文字后浮出「评论」按钮：点击即把选区转成 Markdown 引用
-// 写进输入框并聚焦，省掉「复制 → 粘贴 → 敲意见」。选区只在同一条消息内
-// 成立：跨消息的选区没有唯一归属，引用给 Agent 会指代不清，因此不出现。
+// 选中一条消息里的文字后浮出「评论」；完整 ! 命令额外提供「执行」。
+// 评论把选区转成 Markdown 引用，执行则写入原文并提交同一个 composer。
+// 选区只在同一条消息内成立：跨消息的选区没有唯一归属，因此不出现。
 const BridgeSelection=(()=>{
   const MAX_CHARS=4000, PREFIX='> ';
 
@@ -32,7 +32,11 @@ const BridgeSelection=(()=>{
 
   // 默认动作把选区引用进输入框；传入 actions + onPick 时改由调用方处理选区
   // （计划卡片据此生成结构化批注），浮条只负责定位与选区校验。
-  const DEFAULT_ACTIONS=[{key:'comment',label:'评论',title:'引用选中的文字并评论'}];
+  const DEFAULT_ACTIONS=[{key:'comment',label:'评论',title:'引用选中的文字并评论'},{key:'execute',label:'执行',title:'执行选中的 ! 命令'}];
+  const shellSelection=text=>{
+    const value=String(text||'').trim();
+    return value.startsWith('!')&&!!value.slice(1).trim();
+  };
   function attach({root,textarea,notify,enabled,messageOnly=true,actions,onPick}){
     if(!root||!textarea)return null;
     const bar=document.createElement('div');
@@ -41,7 +45,7 @@ const BridgeSelection=(()=>{
     const custom=typeof onPick==='function'&&Array.isArray(actions)&&actions.length;
     const buttons=(custom?actions:DEFAULT_ACTIONS).map(action=>{
       const button=document.createElement('button'),hint=action.title||action.label;
-      button.type='button';button.className='selection-comment';button.dataset.action=action.key;
+      button.type='button';button.className='selection-comment';button.dataset.action=action.key;button.hidden=!custom&&action.key==='execute';
       // 计划卡片的浮条在页面首次 apply() 之后才创建，必须立即写入当前语言文案；
       // data-i18n 让之后切换语言时 BridgeI18n.apply() 就地刷新。
       button.textContent=t(action.label);button.setAttribute('aria-label',t(hint));button.title=t(hint);
@@ -90,7 +94,11 @@ const BridgeSelection=(()=>{
       if(!usable()){hide();return;}
       const found=inspect();
       if(!found){hide();return;}
-      current=found;place(found.rect);
+      current=found;
+      const execute=custom?null:buttons.find(button=>button.dataset.action==='execute');
+      // 截断选区不能执行：末尾的省略号不是用户完整输入的命令。
+      if(execute)execute.hidden=found.truncated||!shellSelection(found.text);
+      place(found.rect);
     }
     // 拖手柄时 selectionchange 连发，等手停下来再定位，避免浮条追着手指跳。
     const schedule=()=>{clearTimeout(timer);timer=setTimeout(refresh,160);};
@@ -108,6 +116,20 @@ const BridgeSelection=(()=>{
       textarea.scrollIntoView({block:'nearest'});
       window.getSelection?.()?.removeAllRanges();
       if(picked.truncated)notify?.(t('选中的内容较长，只引用了前面一部分'));
+    }
+
+    function execute(picked){
+      if(picked.truncated||!shellSelection(picked.text))return;
+      if(textarea.readOnly||textarea.disabled){notify?.(t('这条聊天当前只读，不能执行命令'));return;}
+      textarea.value=picked.text.trim();
+      // 与手动输入一致：先保存草稿、同步发送状态，再触发同一个 ! 提交分支。
+      textarea.dispatchEvent(new Event('input',{bubbles:true}));
+      const body=document.getElementById('composer-body');
+      if(body&&body.hidden)document.getElementById('composer-toggle')?.click();
+      textarea.scrollIntoView({block:'nearest'});
+      window.getSelection?.()?.removeAllRanges();
+      const form=textarea.form||textarea.closest('form');
+      form?.requestSubmit?.();
     }
 
     const onSelectionChange=()=>{
@@ -128,6 +150,7 @@ const BridgeSelection=(()=>{
       const picked=current;
       armedUntil=0;hide();
       if(!picked)return;
+      if(!custom&&button.dataset.action==='execute'){execute(picked);return;}
       if(!custom){insert(picked);return;}
       window.getSelection?.()?.removeAllRanges();
       onPick(picked,button.dataset.action);
