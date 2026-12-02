@@ -399,7 +399,7 @@ func (s sseConnection) waitForFrames(t *testing.T, n int, produce func(counter i
 }
 
 // assertFrameOrder checks the incremental stream contract: a ready frame
-// first, then only changes/reset/heartbeat frames, each decodable, with ids
+// first, then only changes/reset/ping frames, each decodable, with ids
 // of the form epoch.sequence.
 func (s sseConnection) assertFrameOrder(t *testing.T) {
 	t.Helper()
@@ -427,7 +427,7 @@ func (s sseConnection) assertFrameOrder(t *testing.T) {
 			}
 		}
 		switch event {
-		case "ready", "logout":
+		case "ready", "logout", "ping":
 		case "changes", "reset":
 			value, err := jsoncompat.Unmarshal([]byte(data))
 			if err != nil {

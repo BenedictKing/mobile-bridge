@@ -29,3 +29,25 @@ test('unwritable or damaged persistence fails before a new command is returned',
 test('logout clears only this application pending namespace',()=>{
   const storage=new Storage(),pending=new PendingCommands(storage);storage.setItem('unrelated','keep');pending.save('thread',{id:'one'});pending.clear();assert.equal(storage.getItem('unrelated'),'keep');assert.deepEqual(pending.entries('thread'),[]);
 });
+test('a send kept after a network failure is due again until it is too old, without touching its identity',()=>{
+  const storage=new Storage(),pending=new PendingCommands(storage),context='pending:local|thread';
+  const payload={id:'one',text:'hello',mode:'send'};pending.prepare(context,payload);
+  assert.deepEqual(pending.due(context,Date.now(),60000),{due:[],expired:0},'an unmarked record is never sent on its own');
+  assert.ok(pending.mark(context,'one',{auto:true}));
+  assert.deepEqual(pending.due(context,Date.now(),60000),{due:[payload],expired:0});
+  assert.deepEqual(pending.prepare(context,{...payload,id:'retyped'}),payload,'the flag stays out of the signature');
+  const created=pending.records(context)[0].createdAt;
+  assert.deepEqual(pending.due(context,created+60001,60000),{due:[],expired:1});
+  assert.deepEqual(pending.due(context,created+60002,60000),{due:[],expired:0},'it expires once');
+  const record=pending.records(context)[0];
+  assert.equal(record.auto,false);assert.equal(record.expired,true);assert.deepEqual(record.payload,payload,'an expired send stays for the person to check');
+});
+test('only a request that never got an answer counts as a network failure',()=>{
+  const failure=PendingCommands.networkFailure;
+  assert.ok(failure(new TypeError('Failed to fetch')));
+  assert.ok(!failure(Object.assign(Error('局域网连接中断，请重试'),{retryable:true})),'a write cut off on the LAN link is not replayed on another link');
+  assert.ok(failure(Object.assign(Error('Bad Gateway'),{status:502})));
+  assert.ok(!failure(Object.assign(Error('busy'),{status:409})),'a gateway answer is final');
+  assert.ok(!failure(Error('消息可能已送达，请检查聊天记录。')),'an unknown outcome is never resent on its own');
+  assert.ok(!failure(Object.assign(new TypeError('aborted'),{name:'AbortError'})));
+});

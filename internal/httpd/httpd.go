@@ -500,6 +500,7 @@ var staticRoutes = map[string]staticRoute{
 	"/app.js":                     {"app.js", "text/javascript; charset=utf-8"},
 	"/lazy.js":                    {"lazy.js", "text/javascript; charset=utf-8"},
 	"/pending-commands.js":        {"pending-commands.js", "text/javascript; charset=utf-8"},
+	"/outbox.js":                  {"outbox.js", "text/javascript; charset=utf-8"},
 	"/modes.js":                   {"modes.js", "text/javascript; charset=utf-8"},
 	"/attachments.js":             {"attachments.js", "text/javascript; charset=utf-8"},
 	"/activity.js":                {"activity.js", "text/javascript; charset=utf-8"},

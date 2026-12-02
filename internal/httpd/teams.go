@@ -2467,7 +2467,7 @@ func (h *handler) teamStreamRunEvents(feed *team.EventFeed) {
 		// 等待期间头部未前进（Notify 的残留信号/伪唤醒）→ 心跳；否则回到
 		// 循环顶部按客户端游标发增量。
 		if feed.Cursor() == lastDelivered {
-			if err := h.writeRaw(": heartbeat\n\n"); err != nil {
+			if err := h.ssePing(); err != nil {
 				return
 			}
 		}

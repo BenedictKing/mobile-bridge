@@ -538,7 +538,7 @@ func (h *handler) remoteStream(host remoteHost, threadID string, query map[strin
 			h.sseFrame("logout", &jsoncompat.Object{}, "")
 			return
 		}
-		if h.writeRaw(": heartbeat\n\n") != nil {
+		if h.ssePing() != nil {
 			return
 		}
 	}

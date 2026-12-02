@@ -243,6 +243,13 @@ func (h *handler) writeRaw(text string) error {
 	return err
 }
 
+// ssePing is the idle keepalive of the incremental streams. A comment frame
+// never reaches EventSource listeners, so the page could not tell a quiet
+// stream from a half-open one; a named event lets its watchdog see it.
+func (h *handler) ssePing() error {
+	return h.writeRaw("event: ping\ndata: {}\n\n")
+}
+
 // sseFrame mirrors httpd.sse_frame.
 func (h *handler) sseFrame(event string, payload any, cursor string) error {
 	head := ""
@@ -1765,7 +1772,7 @@ func (h *handler) streamIncremental(bridge SessionBridge, threadID string,
 				}
 			}
 			if payload == nil {
-				if err := h.writeRaw(": heartbeat\n\n"); err != nil {
+				if err := h.ssePing(); err != nil {
 					return
 				}
 			} else {
@@ -1781,7 +1788,7 @@ func (h *handler) streamIncremental(bridge SessionBridge, threadID string,
 				}
 			}
 		} else {
-			if err := h.writeRaw(": heartbeat\n\n"); err != nil {
+			if err := h.ssePing(); err != nil {
 				return
 			}
 		}
