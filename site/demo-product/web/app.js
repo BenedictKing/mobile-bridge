@@ -184,6 +184,7 @@ function wakeForeground(){
   BridgeConnection.wake();
   BridgeTransport.wake?.();
   chatTimeline?.refill?.();
+  window.BridgeOutbox?.flush(outboxChat());
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)wakeForeground();});
 // Cellular/Wi-Fi handoffs recover without a visibility change; the SSE can
@@ -737,7 +738,7 @@ messageActions.dialog.close();saveDraft();rememberChatPosition();closeSkillSugge
   if(text==='unauthorized'){showLogin();return;}
   if(error?.code==='stale_empty_chat'){recreateStaleChat(id,host,error.body);return;}
   if(request!==openChatRequest||currentId!==id||currentHost!==host)return;
-  if(text==='live'){if(state)syncChatStatus(state);return;}
+  if(text==='live'){if(state)syncChatStatus(state);window.BridgeOutbox?.flush(outboxChat(id,host));return;}
   setChatStatus({reconnecting:'重新连接中',synchronizing:'正在同步'}[text]||text,!!error||text==='reconnecting');
 }});
 teamCanvas?.open(currentTeam);
@@ -1065,9 +1066,11 @@ function renderContextUsage(view){
   // A restored value is the last count the agent reported before the chat was
   // reopened (gateway restart / idle eviction / reconnect). Mark it so it is
   // not read as the live context of a session that may have compacted since.
-  const stale=view.usage?.stale===true,percent=Math.round(used/size*100),locale=BridgeI18n.locale();
-  node.textContent='· '+(stale?'~':'')+formatTokenCount(used)+'/'+formatTokenCount(size);
-  node.title=(stale?t('上次记录的上下文用量：'):t('上下文用量：'))+used.toLocaleString(locale)+' / '+size.toLocaleString(locale)+' tokens · '+percent+'%';
+  // An estimated value counts the transcript's tokens but borrows the window
+  // from the agent's last report, so its percentage is approximate too.
+  const stale=view.usage?.stale===true,estimated=view.usage?.estimated===true,percent=Math.round(used/size*100),locale=BridgeI18n.locale();
+  node.textContent='· '+(stale||estimated?'~':'')+formatTokenCount(used)+'/'+formatTokenCount(size);
+  node.title=(stale?t('上次记录的上下文用量：'):estimated?t('上下文用量（窗口为推算）：'):t('上下文用量：'))+used.toLocaleString(locale)+' / '+size.toLocaleString(locale)+' tokens · '+percent+'%';
 }
 // 转录迁移只读取源历史；原生压缩才需要源会话的写连接。
 // 只依赖「当前会话已有视图且历史不在加载」：view.id 是 Agent 原生会话 id，
@@ -1684,8 +1687,8 @@ function renderQueue(rows){
   $('queued').replaceChildren();
   const target=currentId,host=currentHost;
   try{
-    const local=window.BridgePendingCommands.entries('pending:'+chatKey(target,host));
-    rows=[...rows,...local.map(payload=>({id:payload.id,text:payload.text,status:'unknown',localPending:true,attachmentIds:(payload.attachments||[]).map(item=>typeof item==='string'?item:item.id)}))];
+    const local=window.BridgePendingCommands.records('pending:'+chatKey(target,host));
+    rows=[...rows,...local.map(({payload,auto,expired})=>({id:payload.id,text:payload.text,status:auto?'outbox':'unknown',expired:!!expired,localPending:true,attachmentIds:(payload.attachments||[]).map(item=>typeof item==='string'?item:item.id)}))];
   }catch(error){$('send-error').textContent=t(error.message);}
   for(const row of uniqueQueueRows(rows)){
     if(row.internalTask)continue;
@@ -1697,7 +1700,7 @@ function renderQueue(rows){
     }
     const reply=row.text.startsWith('<send_user_message_question_reply>');
     const failed=row.status==='failed';
-    const title=el('strong','',failed?t('发送失败：')+(row.error||row.lastQueueError||t('Agent 拒绝了这条消息')):row.status==='queued'?t('等待当前任务完成'):t('发送结果待确认'));
+    const title=el('strong','',failed?t('发送失败：')+(row.error||row.lastQueueError||t('Agent 拒绝了这条消息')):row.status==='queued'?t('等待当前任务完成'):row.status==='outbox'?t('连上后自动发送'):row.expired?t('断开太久，未自动发送，请检查聊天记录后重试'):t('发送结果待确认'));
     if(row.status==='queued'){
       card.dataset.queueId=row.id;
       const handle=el('button','queue-drag-handle','↕');handle.type='button';handle.title=t('拖拽排序（也可用上下方向键）');handle.setAttribute('aria-label',t('拖拽排序'));
@@ -1845,26 +1848,45 @@ async function respondToRequest(id,host,request,response,extra={}){
     return result;
   }catch(error){if(error.code==='command_rejected')window.BridgePendingCommands.remove(key,payload.commandId);throw error;}
 }
-async function retryLocalSubmission(row,target,host){
-  if(sending)return;
+// Outbox (web/outbox.js): sends that failed on the network go again on their
+// own through retryLocalSubmission, with the same id.
+function outboxChat(id=currentId,host=currentHost){return {id,host,key:'pending:'+chatKey(id,host)};}
+if(window.BridgeOutbox){
+  window.BridgeOutbox.send=(payload,chat)=>retryLocalSubmission({id:payload.id},chat.id,chat.host,{auto:true});
+  window.BridgeOutbox.onWake=()=>BridgeTransport.wake?.();
+  window.BridgeOutbox.onExpired=chat=>{if(currentId===chat.id&&currentHost===chat.host&&!sending)renderQueue(state?.submissions||[]);};
+}
+async function retryLocalSubmission(row,target,host,{auto=false}={}){
+  if(sending)return false;
   const key='pending:'+chatKey(target,host);
   let payload;
-  try{payload=window.BridgePendingCommands.entries(key).find(item=>item.id===row.id);}catch(error){toast(error.message);return;}
-  if(!payload)return;
+  try{payload=window.BridgePendingCommands.entries(key).find(item=>item.id===row.id);}catch(error){if(!auto)toast(error.message);return false;}
+  if(!payload)return true;
   sending=true;syncSendButton();
   try{
     const result=await api(sessionUrl(target,'send',host),payload);
     if(result.status==='unknown')throw Error(t('消息可能已送达，请检查聊天记录。再次点击不会重复提交。'));
     if(result.status==='ignored')throw Error(t('这条未确认记录已忽略，请刷新后重新编辑消息。'));
     window.BridgePendingCommands.remove(key,payload.id);
+    window.BridgeOutbox?.sent();BridgeTransport.expect?.();
     bumpRecency(target,host);
     if(currentId===target&&currentHost===host){
       if($('message').value===payload.text)clearComposerDraft(target,host);
       attachments.clear(chatKey(target,host),(payload.attachments||[]).map(item=>typeof item==='string'?item:item.id));
+      if($('send-error').textContent===t('网络中断，已保存，连上后自动发送'))$('send-error').textContent='';
       const view=await api(sessionUrl(target,'',host));renderState(view);
     }
-    toast(result.desktopQueueId?'已进入桌面队列，等待执行':'已重试发送');
-  }catch(error){toast(error.message);}
+    toast(result.desktopQueueId?'已进入桌面队列，等待执行':auto?'已自动发送待发消息':'已重试发送');
+    return true;
+  }catch(error){
+    if(window.BridgeOutbox?.keep(outboxChat(target,host),payload,error)){
+      if(!auto)toast('网络中断，已保存，连上后自动发送');
+    }else{
+      if(auto)window.BridgeOutbox?.reject(outboxChat(target,host),payload);
+      toast(auto?t('自动发送失败：')+t(error.message):error.message);
+    }
+    return false;
+  }
   finally{sending=false;syncSendButton();if(currentId===target&&currentHost===host)renderQueue(state?.submissions||[]);}
 }
 function canSteerCurrentTurn(view){
@@ -1926,8 +1948,8 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
     await runShellSubmission(text.slice(1));return;
   }
   if(steering&&!canSteerCurrentTurn(state))return;
-  if(!text.trim()&&!attachmentIds.length)return;const composerCommand=steering?null:currentTeam?parseTeamCommand(text):parsePlainCommand(text);if(composerCommand?.kind==='goal'){const option=$('work-mode').querySelector('[value=goal]');if(option?.disabled||option?.hidden){$('send-error').textContent=t(state?.status==='active'?'当前回复结束后可开启目标模式':'当前 Agent 不支持目标模式');return;}workModes.selection='goal';$('work-mode').value='goal';workModes.render(state,$('send-mode').value,sending);text=composerCommand.objective;if(!text){$('message').value='';saveDraft();syncSendButton();return;}}if(composerCommand&&composerCommand.kind!=='goal'){if(attachmentIds.length){toast(composerCommand.kind==='native'||composerCommand.kind==='gateway'?'请先移除附件后再压缩':composerCommand.kind==='migrate'?'请先移除附件后再迁移':false);return;}if(composerCommand.kind==='newchat'){const agent=composerCommand.agent||state?.agent,cwd=state?.cwd,sourceId=currentId;if(!agent){toast('无法确定当前会话配置，请刷新后重试');return;}if(!cwd){toast('无法确定当前会话目录，请刷新后重试');return;}const title=t('新聊天');sending=true;syncSendButton();try{const result=await api('/api/sessions',{id:uuid(),agent,cwd,title,inheritFrom:sourceId});$('message').value='';composerDrafts.clear(sourceId,currentHost);sessionStorage.removeItem('draft:'+chatKey(sourceId,currentHost));loadList(true).catch(e=>toast(e.message));if(currentId!==result.id)await openChat(result.id,result.host||'local');else toast(result.message||t('新会话已创建'));}catch(error){toast(error.message);}finally{sending=false;syncSendButton();}return;}if(composerCommand.kind==='migrate'){await runComposerMaintenance(composerCommand);return;}if(composerCommand.kind==='native'&&!compactAvailable()){toast('当前会话正在运行或有待处理请求，稍后再压缩');return;}await runComposerMaintenance(composerCommand);return;}const mode=steering?'steer':state?.status==='active'?'queue':'send';$('send-mode').value=mode;const workMode=workModes.value(mode);if(workMode==='goal'&&attachmentIds.length){$('send-error').textContent=t('目标模式暂不支持附件');return;}if(invalidSkills.size){$('send-error').textContent=t('已选 Skill 已失效，请刷新列表后重新选择');return;}const skills=[...selectedSkills].sort(),teamFields=currentTeam?teamSubmissionFields(currentTeam.id):{};if(currentTeam&&skills.length){toast('团队聊天暂不支持 Skill');return;}const submittedDraft=saveDraft(),submittedRevision=submittedDraft?.revision;const key='pending:'+chatKey();let pending;try{pending=window.BridgePendingCommands.prepare(key,{id:uuid(),text,mode,skills,workMode,attachments:attachmentPayload,uiLocale:BridgeI18n.locale(),...teamFields});}catch(error){$('send-error').textContent=t(error.message);renderQueue(state?.submissions||[]);return;}sending=true;attachments.setLocked(true);workModes.render(state,mode,true);syncSendButton();$('send-error').textContent='';const target=currentId,targetHost=currentHost;try{const result=await api(sessionUrl(target,'send',targetHost),pending);if(result.status==='ignored')throw Error(t('这条未确认记录已忽略，请刷新后重新编辑消息。'));if(result.status==='unknown')throw Error(t('消息可能已送达，请检查聊天记录。再次点击不会重复提交。'));bumpRecency(target,targetHost);if(result.runId)teamChat?.accepted(result);else if(result.queueStatus)teamChat?.refreshRun(true);window.BridgePendingCommands.remove(key,pending.id);workModes.submitted(chatKey(target,targetHost),workMode);attachments.clear(chatKey(target,targetHost),attachmentIds);composerDrafts.confirm(target,targetHost,submittedRevision);if(sessionStorage.getItem('draft:'+chatKey(target,targetHost))===submittedText)sessionStorage.removeItem('draft:'+chatKey(target,targetHost));if(currentId===target&&currentHost===targetHost&&$('message').value===submittedText){$('message').value='';selectedSkills.clear();renderSkillPills();window.BridgePresentation?.resizeMessage();}if(result.status==='queued'&&currentId===target&&currentHost===targetHost&&state){state.submissions=[...(state.submissions||[]),{id:pending.id,text,mode:'queue',status:'queued'}];renderQueue(state.submissions);}
-toast(result.desktopQueueId?t('已进入桌面队列，等待执行'):result.runId?t('团队已受理'):workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('已发送到会话'));}catch(error){if(currentId===target&&currentHost===targetHost){const busy=/^(.+) 正在执行。(.+)$/.exec(error.message);if(error.code==='stale_empty_chat'){window.BridgePendingCommands.remove(key,pending.id);recreateStaleChat(target,targetHost,error.body);return;}$('send-error').textContent=busy?busy[1]+t(' 正在执行。')+t(busy[2]):t(error.message);window.BridgePresentation?.showError();}}finally{sending=false;attachments.setLocked(false);workModes.render(state,$('send-mode').value,false);syncSendButton();}};
+  if(!text.trim()&&!attachmentIds.length)return;const composerCommand=steering?null:currentTeam?parseTeamCommand(text):parsePlainCommand(text);if(composerCommand?.kind==='goal'){const option=$('work-mode').querySelector('[value=goal]');if(option?.disabled||option?.hidden){$('send-error').textContent=t(state?.status==='active'?'当前回复结束后可开启目标模式':'当前 Agent 不支持目标模式');return;}workModes.selection='goal';$('work-mode').value='goal';workModes.render(state,$('send-mode').value,sending);text=composerCommand.objective;if(!text){$('message').value='';saveDraft();syncSendButton();return;}}if(composerCommand&&composerCommand.kind!=='goal'){if(attachmentIds.length){toast(composerCommand.kind==='native'||composerCommand.kind==='gateway'?'请先移除附件后再压缩':composerCommand.kind==='migrate'?'请先移除附件后再迁移':false);return;}if(composerCommand.kind==='newchat'){const agent=composerCommand.agent||state?.agent,cwd=state?.cwd,sourceId=currentId;if(!agent){toast('无法确定当前会话配置，请刷新后重试');return;}if(!cwd){toast('无法确定当前会话目录，请刷新后重试');return;}const title=t('新聊天');sending=true;syncSendButton();try{const result=await api('/api/sessions',{id:uuid(),agent,cwd,title,inheritFrom:sourceId});$('message').value='';composerDrafts.clear(sourceId,currentHost);sessionStorage.removeItem('draft:'+chatKey(sourceId,currentHost));loadList(true).catch(e=>toast(e.message));if(currentId!==result.id)await openChat(result.id,result.host||'local');else toast(result.message||t('新会话已创建'));}catch(error){toast(error.message);}finally{sending=false;syncSendButton();}return;}if(composerCommand.kind==='migrate'){await runComposerMaintenance(composerCommand);return;}if(composerCommand.kind==='native'&&!compactAvailable()){toast('当前会话正在运行或有待处理请求，稍后再压缩');return;}await runComposerMaintenance(composerCommand);return;}const mode=steering?'steer':state?.status==='active'?'queue':'send';$('send-mode').value=mode;const workMode=workModes.value(mode);if(workMode==='goal'&&attachmentIds.length){$('send-error').textContent=t('目标模式暂不支持附件');return;}if(invalidSkills.size){$('send-error').textContent=t('已选 Skill 已失效，请刷新列表后重新选择');return;}const skills=[...selectedSkills].sort(),teamFields=currentTeam?teamSubmissionFields(currentTeam.id):{};if(currentTeam&&skills.length){toast('团队聊天暂不支持 Skill');return;}const submittedDraft=saveDraft(),submittedRevision=submittedDraft?.revision;const key='pending:'+chatKey();let pending;try{pending=window.BridgePendingCommands.prepare(key,{id:uuid(),text,mode,skills,workMode,attachments:attachmentPayload,uiLocale:BridgeI18n.locale(),...teamFields});}catch(error){$('send-error').textContent=t(error.message);renderQueue(state?.submissions||[]);return;}sending=true;attachments.setLocked(true);workModes.render(state,mode,true);syncSendButton();$('send-error').textContent='';const target=currentId,targetHost=currentHost;try{const result=await api(sessionUrl(target,'send',targetHost),pending);if(result.status==='ignored')throw Error(t('这条未确认记录已忽略，请刷新后重新编辑消息。'));if(result.status==='unknown')throw Error(t('消息可能已送达，请检查聊天记录。再次点击不会重复提交。'));bumpRecency(target,targetHost);if(result.runId)teamChat?.accepted(result);else if(result.queueStatus)teamChat?.refreshRun(true);window.BridgePendingCommands.remove(key,pending.id);window.BridgeOutbox?.sent();globalThis.BridgeTransport?.expect?.();workModes.submitted(chatKey(target,targetHost),workMode);attachments.clear(chatKey(target,targetHost),attachmentIds);composerDrafts.confirm(target,targetHost,submittedRevision);if(sessionStorage.getItem('draft:'+chatKey(target,targetHost))===submittedText)sessionStorage.removeItem('draft:'+chatKey(target,targetHost));if(currentId===target&&currentHost===targetHost&&$('message').value===submittedText){$('message').value='';selectedSkills.clear();renderSkillPills();window.BridgePresentation?.resizeMessage();}if(result.status==='queued'&&currentId===target&&currentHost===targetHost&&state){state.submissions=[...(state.submissions||[]),{id:pending.id,text,mode:'queue',status:'queued'}];renderQueue(state.submissions);}
+toast(result.desktopQueueId?t('已进入桌面队列，等待执行'):result.runId?t('团队已受理'):workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('已发送到会话'));}catch(error){const kept=window.BridgeOutbox?.keep({id:target,host:targetHost,key},pending,error);if(currentId===target&&currentHost===targetHost){if(kept){$('send-error').textContent=t('网络中断，已保存，连上后自动发送');renderQueue(state?.submissions||[]);return;}const busy=/^(.+) 正在执行。(.+)$/.exec(error.message);if(error.code==='stale_empty_chat'){window.BridgePendingCommands.remove(key,pending.id);recreateStaleChat(target,targetHost,error.body);return;}$('send-error').textContent=busy?busy[1]+t(' 正在执行。')+t(busy[2]):t(error.message);window.BridgePresentation?.showError();}}finally{sending=false;attachments.setLocked(false);workModes.render(state,$('send-mode').value,false);syncSendButton();}};
 $('message').onkeydown=event=>{
   if(handleSkillKeydown(event))return;
   // IME composition Enter (incl. Safari's post-composition keyCode 229) must not send.
