@@ -268,3 +268,51 @@ func TestTranscriptReaderSettlesStaleTailAfterSixMinutes(t *testing.T) {
 		t.Fatalf("stale tail status=%q, want interrupted", status)
 	}
 }
+
+func TestSessionListerReparsesOnlyChangedTranscripts(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "project", "session-cached.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(title string, at time.Time) {
+		t.Helper()
+		content := `{"type":"summary","summary":"` + title + `"}
+{"type":"user","cwd":"/work","message":{"role":"user","content":"问"}}
+`
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	titleOf := func(rows []*jsoncompat.Object) any {
+		t.Helper()
+		if len(rows) != 1 {
+			t.Fatalf("rows=%v", rows)
+		}
+		return rows[0].MustGet("title")
+	}
+	lister := NewSessionLister(root)
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	write("标题甲", at)
+	if title := titleOf(lister.List()); title != "标题甲" {
+		t.Fatalf("title=%v", title)
+	}
+	// 同长度内容且 mtime 不变：签名未变，应直接命中缓存而不重新解析。
+	write("标题乙", at)
+	if title := titleOf(lister.List()); title != "标题甲" {
+		t.Fatalf("签名未变却重新解析了: title=%v", title)
+	}
+	write("标题乙", at.Add(time.Second))
+	if title := titleOf(lister.List()); title != "标题乙" {
+		t.Fatalf("签名变化后应重新解析: title=%v", title)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if rows := lister.List(); len(rows) != 0 || len(lister.entries) != 0 {
+		t.Fatalf("已删除会话不应残留: rows=%v entries=%d", rows, len(lister.entries))
+	}
+}

@@ -954,7 +954,7 @@ func runGateway(args []string) {
 		// never touches the CLI.
 		claudeRoot := claude.ProjectsRoot(os.Getenv, home)
 		manager.NativeMeta = claude.MetaReader(claudeRoot)
-		manager.NativeList = func() []*jsoncompat.Object { return claude.ListSessions(claudeRoot) }
+		manager.NativeList = claude.NewSessionLister(claudeRoot).List
 		manager.NativeListExclusive = true
 		configureClaudeTranscript(manager, claudeRoot, filepath.Join(dataDir, "agent-media"))
 	}

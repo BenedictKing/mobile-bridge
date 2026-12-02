@@ -99,28 +99,72 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 }
 
 // ListSessions enumerates native Claude transcripts as ACP session/list rows.
+// One-shot callers only; long-lived wiring should reuse a SessionLister.
 func ListSessions(root string) []*jsoncompat.Object {
-	index := &transcriptIndex{root: root}
+	return NewSessionLister(root).List()
+}
+
+// SessionLister enumerates native Claude transcripts as ACP session/list rows,
+// re-parsing only files whose size or mtime changed since the previous List.
+// A row needs just the title and cwd, yet deriving them walks the whole
+// transcript; with hundreds of MB of history a full rescan on every list-cache
+// expiry stalled the new-chat dialog for seconds.
+type SessionLister struct {
+	root    string
+	mu      sync.Mutex
+	entries map[string]listEntry
+}
+
+type listEntry struct {
+	signature [2]int64
+	title     string
+	cwd       string
+}
+
+func NewSessionLister(root string) *SessionLister {
+	return &SessionLister{root: root, entries: map[string]listEntry{}}
+}
+
+func (l *SessionLister) List() []*jsoncompat.Object {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	index := &transcriptIndex{root: l.root}
 	index.rebuild()
+	entries := make(map[string]listEntry, len(index.files))
 	result := []*jsoncompat.Object{}
 	for sessionID, path := range index.files {
 		info, err := os.Stat(path)
 		if err != nil {
 			continue
 		}
-		snapshot, cwd, err := readHistory(path, time.Since(info.ModTime()) >= historyStaleAfter, "")
-		if err != nil || snapshot == nil || cwd == "" {
+		signature := [2]int64{info.Size(), info.ModTime().UnixNano()}
+		entry, ok := l.entries[path]
+		if !ok || entry.signature != signature {
+			snapshot, cwd, err := readHistory(path, time.Since(info.ModTime()) >= historyStaleAfter, "")
+			if err != nil {
+				continue // 读取失败不缓存，下次列表重试
+			}
+			entry = listEntry{signature: signature, cwd: cwd}
+			if snapshot == nil {
+				entry.cwd = "" // 无对话轮次：缓存为不可列出，文件变化后重新解析
+			} else {
+				entry.title = snapshot.Title
+			}
+		}
+		entries[path] = entry
+		if entry.cwd == "" {
 			continue
 		}
 		row := jsoncompat.NewObject()
 		row.Set("sessionId", sessionID)
-		if snapshot.Title != "" {
-			row.Set("title", snapshot.Title)
+		if entry.title != "" {
+			row.Set("title", entry.title)
 		}
-		row.Set("cwd", cwd)
+		row.Set("cwd", entry.cwd)
 		row.Set("updatedAt", jsoncompat.Num(int(info.ModTime().UnixMilli())))
 		result = append(result, row)
 	}
+	l.entries = entries // 只保留仍存在的文件，避免已删除会话的缓存残留
 	return result
 }
 
