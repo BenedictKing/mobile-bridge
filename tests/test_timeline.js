@@ -706,7 +706,8 @@ test('command rows are collapsed to an accessible status and expand to full text
     if(state==='completed'||state==='failed'){
       const icon=node.children[0].children.at(-1);
       assert.equal(icon.className,'diff-exit '+(state==='failed'?'fail':'ok'));
-      assert.equal(icon.textContent,state==='failed'?'✗':'✓');
+      const exitText=(state==='failed'?'✗':'✓')+(typeof fixture.exitCode==='number'?' exit '+fixture.exitCode:'');
+      assert.equal(icon.textContent,exitText);
     }
     assert.ok(!node.children[0].textContent.includes(row.text),'summary must not expose command or output');
     assert.equal(node.children[1].textContent,row.text,'expanded body keeps command and output');
@@ -1143,6 +1144,7 @@ test('native shell result messages render as command cards and load truncated ou
   const node=timeline.renderRow(row,false);node.isConnected=true;
   assert.equal(node.tagName,'DETAILS');assert.equal(node.dataset.commandStatus,'failed');
   assert.match(node.children[0].textContent,/执行命令 · ! printf test/);
+  assert.equal(node.children[0].children.at(-1).textContent,'✗ exit 7');
   assert.match(node.children[1].textContent,/^! printf test\nx+/);
   assert.doesNotMatch(node.children[1].textContent,/mobile-bridge-shell|exit-code/);
   timeline.renderUserJump([row]);assert.match(ids['user-jump-list'].children[0].children[1].textContent,/^! printf test$/);

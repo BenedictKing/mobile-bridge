@@ -93,6 +93,28 @@ func TestTitleFromTextStripsProtocolWrappers(t *testing.T) {
 	}
 }
 
+func TestShellCommandTitle(t *testing.T) {
+	command := "printf '<tag> &'\ngit status"
+	header := "! " + command
+	full := header + "\n" + shellCommandPrompt + "\n<mobile-bridge-shell>\n<command>printf '&lt;tag&gt; &amp;'\ngit status</command>\n<exit-code>0</exit-code>\n</mobile-bridge-shell>"
+	if got, want := TitleFromText(full), TitleFromText(header); got != want {
+		t.Fatalf("shell title = %q, want %q", got, want)
+	}
+	flattened := "! git status " + shellCommandPrompt + " <mobile-bridge-shell> …"
+	if got := CleanTitle(flattened); got != "! git status" {
+		t.Fatalf("flattened shell title = %q", got)
+	}
+	longHeader := "! " + strings.Repeat("x", 120)
+	longFull := longHeader + "\n" + shellCommandPrompt + "\n<mobile-bridge-shell>\n</mobile-bridge-shell>"
+	if got, want := TitleFromText(longFull), TitleFromText(longHeader); got != want {
+		t.Fatalf("long shell title = %q, want %q", got, want)
+	}
+	ordinary := "! 以下是用户通过 ! 直接执行的终端命令及结果。是什么意思"
+	if got := TitleFromText(ordinary); got != ordinary {
+		t.Fatalf("ordinary bang title changed: %q", got)
+	}
+}
+
 func TestCleanTitle(t *testing.T) {
 	long := strings.Repeat("长", 90)
 	if got := CleanTitle(long); got != long {

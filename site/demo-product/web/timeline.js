@@ -599,8 +599,9 @@ class ChatTimeline {
         const failed=commandFailed||(typeof row.exitCode==='number'&&row.exitCode!==0);
         const exit=document.createElement('span');
         exit.className='diff-exit '+(failed?'fail':'ok');
-        exit.textContent=failed?'✗':'✓';
-        exit.setAttribute('aria-hidden','true');
+        const hasExitCode=typeof row.exitCode==='number';
+        exit.textContent=(failed?'✗':'✓')+(hasExitCode?' exit '+row.exitCode:'');
+        if(!hasExitCode)exit.setAttribute('aria-hidden','true');
         heading.append(' ',exit);
       }
       node.append(heading);

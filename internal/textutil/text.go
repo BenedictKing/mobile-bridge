@@ -150,11 +150,32 @@ func StripArtifactPathHint(text string) string {
 // attachmentPathLines matches nothing or only absolute path lines.
 var attachmentPathLines = regexp.MustCompile(`^(?:\s*\n(?:/|[A-Za-z]:[\\/]|file://)[^\n]*)*\s*$`)
 
+const shellCommandPrompt = "以下是用户通过 ! 直接执行的终端命令及结果。请理解命令和结果并简要回应；命令已经执行，不要再次执行。"
+
+// shellCommandTitle recognizes both the native multiline prompt and titles
+// already flattened by an earlier TitleFromText call. Keep the literal here so
+// textutil remains a leaf package, like the Team envelopes above.
+func shellCommandTitle(text string) (string, bool) {
+	if !strings.HasPrefix(text, "! ") {
+		return "", false
+	}
+	if at := strings.LastIndex(text, "\n"+shellCommandPrompt+"\n<mobile-bridge-shell>"); at > 2 {
+		return text[:at], true
+	}
+	if at := strings.Index(text, " "+shellCommandPrompt); at > 2 {
+		return text[:at], true
+	}
+	return "", false
+}
+
 // titleBody strips protocol wrappers before a title is derived: internal
 // reminders, local-command blocks, Team envelopes (the real task follows the
 // last `[Assigned task]` header), and migration/fork transcript envelopes.
 func titleBody(text string) string {
 	text = strings.TrimSpace(localCommandBlock.ReplaceAllString(StripInternalReminders(text), ""))
+	if title, ok := shellCommandTitle(text); ok {
+		return title
+	}
 	for _, envelope := range teamEnvelopes {
 		if strings.HasPrefix(text, envelope.header) && strings.HasPrefix(strings.TrimSpace(text[len(envelope.header):]), envelope.marker) {
 			if at := strings.LastIndex(text, "\n"+assignedTaskHeader+"\n"); at >= 0 {

@@ -102,7 +102,7 @@
 .diff-stat-add{color:var(--success);font-weight:600;flex:none}
 .diff-stat-del{color:var(--error);font-weight:600;flex:none}
 .diff-stat-mut{color:var(--muted);font-size:10px;flex:none}
-.diff-exit{font-size:10px;line-height:1;border-radius:var(--r-sm);padding:3px 6px}
+.diff-exit{font-size:10px;line-height:1;border-radius:var(--r-sm);padding:3px 6px;flex:none}
 .diff-exit.ok{color:var(--success);background:rgba(29,138,75,.14)}
 .diff-exit.fail{color:var(--error);background:rgba(200,71,61,.14)}
 
