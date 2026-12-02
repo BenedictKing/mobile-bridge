@@ -82,6 +82,8 @@ const responseAnnotations=(row,text=row?.text)=>{
   }catch{return null;}
 };
 const commandRow=row=>row.role==='activity'&&(/^(commandExecution|CommandExecution)$/.test(row.kind)||row.toolKind==='execute');
+const shellResult=(row,text=row?.text)=>row?.role==='user'?(globalThis.BridgeShellCommand?.parse(text)||null):null;
+const shellDisplay=result=>globalThis.BridgeShellCommand.display(result);
 const sleepRow=row=>row.role==='activity'&&row.kind==='sleep';
 const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
 const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
@@ -209,9 +211,10 @@ const subagentPreview=(row,text)=>{
 
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
-  const notice=taskNotice(row,text);
+  const notice=taskNotice(row,text),shell=shellResult(row,text);
   if(notice)return timelineText(notice.scheduled?'定时触发':'后台任务通知')+(notice.title?' · '+notice.title:'');
   if(row.backgroundTask)return timelineText('后台任务')+' · '+timelineText(({inProgress:'进行中',completed:'已完成',failed:'失败',outcome_unknown:'结果待确认'})[row.status]||'状态待同步');
+  if(shell)return timelineText('执行命令')+' · ! '+toolLabel(shell.command);
   if(row.role!=='activity')return row.role==='user'?timelineText('你'):timelineText('执行错误');
   if(maintenanceRow(row))return row.text;
   if(steeredRow(row))return timelineText('已向进行中的对话补充指示');
@@ -220,6 +223,7 @@ const rowLabel=(row,text=row.text)=>{
   if(subagentRow(row))return subagentLabel(row);
   if(row.kind==='collabAgentToolCall')return collabAgentToolLabel(row);
   if(row.kind==='localCommandOutput')return timelineText('命令输出');
+  if(row.shellCommand)return timelineText('执行命令')+' · ! '+toolLabel(row.shellCommand);
   if(sleepRow(row))return timelineText('等待');
   if(reasoningRow(row))return timelineText('思考摘要');
   if(commandRow(row)){
@@ -346,8 +350,8 @@ class ChatTimeline {
     this.userJump.hidden=!rows.length;this.userJumpCount.textContent=rows.length?String(rows.length):'';
     this.userJumpList.replaceChildren();this.userJumpButtons.clear();
     for(const [index,row] of rows.entries()){
-      const detail=this.details.get(row.key),annotations=(detail?detail.next===null:!row.truncated)?responseAnnotations(row,detail?.text??row.text):null;
-      const label=(annotations?(annotations.request||annotations.items.map(item=>item.comment||item.text).join(' ')):(row.text||'')).trim().replace(/\s+/g,' ')||timelineText('用户消息');
+      const detail=this.details.get(row.key),annotations=(detail?detail.next===null:!row.truncated)?responseAnnotations(row,detail?.text??row.text):null,shell=shellResult(row,detail?.text??row.text);
+      const label=(shell?'! '+shell.command:annotations?(annotations.request||annotations.items.map(item=>item.comment||item.text).join(' ')):(row.text||'')).trim().replace(/\s+/g,' ')||timelineText('用户消息');
       const button=document.createElement('button');button.type='button';button.className='user-jump-item';button.dataset.key=row.key;button.title=label;
       const number=document.createElement('span');number.className='user-jump-index';number.textContent=String(index+1);
       const text=document.createElement('span');text.className='user-jump-text';text.textContent=label;
@@ -572,6 +576,8 @@ class ChatTimeline {
     return recovery.promise;
   }
   renderRow(row,open){
+    const sourceRow=row,shell=shellResult(row);
+    if(shell)row={...row,role:'activity',kind:'commandExecution',shellCommand:shell.command,status:shell.exitCode===0?'completed':'failed',exitCode:shell.exitCode,text:shellDisplay(shell)};
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
@@ -610,7 +616,7 @@ class ChatTimeline {
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
     const paint=()=>{
-      const detail=this.details.get(row.key),text=row.backgroundTask?(row.backgroundTaskSummary||row.text):(detail?.text??row.text);
+      const detail=this.details.get(row.key),rawText=row.backgroundTask?(row.backgroundTaskSummary||row.text):(detail?.text??row.text),currentShell=shellResult(sourceRow,rawText),text=currentShell?shellDisplay(currentShell):rawText;
       body.replaceChildren();
       if(planEntries){
         // The structured checklist replaces the plain-text preview; its

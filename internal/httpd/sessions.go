@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|message-action|rename|migrate|delete|input|read))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|message-action|rename|migrate|delete|input|read))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -326,6 +326,15 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		} else {
 			h.output(http.StatusOK, result, contentTypeJSON, "")
 		}
+		return true
+	}
+	if write && action == "shell" {
+		body, bodyErr := h.readJSON()
+		if bodyErr != nil {
+			h.fail(http.StatusBadRequest, errorBody(bodyErr.Error()))
+			return true
+		}
+		h.handleShell(bridge, threadID, body.(*jsoncompat.Object))
 		return true
 	}
 	// Cross-agent migration owns its routing: it reads the source view (any

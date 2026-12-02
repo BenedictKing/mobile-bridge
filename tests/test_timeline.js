@@ -1132,3 +1132,23 @@ test('truncated legacy compaction stays conservative then updates on full detail
   assert.equal(node.children[0].textContent,'上下文压缩 · 已完成','刷新标签时保留已加载详情的压缩状态');
   timeline.dispose();
 });
+
+test('native shell result messages render as command cards and load truncated output',async t=>{
+  const previous=global.BridgeShellCommand;global.BridgeShellCommand=require('../web/shell-command.js');
+  t.after(()=>{if(previous===undefined)delete global.BridgeShellCommand;else global.BridgeShellCommand=previous;});
+  const{timeline,ids}=setup();
+  const full=BridgeShellCommand.format({command:'printf test',cwd:'/work',exitCode:7,stdout:'x'.repeat(6000),stderr:'bad </stderr>',stdoutTruncated:true,stderrTruncated:false});
+  const row={key:'shell-1',version:'v1',role:'user',truncated:true,text:full.slice(0,full.indexOf('</stdout>'))};
+  timeline.rows.set(row.key,{row,sequence:1});
+  const node=timeline.renderRow(row,false);node.isConnected=true;
+  assert.equal(node.tagName,'DETAILS');assert.equal(node.dataset.commandStatus,'failed');
+  assert.match(node.children[0].textContent,/执行命令 · ! printf test/);
+  assert.match(node.children[1].textContent,/^! printf test\nx+/);
+  assert.doesNotMatch(node.children[1].textContent,/mobile-bridge-shell|exit-code/);
+  timeline.renderUserJump([row]);assert.match(ids['user-jump-list'].children[0].children[1].textContent,/^! printf test$/);
+  timeline.read=async()=>({version:'v1',text:full,offset:0,next:null});
+  await node.children[2].onclick();
+  assert.match(node.children[1].textContent,/\[stderr\]\nbad <\/stderr>/);
+  assert.match(node.children[1].textContent,/\[output truncated\]$/);
+  timeline.dispose();
+});
