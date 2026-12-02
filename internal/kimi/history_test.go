@@ -214,3 +214,62 @@ func TestTranscriptReaderBuildsTurnsFromMainWire(t *testing.T) {
 		t.Fatalf("unchanged read=%v err=%v", again, err)
 	}
 }
+
+func TestTranscriptReaderDerivesContextUsage(t *testing.T) {
+	home := t.TempDir()
+	config := `default_model = "kimi-code/k3"
+[models."kimi-code/k3"]
+max_context_size = 1048576
+[models."kimi-code/k3-256k"]
+max_context_size = 262144
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wire := filepath.Join(home, "sessions", "workspace", "sess-usage", "agents", "main", "wire.jsonl")
+	if err := os.MkdirAll(filepath.Dir(wire), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(wire, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := `{"type":"profile.bind","agentId":"main","modelAlias":"kimi-code/k3"}
+{"type":"turn.prompt","input":"问题","origin":"user"}
+{"type":"token_counting.measured","agentId":"main","length":3,"tokens":212853}
+{"type":"context.append_loop_event","event":{"type":"content.part","part":{"type":"text","text":"答复"}}}
+{"type":"turn.ended","reason":"completed"}
+`
+	cases := []struct {
+		name, tail string
+		used, size int64
+	}{
+		{"measured", "", 212853, 1048576},
+		{"compaction rebases", `{"type":"token_counting.rebased","agentId":"main","length":6,"tokens":59964,"measured":false}` + "\n", 59964, 1048576},
+		{"model switch", `{"type":"config.update","agentId":"main","modelAlias":"kimi-code/k3-256k"}` + "\n", 212853, 262144},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			write(base + tc.tail)
+			snapshot, err := readHistory(wire, false)
+			if err != nil || snapshot == nil || snapshot.Usage == nil {
+				t.Fatalf("snapshot=%v err=%v", snapshot, err)
+			}
+			if got := snapshot.Usage.MustGet("used"); got != jsoncompat.Num64(tc.used) {
+				t.Fatalf("used=%v want %d", got, tc.used)
+			}
+			if got := snapshot.Usage.MustGet("size"); got != jsoncompat.Num64(tc.size) {
+				t.Fatalf("size=%v want %d", got, tc.size)
+			}
+		})
+	}
+	t.Run("unknown window leaves gauge alone", func(t *testing.T) {
+		write(base + `{"type":"config.update","agentId":"main","modelAlias":"kimi-code/removed"}` + "\n")
+		snapshot, err := readHistory(wire, false)
+		if err != nil || snapshot == nil || snapshot.Usage != nil {
+			t.Fatalf("usage=%v err=%v", snapshot.Usage, err)
+		}
+	})
+}

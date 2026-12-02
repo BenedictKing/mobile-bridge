@@ -508,3 +508,34 @@ func optionLabel(label string) *jsoncompat.Object {
 	option.Set("label", label)
 	return option
 }
+
+func TestApplyNativeUsageKeepsLiveValue(t *testing.T) {
+	usage := func(used int, extra ...string) *jsoncompat.Object {
+		value := jsoncompat.NewObject()
+		value.Set("used", jsoncompat.Num(used))
+		value.Set("size", jsoncompat.Num(1000))
+		for _, key := range extra {
+			value.Set(key, true)
+		}
+		return value
+	}
+	snapshot := func(used int) *NativeSnapshot { return &NativeSnapshot{Usage: usage(used)} }
+	view := &View{}
+	if !view.ApplyNativeUsage(snapshot(100)) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(100) {
+		t.Fatalf("blank gauge not filled: %v", view.Usage)
+	}
+	if view.ApplyNativeUsage(snapshot(100)) {
+		t.Fatal("unchanged transcript usage signalled a change")
+	}
+	if !view.ApplyNativeUsage(snapshot(200)) {
+		t.Fatal("newer transcript usage was ignored")
+	}
+	view.Usage = usage(300, "stale")
+	if !view.ApplyNativeUsage(snapshot(250)) || view.Usage.(*jsoncompat.Object).MustGet("stale") != nil {
+		t.Fatalf("ledger replay not replaced: %v", view.Usage)
+	}
+	view.Usage = usage(400)
+	if view.ApplyNativeUsage(snapshot(250)) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(400) {
+		t.Fatal("transcript usage overwrote a live usage_update")
+	}
+}

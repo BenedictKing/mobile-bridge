@@ -2,12 +2,15 @@ package kimi
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -96,6 +99,8 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 	builder := acpview.NewNativeBuilder(sessionID)
 	status := "completed"
 	var origins []string
+	var contextTokens json.Number
+	modelAlias := ""
 	seenUsers := make(map[string]bool)
 	if row, _ := readSessionRow(filepath.Dir(sessionDir), sessionID); row != nil {
 		if title, _ := row.MustGet("title").(string); title != "" {
@@ -114,6 +119,20 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 			continue
 		}
 		kind, _ := event.MustGet("type").(string)
+		if strings.HasPrefix(kind, "token_counting.") {
+			// measured/turn_recorded/rebased/truncated all carry the context
+			// size after the change; rebased resets it after a compaction.
+			if tokens, ok := event.MustGet("tokens").(json.Number); ok {
+				contextTokens = tokens
+			}
+			continue
+		}
+		if kind == "profile.bind" || kind == "config.update" {
+			if alias, _ := event.MustGet("modelAlias").(string); alias != "" {
+				modelAlias = alias
+			}
+			continue
+		}
 		titleText := ""
 		switch kind {
 		case "turn.prompt":
@@ -192,8 +211,57 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 		if len(origins) == len(snapshot.Turns) {
 			snapshot.TurnOrigins = origins
 		}
+		snapshot.Usage = contextUsage(kimiHomeFromWire(path), modelAlias, contextTokens)
 	}
 	return snapshot, nil
+}
+
+// kimiHomeFromWire maps <home>/sessions/<workspace>/<session>/agents/main/wire.jsonl
+// back to <home>.
+func kimiHomeFromWire(path string) string {
+	dir := path
+	for range 6 {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
+// contextUsage rebuilds the gauge Kimi's ACP usage_update would report: used
+// is the latest token count in the wire, size the model's max_context_size
+// from config.toml. Without a known window the gauge is left to other sources.
+func contextUsage(home, modelAlias string, tokens json.Number) *jsoncompat.Object {
+	used, err := tokens.Int64()
+	if tokens == "" || err != nil || used < 0 {
+		return nil
+	}
+	size := modelContextSize(home, modelAlias)
+	if size <= 0 {
+		return nil
+	}
+	usage := jsoncompat.NewObject()
+	usage.Set("used", jsoncompat.Num64(used))
+	usage.Set("size", jsoncompat.Num64(size))
+	return usage
+}
+
+func modelContextSize(home, modelAlias string) int64 {
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return 0
+	}
+	var config struct {
+		DefaultModel string `toml:"default_model"`
+		Models       map[string]struct {
+			MaxContextSize int64 `toml:"max_context_size"`
+		} `toml:"models"`
+	}
+	if toml.Unmarshal(raw, &config) != nil {
+		return 0
+	}
+	if modelAlias == "" {
+		modelAlias = config.DefaultModel
+	}
+	return config.Models[modelAlias].MaxContextSize
 }
 
 func historyOrigin(value any) string {

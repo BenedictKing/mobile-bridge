@@ -2756,6 +2756,7 @@ func (m *Manager) newNativeSession(id, cwd string, snapshot *acpview.NativeSnaps
 		session.Title = snapshot.Title
 	}
 	session.View.ApplyNative(snapshot)
+	session.View.ApplyNativeUsage(snapshot)
 	m.seedUsage(session)
 	m.startPoller(session)
 	return session
@@ -2867,6 +2868,9 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 		if s.Title == "" {
 			s.Title = title
 		}
+		changed = true
+	}
+	if s.View.ApplyNativeUsage(snapshot) {
 		changed = true
 	}
 	if s.shouldApplyNative(snapshot) && s.View.ApplyNative(s.preserveKimiPrompts(snapshot)) {

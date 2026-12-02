@@ -13,6 +13,41 @@ type NativeSnapshot struct {
 	Turns  []*jsoncompat.Object
 	// TurnOrigins preserves provider provenance in turn order for reconciliation.
 	TurnOrigins []string
+	// Usage is the context usage ({used,size}) the store itself records, when
+	// the reader can derive it; nil leaves the gauge to live updates/ledger.
+	Usage *jsoncompat.Object
+}
+
+// nativeUsageSource tags a gauge value read from the agent's transcript so a
+// later transcript read may refresh it while a live usage_update is kept.
+const nativeUsageSource = "transcript"
+
+// ApplyNativeUsage folds the transcript's context usage into the view. A live
+// usage_update stays authoritative; the transcript value only fills a blank
+// gauge, replaces a ledger replay (stale) or refreshes an earlier transcript
+// reading, so a reopened chat shows its real context instead of "—".
+func (v *View) ApplyNativeUsage(snapshot *NativeSnapshot) bool {
+	if v == nil || snapshot == nil || snapshot.Usage == nil {
+		return false
+	}
+	if v.Usage != nil {
+		current, _ := v.Usage.(*jsoncompat.Object)
+		if current == nil || (current.MustGet("stale") != true && current.MustGet("source") != nativeUsageSource) {
+			return false
+		}
+	}
+	usage, _ := jsoncompat.Clone(snapshot.Usage).(*jsoncompat.Object)
+	if usage == nil {
+		return false
+	}
+	usage.Delete("stale")
+	usage.Set("source", nativeUsageSource)
+	if current, _ := v.Usage.(*jsoncompat.Object); current != nil &&
+		string(jsoncompat.EncodeCompact(current)) == string(jsoncompat.EncodeCompact(usage)) {
+		return false
+	}
+	v.Usage = usage
+	return true
 }
 
 // LastTurnInProgress reports whether the final entry in the native snapshot is running.
