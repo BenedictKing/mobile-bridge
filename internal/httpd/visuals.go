@@ -250,7 +250,7 @@ func (s *Server) bestEffortView(threadID string) *jsoncompat.Object {
 // timeline and artifact collectors consume.
 func buildHistoryView(history *jsoncompat.Object) *jsoncompat.Object {
 	state := jsoncompat.NewObject()
-	for _, key := range []string{"id", "title", "cwd", "latestModel", "modelProvider", "turns"} {
+	for _, key := range []string{"id", "title", "cwd", "latestModel", "modelProvider", "turns", "latestTokenUsageInfo"} {
 		if value, ok := history.Get(key); ok {
 			state.Set(key, value)
 		}

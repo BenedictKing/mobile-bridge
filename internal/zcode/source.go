@@ -264,7 +264,28 @@ func (s *Source) snapshot(sessionID string, stale bool) (*acpview.NativeSnapshot
 	if err != nil {
 		return nil, err
 	}
-	return s.buildSnapshot(sessionID, title, messages, parts, usage, todos, stale), nil
+	snapshot := s.buildSnapshot(sessionID, title, messages, parts, usage, todos, stale)
+	if snapshot != nil {
+		snapshot.Usage = s.contextUsage(sessionID)
+	}
+	return snapshot, nil
+}
+
+// contextUsage mirrors the adapter's gauge: the context the last main-turn
+// request sent (input_tokens already counts the cached prefix). A compaction
+// after it leaves the count unknown until the next request. The window comes
+// from a config/registry ladder the store does not keep, so the runtime
+// borrows it. A store without model_usage yields nil.
+func (s *Source) contextUsage(sessionID string) *jsoncompat.Object {
+	var source string
+	var input int64
+	err := s.db.QueryRow(`SELECT query_source, input_tokens FROM model_usage
+		WHERE session_id = ? AND status = 'completed' AND query_source IN ('main_turn', 'compact')
+		ORDER BY completed_at DESC LIMIT 1`, sessionID).Scan(&source, &input)
+	if err != nil || source != "main_turn" || input <= 0 {
+		return nil
+	}
+	return acpview.NativeUsage(input, 0)
 }
 
 func (s *Source) messages(sessionID string) ([]storedMessage, error) {

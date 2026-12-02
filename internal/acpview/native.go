@@ -1,6 +1,10 @@
 package acpview
 
-import "github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+import (
+	"encoding/json"
+
+	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+)
 
 // NativeSnapshot is one read of an agent's own session store:
 // the visible conversation as view-shaped turns plus the session
@@ -13,8 +17,9 @@ type NativeSnapshot struct {
 	Turns  []*jsoncompat.Object
 	// TurnOrigins preserves provider provenance in turn order for reconciliation.
 	TurnOrigins []string
-	// Usage is the context usage ({used,size}) the store itself records, when
-	// the reader can derive it; nil leaves the gauge to live updates/ledger.
+	// Usage is the context usage the store itself records: "used", plus
+	// "size" when the store knows the model's window. nil leaves the gauge to
+	// live updates and the ledger.
 	Usage *jsoncompat.Object
 }
 
@@ -24,21 +29,44 @@ const nativeUsageSource = "transcript"
 
 // ApplyNativeUsage folds the transcript's context usage into the view. A live
 // usage_update stays authoritative; the transcript value only fills a blank
-// gauge, replaces a ledger replay (stale) or refreshes an earlier transcript
-// reading, so a reopened chat shows its real context instead of "—".
-func (v *View) ApplyNativeUsage(snapshot *NativeSnapshot) bool {
-	if v == nil || snapshot == nil || snapshot.Usage == nil {
+// gauge, replaces a ledger replay (stale), a used=0 placeholder some agents
+// send on load, or an earlier transcript reading — so a reopened chat shows
+// its real context instead of "—". A transcript without a window borrows the
+// session's last known size, else fallbackSize (the agent's latest recorded
+// window); a borrowed size marks the value estimated.
+func (v *View) ApplyNativeUsage(snapshot *NativeSnapshot, fallbackSize func() json.Number) bool {
+	if v == nil || snapshot == nil || snapshot.Usage == nil || !positiveNumber(snapshot.Usage.MustGet("used"), true) {
 		return false
 	}
+	current, _ := v.Usage.(*jsoncompat.Object)
 	if v.Usage != nil {
-		current, _ := v.Usage.(*jsoncompat.Object)
-		if current == nil || (current.MustGet("stale") != true && current.MustGet("source") != nativeUsageSource) {
+		if current == nil {
+			return false
+		}
+		replaceable := current.MustGet("stale") == true || current.MustGet("source") == nativeUsageSource ||
+			!positiveNumber(current.MustGet("used"), false)
+		if !replaceable {
 			return false
 		}
 	}
 	usage, _ := jsoncompat.Clone(snapshot.Usage).(*jsoncompat.Object)
 	if usage == nil {
 		return false
+	}
+	if !positiveNumber(usage.MustGet("size"), false) {
+		var size any
+		if current != nil && positiveNumber(current.MustGet("size"), false) {
+			size = current.MustGet("size")
+		} else if fallbackSize != nil {
+			if fallback := fallbackSize(); positiveNumber(fallback, false) {
+				size = fallback
+			}
+		}
+		if size == nil {
+			return false
+		}
+		usage.Set("size", size)
+		usage.Set("estimated", true)
 	}
 	usage.Delete("stale")
 	usage.Set("source", nativeUsageSource)
@@ -48,6 +76,19 @@ func (v *View) ApplyNativeUsage(snapshot *NativeSnapshot) bool {
 	}
 	v.Usage = usage
 	return true
+}
+
+// positiveNumber reports a usable gauge number: > 0, or >= 0 with allowZero.
+func positiveNumber(value any, allowZero bool) bool {
+	number, ok := value.(json.Number)
+	if !ok {
+		return false
+	}
+	parsed, err := number.Float64()
+	if err != nil {
+		return false
+	}
+	return parsed > 0 || (allowZero && parsed == 0)
 }
 
 // LastTurnInProgress reports whether the final entry in the native snapshot is running.
@@ -102,4 +143,37 @@ func (v *View) TipTurn() *jsoncompat.Object {
 		return nil
 	}
 	return v.currentTurn()
+}
+
+// NativeUsage builds a NativeSnapshot.Usage. A size <= 0 omits the window so
+// the runtime can borrow one; a negative count yields nil.
+func NativeUsage(used, size int64) *jsoncompat.Object {
+	if used < 0 {
+		return nil
+	}
+	usage := jsoncompat.NewObject()
+	usage.Set("used", jsoncompat.Num64(used))
+	if size > 0 {
+		usage.Set("size", jsoncompat.Num64(size))
+	}
+	return usage
+}
+
+// NumberSum adds the integer fields of object named by keys; ok reports
+// whether any of them was a number.
+func NumberSum(object *jsoncompat.Object, keys ...string) (sum int64, ok bool) {
+	if object == nil {
+		return 0, false
+	}
+	for _, key := range keys {
+		number, isNumber := object.MustGet(key).(json.Number)
+		if !isNumber {
+			continue
+		}
+		if value, err := number.Int64(); err == nil {
+			sum += value
+			ok = true
+		}
+	}
+	return sum, ok
 }

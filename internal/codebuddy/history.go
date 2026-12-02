@@ -114,6 +114,9 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 	defer file.Close()
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	builder := acpview.NewNativeBuilder(sessionID)
+	// contextUsed is the prompt the last model request sent — the figure the
+	// CLI's usage_update reports. The window is not in the transcript.
+	contextUsed := int64(-1)
 	scanner := bufio.NewScanner(io.LimitReader(file, historyMaxBytes))
 	scanner.Buffer(make([]byte, 0, 64<<10), historyMaxLineBytes)
 	for scanner.Scan() {
@@ -124,6 +127,12 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 		event, _ := value.(*jsoncompat.Object)
 		if event == nil {
 			continue
+		}
+		if provider, _ := event.MustGet("providerData").(*jsoncompat.Object); provider != nil {
+			usage, _ := provider.MustGet("rawUsage").(*jsoncompat.Object)
+			if prompt, ok := acpview.NumberSum(usage, "prompt_tokens"); ok {
+				contextUsed = prompt
+			}
 		}
 		kind, _ := event.MustGet("type").(string)
 		if kind == "ai-title" {
@@ -153,7 +162,11 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
-	return builder.Snapshot(stale), nil
+	snapshot := builder.Snapshot(stale)
+	if snapshot != nil && contextUsed >= 0 {
+		snapshot.Usage = acpview.NativeUsage(contextUsed, 0)
+	}
+	return snapshot, nil
 }
 
 func applyUser(builder *acpview.NativeBuilder, content any) string {

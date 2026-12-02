@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 )
 
 func cliArray(value any) *jsoncompat.Array { list, _ := value.(*jsoncompat.Array); return list }
@@ -17,6 +18,12 @@ func cliTurn(turn *jsoncompat.Object) *jsoncompat.Object {
 func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected bool, sequence int) bool {
 	id := jsoncompat.PyStr(thread.MustGet("id"))
 	session := c.bridge.session(id)
+	// thread/read carries no token usage; the rollout's last token_count does.
+	// Read it before taking the bridge lock (cached by file signature).
+	var rolloutUsage *jsoncompat.Object
+	if path, _ := thread.MustGet("path").(string); path != "" {
+		rolloutUsage = store.RolloutTokenUsageFile(path)
+	}
 	c.bridge.mu.Lock()
 	defer c.bridge.mu.Unlock()
 	if route, _ := c.bridge.nativeRouteLocked(id); route != c || session.Sequence != sequence {
@@ -38,6 +45,12 @@ func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected 
 		state.Set("title", title)
 	}
 	state.Set("threadRuntimeStatus", thread.MustGet("status"))
+	// A live thread/tokenUsage/updated stays authoritative; the rollout only
+	// fills a blank gauge or refreshes its own earlier reading.
+	if _, live := state.Get("latestTokenUsageInfo"); rolloutUsage != nil && (!live || state.MustGet("tokenUsageFromRollout") == true) {
+		state.Set("latestTokenUsageInfo", rolloutUsage)
+		state.Set("tokenUsageFromRollout", true)
+	}
 	if turns := cliArray(thread.MustGet("turns")); turns != nil {
 		// Full snapshots are authoritative for native rollback and deletion.
 		// Incremental events still merge through mergeCLITurn below.
@@ -173,6 +186,7 @@ func (c *cliRuntime) onEvent(message *jsoncompat.Object) {
 		}
 	case "thread/tokenUsage/updated":
 		state.Set("latestTokenUsageInfo", params.MustGet("tokenUsage"))
+		state.Delete("tokenUsageFromRollout")
 	case "turn/started", "turn/completed":
 		if turn, ok := params.MustGet("turn").(*jsoncompat.Object); ok {
 			mergeCLITurn(state, turn)

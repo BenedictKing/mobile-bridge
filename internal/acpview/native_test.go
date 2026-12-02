@@ -521,21 +521,50 @@ func TestApplyNativeUsageKeepsLiveValue(t *testing.T) {
 	}
 	snapshot := func(used int) *NativeSnapshot { return &NativeSnapshot{Usage: usage(used)} }
 	view := &View{}
-	if !view.ApplyNativeUsage(snapshot(100)) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(100) {
+	if !view.ApplyNativeUsage(snapshot(100), nil) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(100) {
 		t.Fatalf("blank gauge not filled: %v", view.Usage)
 	}
-	if view.ApplyNativeUsage(snapshot(100)) {
+	if view.ApplyNativeUsage(snapshot(100), nil) {
 		t.Fatal("unchanged transcript usage signalled a change")
 	}
-	if !view.ApplyNativeUsage(snapshot(200)) {
+	if !view.ApplyNativeUsage(snapshot(200), nil) {
 		t.Fatal("newer transcript usage was ignored")
 	}
 	view.Usage = usage(300, "stale")
-	if !view.ApplyNativeUsage(snapshot(250)) || view.Usage.(*jsoncompat.Object).MustGet("stale") != nil {
+	if !view.ApplyNativeUsage(snapshot(250), nil) || view.Usage.(*jsoncompat.Object).MustGet("stale") != nil {
 		t.Fatalf("ledger replay not replaced: %v", view.Usage)
 	}
+	view.Usage = usage(0)
+	if !view.ApplyNativeUsage(snapshot(250), nil) {
+		t.Fatal("a used=0 load placeholder blocked the transcript count")
+	}
 	view.Usage = usage(400)
-	if view.ApplyNativeUsage(snapshot(250)) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(400) {
+	if view.ApplyNativeUsage(snapshot(250), nil) || view.Usage.(*jsoncompat.Object).MustGet("used") != jsoncompat.Num(400) {
 		t.Fatal("transcript usage overwrote a live usage_update")
+	}
+}
+
+func TestApplyNativeUsageBorrowsWindow(t *testing.T) {
+	usedOnly := &NativeSnapshot{Usage: NativeUsage(120000, 0)}
+	if (&View{}).ApplyNativeUsage(usedOnly, nil) {
+		t.Fatal("a count without any window was shown")
+	}
+	ledger := func() json.Number { return "1000000" }
+	view := &View{}
+	if !view.ApplyNativeUsage(usedOnly, ledger) {
+		t.Fatal("agent window fallback unused")
+	}
+	got := view.Usage.(*jsoncompat.Object)
+	if got.MustGet("size") != json.Number("1000000") || got.MustGet("estimated") != true {
+		t.Fatalf("usage=%s", jsoncompat.EncodeCompact(got))
+	}
+	// The session's own last window beats the agent-wide fallback.
+	own := jsoncompat.NewObject()
+	own.Set("used", jsoncompat.Num(90000))
+	own.Set("size", jsoncompat.Num(200000))
+	own.Set("stale", true)
+	view = &View{Usage: own}
+	if !view.ApplyNativeUsage(usedOnly, ledger) || view.Usage.(*jsoncompat.Object).MustGet("size") != jsoncompat.Num(200000) {
+		t.Fatalf("usage=%s", jsoncompat.EncodeCompact(view.Usage))
 	}
 }

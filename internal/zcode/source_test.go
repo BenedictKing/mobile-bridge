@@ -295,3 +295,31 @@ func turnMessages(t *testing.T, turn *jsoncompat.Object) []*jsoncompat.Object {
 	}
 	return messages
 }
+
+func TestSourceContextUsage(t *testing.T) {
+	db, path := openFixture(t)
+	seed(t, db)
+	source, err := OpenSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if snapshot, err := source.Load(testSession); err != nil || snapshot == nil || snapshot.Usage != nil {
+		t.Fatalf("a store without model_usage reported usage: %v %v", snapshot, err)
+	}
+	insertRow(t, db, `CREATE TABLE model_usage (session_id TEXT, query_source TEXT, status TEXT, input_tokens INTEGER, completed_at INTEGER)`)
+	insert := func(source, status string, input, completed int64) {
+		insertRow(t, db, `INSERT INTO model_usage VALUES (?, ?, ?, ?, ?)`, testSession, source, status, input, completed)
+	}
+	insert("main_turn", "completed", 139793, 10)
+	insert("main_turn", "completed", 141885, 20)
+	insert("subagent", "completed", 900000, 30)
+	insert("main_turn", "running", 999999, 0)
+	if got := source.contextUsage(testSession); got == nil || got.MustGet("used") != jsoncompat.Num64(141885) {
+		t.Fatalf("usage=%v", got)
+	}
+	insert("compact", "completed", 140000, 40)
+	if got := source.contextUsage(testSession); got != nil {
+		t.Fatalf("a compaction kept the pre-compaction count: %s", jsoncompat.EncodeCompact(got))
+	}
+}

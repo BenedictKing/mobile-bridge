@@ -265,11 +265,14 @@ max_context_size = 262144
 			}
 		})
 	}
-	t.Run("unknown window leaves gauge alone", func(t *testing.T) {
+	t.Run("unknown window leaves size to the runtime", func(t *testing.T) {
 		write(base + `{"type":"config.update","agentId":"main","modelAlias":"kimi-code/removed"}` + "\n")
 		snapshot, err := readHistory(wire, false)
-		if err != nil || snapshot == nil || snapshot.Usage != nil {
-			t.Fatalf("usage=%v err=%v", snapshot.Usage, err)
+		if err != nil || snapshot == nil || snapshot.Usage == nil {
+			t.Fatalf("snapshot=%v err=%v", snapshot, err)
+		}
+		if _, hasSize := snapshot.Usage.Get("size"); hasSize || snapshot.Usage.MustGet("used") != jsoncompat.Num64(212853) {
+			t.Fatalf("usage=%s", jsoncompat.EncodeCompact(snapshot.Usage))
 		}
 	})
 }

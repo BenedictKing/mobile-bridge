@@ -911,6 +911,7 @@ func (m *Manager) openFresh(id, cwd string, timeout time.Duration) (*Session, er
 		}
 	}
 	m.seedUsage(session)
+	m.seedNativeUsage(session)
 	m.startNative(session)
 	return session, nil
 }
@@ -2654,6 +2655,35 @@ func (m *Manager) seedUsage(session *Session) {
 	session.mu.Unlock()
 }
 
+// seedNativeUsage reads the transcript once for a live handle that no native
+// poller follows, so its gauge starts from the store's own token count
+// instead of "—" or a ledger replay. Polled sessions get it from syncNative.
+func (m *Manager) seedNativeUsage(session *Session) {
+	if m == nil || session == nil || m.Native != nil || m.NativeTranscript == nil {
+		return
+	}
+	session.mu.Lock()
+	id := session.ID
+	session.mu.Unlock()
+	if m.NativeReset != nil {
+		m.NativeReset(id)
+	}
+	snapshot, err := m.NativeTranscript(id)
+	if err != nil || snapshot == nil {
+		return
+	}
+	session.mu.Lock()
+	session.applyNativeUsage(snapshot)
+	session.mu.Unlock()
+}
+
+// applyNativeUsage folds a transcript's usage into the view, borrowing the
+// agent's latest recorded window when the transcript has none. Caller holds
+// s.mu.
+func (s *Session) applyNativeUsage(snapshot *acpview.NativeSnapshot) bool {
+	return s.View.ApplyNativeUsage(snapshot, func() json.Number { return s.usage.LatestSize(s.kind) })
+}
+
 // recordUsage persists the usage an agent just reported. Called outside the
 // session lock: the ledger write must not stall the update stream.
 func (s *Session) recordUsage(sessionID string, used, size any) {
@@ -2756,8 +2786,8 @@ func (m *Manager) newNativeSession(id, cwd string, snapshot *acpview.NativeSnaps
 		session.Title = snapshot.Title
 	}
 	session.View.ApplyNative(snapshot)
-	session.View.ApplyNativeUsage(snapshot)
 	m.seedUsage(session)
+	session.applyNativeUsage(snapshot)
 	m.startPoller(session)
 	return session
 }
@@ -2870,7 +2900,7 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 		}
 		changed = true
 	}
-	if s.View.ApplyNativeUsage(snapshot) {
+	if s.applyNativeUsage(snapshot) {
 		changed = true
 	}
 	if s.shouldApplyNative(snapshot) && s.View.ApplyNative(s.preserveKimiPrompts(snapshot)) {

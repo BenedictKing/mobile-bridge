@@ -1065,9 +1065,11 @@ function renderContextUsage(view){
   // A restored value is the last count the agent reported before the chat was
   // reopened (gateway restart / idle eviction / reconnect). Mark it so it is
   // not read as the live context of a session that may have compacted since.
-  const stale=view.usage?.stale===true,percent=Math.round(used/size*100),locale=BridgeI18n.locale();
-  node.textContent='· '+(stale?'~':'')+formatTokenCount(used)+'/'+formatTokenCount(size);
-  node.title=(stale?t('上次记录的上下文用量：'):t('上下文用量：'))+used.toLocaleString(locale)+' / '+size.toLocaleString(locale)+' tokens · '+percent+'%';
+  // An estimated value counts the transcript's tokens but borrows the window
+  // from the agent's last report, so its percentage is approximate too.
+  const stale=view.usage?.stale===true,estimated=view.usage?.estimated===true,percent=Math.round(used/size*100),locale=BridgeI18n.locale();
+  node.textContent='· '+(stale||estimated?'~':'')+formatTokenCount(used)+'/'+formatTokenCount(size);
+  node.title=(stale?t('上次记录的上下文用量：'):estimated?t('上下文用量（窗口为推算）：'):t('上下文用量：'))+used.toLocaleString(locale)+' / '+size.toLocaleString(locale)+' tokens · '+percent+'%';
 }
 // 转录迁移只读取源历史；原生压缩才需要源会话的写连接。
 // 只依赖「当前会话已有视图且历史不在加载」：view.id 是 Agent 原生会话 id，

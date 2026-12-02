@@ -179,6 +179,9 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 	backgroundTasks := map[string]string{}
 	cwd := ""
 	compactSummary := ""
+	// contextUsed mirrors claude-agent-acp's gauge: the last main-thread
+	// response's input+cache+output tokens, reset by a compaction boundary.
+	contextUsed := int64(-1)
 	flushCompaction := func() {
 		builder.Activity("contextCompaction", "contextCompaction", "completed", compactSummary)
 		compactSummary = ""
@@ -204,9 +207,23 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 			}
 			continue
 		}
+		if kind == "system" && event.MustGet("subtype") == "compact_boundary" {
+			metadata, _ := event.MustGet("compactMetadata").(*jsoncompat.Object)
+			if kept, ok := acpview.NumberSum(metadata, "postTokens"); ok {
+				contextUsed = kept
+			}
+			continue
+		}
 		message, _ := event.MustGet("message").(*jsoncompat.Object)
 		if message == nil {
 			continue
+		}
+		if kind == "assistant" && message.MustGet("model") != "<synthetic>" {
+			usage, _ := message.MustGet("usage").(*jsoncompat.Object)
+			if total, ok := acpview.NumberSum(usage, "input_tokens", "cache_creation_input_tokens",
+				"cache_read_input_tokens", "output_tokens"); ok {
+				contextUsed = total
+			}
 		}
 		content := message.MustGet("content")
 		agentmedia.PersistImages(content, mediaDir, sessionID)
@@ -256,7 +273,12 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 			builder.BackgroundTask(toolID, "outcome_unknown", "后台任务长时间没有新记录，结果待确认；未自动重试。")
 		}
 	}
-	return builder.Snapshot(stale), cwd, nil
+	snapshot := builder.Snapshot(stale)
+	if snapshot != nil && contextUsed >= 0 {
+		// The transcript has no window; the runtime borrows the last reported one.
+		snapshot.Usage = acpview.NativeUsage(contextUsed, 0)
+	}
+	return snapshot, cwd, nil
 }
 
 func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {

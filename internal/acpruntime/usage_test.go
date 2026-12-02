@@ -150,3 +150,21 @@ func TestUsageStoreIgnoresIncompleteReports(t *testing.T) {
 		t.Fatalf("forgotten session still has usage: %v", usage)
 	}
 }
+
+func TestUsageStoreLatestSize(t *testing.T) {
+	store := LoadUsage(filepath.Join(t.TempDir(), "context-usage.json"))
+	if store.LatestSize("claude") != "" {
+		t.Fatal("empty ledger reported a window")
+	}
+	store.Record("claude", "a", 100, 600000)
+	time.Sleep(2 * time.Millisecond)
+	store.Record("claude", "b", 100, 1000000)
+	store.Record("zcode", "c", 100, 200000)
+	if got := store.LatestSize("claude"); got != "1000000" {
+		t.Fatalf("latest claude window=%q", got)
+	}
+	var missing *UsageStore
+	if missing.LatestSize("claude") != "" {
+		t.Fatal("nil store reported a window")
+	}
+}

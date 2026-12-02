@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -314,5 +315,41 @@ func TestSessionListerReparsesOnlyChangedTranscripts(t *testing.T) {
 	}
 	if rows := lister.List(); len(rows) != 0 || len(lister.entries) != 0 {
 		t.Fatalf("已删除会话不应残留: rows=%v entries=%d", rows, len(lister.entries))
+	}
+}
+
+func TestReadHistoryDerivesContextUsage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.jsonl")
+	assistant := func(model string, input, cacheRead int) string {
+		return `{"type":"assistant","message":{"role":"assistant","model":"` + model + `","content":[{"type":"text","text":"答复"}],"usage":{"input_tokens":` +
+			strconv.Itoa(input) + `,"cache_creation_input_tokens":100,"cache_read_input_tokens":` + strconv.Itoa(cacheRead) + `,"output_tokens":50}}}`
+	}
+	user := `{"type":"user","message":{"role":"user","content":"问题"}}`
+	sidechain := `{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"m","content":[],"usage":{"input_tokens":999999}}}`
+	boundary := `{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":526336,"postTokens":23068}}`
+	cases := []struct {
+		name  string
+		lines []string
+		want  int64
+	}{
+		{"last main response", []string{user, assistant("m", 10, 1000), assistant("m", 20, 2000), sidechain, assistant("<synthetic>", 0, 0)}, 2170},
+		{"compaction keeps post tokens", []string{user, assistant("m", 20, 2000), boundary}, 23068},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _, err := readHistory(path, false, "")
+			if err != nil || snapshot == nil || snapshot.Usage == nil {
+				t.Fatalf("snapshot=%v err=%v", snapshot, err)
+			}
+			if got := snapshot.Usage.MustGet("used"); got != jsoncompat.Num64(tc.want) {
+				t.Fatalf("used=%v want %d", got, tc.want)
+			}
+			if _, hasSize := snapshot.Usage.Get("size"); hasSize {
+				t.Fatal("claude transcript invented a window")
+			}
+		})
 	}
 }

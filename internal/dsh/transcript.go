@@ -191,10 +191,14 @@ type transcriptParser struct {
 	tools      map[string]*jsoncompat.Object
 	todos      []*jsoncompat.Object
 	lastTurnNo int
+	// contextUsed is the last response's total tokens (-1 = unknown, e.g.
+	// right after a compaction); contextWindow the request's model window.
+	contextUsed   int64
+	contextWindow int64
 }
 
 func parseTranscript(sessionID, root string, raw []byte, stale bool) *acpview.NativeSnapshot {
-	parser := &transcriptParser{root: root, tools: map[string]*jsoncompat.Object{}}
+	parser := &transcriptParser{root: root, tools: map[string]*jsoncompat.Object{}, contextUsed: -1}
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
 	events := 0
@@ -244,7 +248,11 @@ func parseTranscript(sessionID, root string, raw []byte, stale bool) *acpview.Na
 			last.Items = append(last.Items, planRow(parser.todos))
 		}
 	}
-	return &acpview.NativeSnapshot{Title: parser.title, Model: parser.model, Effort: parser.effort, Turns: turns}
+	snapshot := &acpview.NativeSnapshot{Title: parser.title, Model: parser.model, Effort: parser.effort, Turns: turns}
+	if parser.contextUsed >= 0 {
+		snapshot.Usage = acpview.NativeUsage(parser.contextUsed, parser.contextWindow)
+	}
+	return snapshot
 }
 
 func (p *transcriptParser) apply(event *jsoncompat.Object) {
@@ -263,6 +271,14 @@ func (p *transcriptParser) apply(event *jsoncompat.Object) {
 		p.userMessage(seq, at, data)
 	case "assistant/message":
 		p.assistantMessage(seq, data)
+		p.noteUsage(data)
+	case "request/context":
+		if window, ok := acpview.NumberSum(data, "contextWindow"); ok && window > 0 {
+			p.contextWindow = window
+		}
+	case "compaction/end":
+		// The next response measures the compacted context.
+		p.contextUsed = -1
 	case "tool/result":
 		p.toolResult(data)
 	case "turn/end":
@@ -274,6 +290,19 @@ func (p *transcriptParser) apply(event *jsoncompat.Object) {
 		p.todos = todoEntries(data.MustGet("todos"))
 	case "request/header":
 		p.requestHeader(data)
+	}
+}
+
+// noteUsage keeps the context a response left behind: its total tokens
+// (input + cache + output), the figure the app's own gauge shows.
+func (p *transcriptParser) noteUsage(data *jsoncompat.Object) {
+	usage, _ := data.MustGet("usage").(*jsoncompat.Object)
+	total, ok := acpview.NumberSum(usage, "totalTokens")
+	if !ok {
+		total, ok = acpview.NumberSum(usage, "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens")
+	}
+	if ok {
+		p.contextUsed = total
 	}
 }
 

@@ -1,6 +1,7 @@
 package codebuddy
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,5 +42,25 @@ func TestTranscriptReaderBuildsTurnsAndIgnoresMetaOnlyCopy(t *testing.T) {
 	}
 	if again, err := read(id); err != nil || again != nil {
 		t.Fatalf("unchanged read=%v err=%v", again, err)
+	}
+}
+
+func TestReadHistoryDerivesContextUsage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sess-usage.jsonl")
+	lines := []string{
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"问题"}]}`,
+		`{"type":"function_call","name":"Bash","providerData":{"rawUsage":{"prompt_tokens":162052,"completion_tokens":188}}}`,
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"答复"}],"providerData":{"rawUsage":{"prompt_tokens":165760,"completion_tokens":3048}}}`,
+		`{"type":"session-meta","providerData":{}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := readHistory(path, false)
+	if err != nil || snapshot == nil || snapshot.Usage == nil {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	if snapshot.Usage.MustGet("used") != jsoncompat.Num64(165760) {
+		t.Fatalf("usage=%s", jsoncompat.EncodeCompact(snapshot.Usage))
 	}
 }

@@ -270,6 +270,9 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 	status := jsoncompat.NewObject()
 	status.Set("type", "notLoaded")
 	result.Set("threadRuntimeStatus", status)
+	if usage := RolloutTokenUsage(raw); usage != nil {
+		result.Set("latestTokenUsageInfo", usage)
+	}
 	return result
 }
 

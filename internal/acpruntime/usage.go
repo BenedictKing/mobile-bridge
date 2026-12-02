@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,6 +154,25 @@ func (u *UsageStore) Forget(agent, sessionID string) {
 	}
 	delete(u.entries, key)
 	u.saveLocked()
+}
+
+// LatestSize returns the context window an agent reported most recently for
+// any session. Transcripts that record token counts but not the window
+// borrow it: one install usually runs every chat on the same model lane.
+func (u *UsageStore) LatestSize(agent string) json.Number {
+	if u == nil || agent == "" {
+		return ""
+	}
+	prefix := agent + ":"
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var latest usageRecord
+	for key, record := range u.entries {
+		if strings.HasPrefix(key, prefix) && record.UpdatedAt > latest.UpdatedAt {
+			latest = record
+		}
+	}
+	return latest.Size
 }
 
 func (u *UsageStore) pruneLocked() {

@@ -228,20 +228,13 @@ func kimiHomeFromWire(path string) string {
 
 // contextUsage rebuilds the gauge Kimi's ACP usage_update would report: used
 // is the latest token count in the wire, size the model's max_context_size
-// from config.toml. Without a known window the gauge is left to other sources.
+// from config.toml. An unknown window is left for the runtime to borrow.
 func contextUsage(home, modelAlias string, tokens json.Number) *jsoncompat.Object {
 	used, err := tokens.Int64()
 	if tokens == "" || err != nil || used < 0 {
 		return nil
 	}
-	size := modelContextSize(home, modelAlias)
-	if size <= 0 {
-		return nil
-	}
-	usage := jsoncompat.NewObject()
-	usage.Set("used", jsoncompat.Num64(used))
-	usage.Set("size", jsoncompat.Num64(size))
-	return usage
+	return acpview.NativeUsage(used, modelContextSize(home, modelAlias))
 }
 
 func modelContextSize(home, modelAlias string) int64 {

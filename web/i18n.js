@@ -1225,6 +1225,7 @@ const en={
   "（当前）": " (current)",
   "上下文用量：": "Context usage: ",
   "上次记录的上下文用量：": "Last recorded context usage: ",
+  "上下文用量（窗口为推算）：": "Context usage (estimated window): ",
   "等待": "Waiting",
   "等待时长未知": "Unknown wait duration",
   " 毫秒": "ms",

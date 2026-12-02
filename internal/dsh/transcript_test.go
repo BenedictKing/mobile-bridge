@@ -308,3 +308,23 @@ func TestTranscriptReaderIgnoresTraversalAttachment(t *testing.T) {
 		t.Fatalf("traversal attachment was mapped: %v", attachments)
 	}
 }
+
+func TestParseTranscriptDerivesContextUsage(t *testing.T) {
+	base := []string{
+		`{"type":"turn/start","seq":1,"time":1,"data":{"turn":1}}`,
+		`{"type":"user/message","seq":2,"time":2,"data":{"turn":1,"message":{"content":"问题"}}}`,
+		`{"type":"request/context","seq":3,"time":3,"data":{"model":"deepseek-flash","contextWindow":1048576}}`,
+		`{"type":"assistant/message","seq":4,"time":4,"data":{"turn":1,"message":{"content":[{"type":"text","text":"答复"}]},"usage":{"inputTokens":250,"outputTokens":640,"cacheReadTokens":410112,"cacheWriteTokens":0,"totalTokens":411002}}}`,
+	}
+	snapshot := parseTranscript(fixtureSession, t.TempDir(), []byte(strings.Join(base, "\n")+"\n"), false)
+	if snapshot == nil || snapshot.Usage == nil {
+		t.Fatalf("snapshot=%v", snapshot)
+	}
+	if snapshot.Usage.MustGet("used") != jsoncompat.Num64(411002) || snapshot.Usage.MustGet("size") != jsoncompat.Num64(1048576) {
+		t.Fatalf("usage=%s", jsoncompat.EncodeCompact(snapshot.Usage))
+	}
+	compacted := append(append([]string{}, base...), `{"type":"compaction/end","seq":5,"time":5,"data":{"turn":1}}`)
+	if snapshot := parseTranscript(fixtureSession, t.TempDir(), []byte(strings.Join(compacted, "\n")+"\n"), false); snapshot == nil || snapshot.Usage != nil {
+		t.Fatalf("a compaction kept the pre-compaction count: %v", snapshot)
+	}
+}

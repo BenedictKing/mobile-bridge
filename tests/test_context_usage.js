@@ -36,3 +36,10 @@ test('restored usage is marked as a replay',()=>{
   assert.match(node.title,/上次记录的上下文用量/);
   assert.match(node.title,/tokens · 5%$/);
 });
+
+test('transcript usage with a borrowed window is marked estimated',()=>{
+  const{node,render}=loadRender();
+  render({usage:{used:120000,size:1000000,estimated:true,source:'transcript'}});
+  assert.equal(node.textContent,'· ~120k/1M');
+  assert.match(node.title,/窗口为推算/);
+});
