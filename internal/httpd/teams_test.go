@@ -4137,3 +4137,16 @@ func TestTeamsRunListCarriesLoopProjection(t *testing.T) {
 		t.Fatal("Run 摘要缺少 delivery（结果在哪）")
 	}
 }
+
+func TestStallEchoNamesReasonAndMember(t *testing.T) {
+	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", Name: "前端"}}}
+	run := &team.Run{Tasks: []team.Task{{ID: "t1", MemberID: "dev"}}}
+	event := &team.Event{Type: team.EventRunStalled, Payload: map[string]any{"reasonCode": team.StallReasonMemberRunning, "taskId": "t1"}}
+	if got := teamEchoEventText(teamRow, run, event); got != "运行停滞：成员任务长时间未回报 · 前端" {
+		t.Fatalf("停滞回音应写明原因与成员: %q", got)
+	}
+	legacy := &team.Event{Type: team.EventRunStalled, Payload: map[string]any{"sinceMs": 1}}
+	if got := teamEchoEventText(teamRow, run, legacy); got != "运行停滞，等待成员回报" {
+		t.Fatalf("旧事件缺原因码应保留原文案: %q", got)
+	}
+}

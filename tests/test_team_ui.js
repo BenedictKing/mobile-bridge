@@ -331,6 +331,25 @@ test('run page shows delivery evidence without accept or discard',()=>{
   assert.match(text(warnings),/Verification: Unknown outcome/);
 });
 
+test('stall banner names the reason and the responsible member, and clears on task progress',()=>{
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
+  screen.team=team;screen.teamId='t1';screen.runId='r1';
+  screen.detail={id:'r1',teamId:'t1',status:'dispatching',tasks:[{id:'impl',memberId:'buddy',status:'running'}]};
+  screen.applyFrame({rows:[{sequence:3,type:'run_stalled',payload:{sinceMs:1260000,reasonCode:'member_running',taskId:'impl',memberId:'buddy'}}]});
+  clearTimeout(screen.refetchTimer);
+  const banner=find(screen.root,'team-stall-banner')[0];
+  assert.ok(banner,'停滞事件应显示提示条');
+  // 成员名与任务卡头部同口径（teamMemberAgentLabel）。
+  assert.match(text(banner),/Stall reason: A member task has not reported back · impl · CodeBuddy/);
+  // 旧事件没有 reasonCode：只保留原提示，不显示空原因。
+  screen.applyFrame({rows:[{sequence:4,type:'run_stalled',payload:{sinceMs:1260000}}]});
+  clearTimeout(screen.refetchTimer);
+  assert.doesNotMatch(text(find(screen.root,'team-stall-banner')[0]),/Stall reason/);
+  screen.applyFrame({rows:[{sequence:5,type:'task_running',payload:{taskId:'impl'}}]});
+  clearTimeout(screen.refetchTimer);
+  assert.equal(find(screen.root,'team-stall-banner').length,0,'任务推进后撤下提示条');
+});
+
 test('run page shows a labeled back button that leaves the run',()=>{
   let left=false;
   const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({}),onNavigateAway:()=>{left=true;}});

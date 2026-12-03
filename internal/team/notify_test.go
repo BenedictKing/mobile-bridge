@@ -504,3 +504,47 @@ func TestStallAnchorResetsOnResume(t *testing.T) {
 	clock.Advance(2 * time.Minute)
 	waitFor(t, "resume 后到线报 stall", func() bool { return recorder.count(run.ID, runnotification.RunNotifyStall) == 1 })
 }
+
+func TestDiagnoseStallPicksStrongestBlocker(t *testing.T) {
+	tasks := func(statuses ...string) []Task {
+		out := make([]Task, 0, len(statuses))
+		for i, status := range statuses {
+			out = append(out, Task{ID: "t" + string(rune('1'+i)), MemberID: "m" + string(rune('1'+i)), Status: status})
+		}
+		return out
+	}
+	leadControl := tasks(TaskReady, TaskRunning, TaskRunning)
+	leadControl[2].ExecutionContext = ExecutionContextLeadControl
+	cases := []struct {
+		name string
+		run  *Run
+		want StallDiagnosis
+	}{
+		{"verify gate", &Run{Status: RunReducing, Tasks: tasks(TaskCompleted)}, StallDiagnosis{ReasonCode: StallReasonVerifyGate}},
+		// 问题不停靠 Run：即便有其他在途任务，也优先等用户回答。
+		{"open question", &Run{Status: RunDispatching, Tasks: tasks(TaskRunning, TaskRunning),
+			PendingQuestions: []PendingQuestion{{TaskID: "t1", Status: QuestionStatusAnswered}, {TaskID: "t2", Status: QuestionStatusOpen}}},
+			StallDiagnosis{ReasonCode: StallReasonQuestion, TaskID: "t2", MemberID: "m2"}},
+		{"lead control before member", &Run{Status: RunDispatching, Tasks: leadControl},
+			StallDiagnosis{ReasonCode: StallReasonLeadRunning, TaskID: "t3", MemberID: "m3"}},
+		{"member running", &Run{Status: RunDispatching, Tasks: tasks(TaskDispatching, TaskRunning)},
+			StallDiagnosis{ReasonCode: StallReasonMemberRunning, TaskID: "t2", MemberID: "m2"}},
+		{"queued", &Run{Status: RunDispatching, Tasks: tasks(TaskReady, TaskDispatching)},
+			StallDiagnosis{ReasonCode: StallReasonQueued, TaskID: "t2", MemberID: "m2"}},
+		{"ready blocked", &Run{Status: RunDispatching, Tasks: tasks(TaskCompleted, TaskReady)},
+			StallDiagnosis{ReasonCode: StallReasonReadyBlocked, TaskID: "t2", MemberID: "m2"}},
+		{"no progress", &Run{Status: RunDispatching, Tasks: tasks(TaskPlanned)}, StallDiagnosis{ReasonCode: StallReasonNoProgress}},
+	}
+	for _, tc := range cases {
+		if got := DiagnoseStall(tc.run); got != tc.want {
+			t.Errorf("%s: %+v，期望 %+v", tc.name, got, tc.want)
+		}
+	}
+	body := stallNotifyBody(&Run{Status: RunDispatching, Tasks: tasks(TaskCompleted), PendingQuestions: []PendingQuestion{{TaskID: "t1", Status: QuestionStatusOpen}}})
+	if !strings.Contains(body, "成员问题待回答（任务 t1 · 成员 m1）") || !strings.Contains(body, "请回答成员问题") || !strings.Contains(body, "不会自动重发") {
+		t.Fatalf("问题停滞通知正文不符: %q", body)
+	}
+	if StallReasonText("legacy") != "" {
+		t.Fatal("未知原因码应返回空串，由调用方回落通用文案")
+	}
+}

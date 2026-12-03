@@ -25,6 +25,8 @@ const TEAM_COLLABORATION_PATTERN_LABELS={
 };
 /* 任务停靠分类（task_stopped/task_failed payload 的 outcome，§6.3 错误策略表）：
    quota/auth/not_configured 类停靠落 run waiting_input，处理后 resume 重派。 */
+// 停滞归因（run_stalled payload.reasonCode，notify.go DiagnoseStall）：说明卡在哪、该谁处理。
+const TEAM_STALL_REASON_LABELS={verify_gate:'验证闸门迟迟未结束',question:'成员问题待回答',lead_running:'负责人回合未结束',member_running:'成员任务长时间未回报',queued:'已派发，会话尚未开始执行',ready_blocked:'任务就绪但未能派发',no_progress:'没有可推进的任务'};
 const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足',auth:'成员认证失败',not_configured:'成员未配置',context_overflow:'上下文超限',transient:'临时错误'};
 // 停靠类 outcome（runner.go blockedStopReason）：Run/任务的 stopReason 是服务端中文整句。中文界面
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
@@ -1484,7 +1486,7 @@ class TeamRunScreen{
     this.stats=null;         // /stats 快照：{loading,error,data}（进页拉一次+手动刷新）
     this.graph=null;         // /graph 快照：{loading,error,data}（404/空回退平铺任务列表）
     this.graphOpen=new Set(); // 阶段图聚合节点展开的 node id（帧重渲染不丢展开态）
-    this.stalled=null;       // run_stalled 事件载荷 {sinceMs,lastCompletedTaskId}：任一 task_* 事件即清
+    this.stalled=null;       // run_stalled 事件载荷 {sinceMs,lastCompletedTaskId,reasonCode,taskId,memberId}：任一 task_* 事件即清
     this._forwardDialog=null;
   }
   node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -1590,6 +1592,9 @@ class TeamRunScreen{
         this.stalled={
           sinceMs:typeof stallPayload.sinceMs==='number'?stallPayload.sinceMs:null,
           lastCompletedTaskId:typeof stallPayload.lastCompletedTaskId==='string'?stallPayload.lastCompletedTaskId:'',
+          reasonCode:typeof stallPayload.reasonCode==='string'?stallPayload.reasonCode:'',
+          taskId:typeof stallPayload.taskId==='string'?stallPayload.taskId:'',
+          memberId:typeof stallPayload.memberId==='string'?stallPayload.memberId:'',
         };
       }else if(event&&typeof event.type==='string'&&event.type.indexOf('task_')===0){
         this.stalled=null;
@@ -2017,6 +2022,13 @@ class TeamRunScreen{
       banner.append(this.node('span',t('超过 20 分钟无进展（通知已发送）')));
       const since=teamDurationText(this.stalled.sinceMs);
       if(since)banner.append(this.node('span',since,'muted'));
+      // 归因（旧事件无 reasonCode 时不显示）：原因 + 责任任务/成员。
+      const reason=TEAM_STALL_REASON_LABELS[this.stalled.reasonCode];
+      if(reason){
+        const member=this.stalled.memberId?this.teamMember(this.stalled.memberId):null;
+        const owner=[this.stalled.taskId,member?teamMemberAgentLabel(member):this.stalled.memberId].filter(Boolean).join(' · ');
+        banner.append(this.node('span',t('停滞原因：')+t(reason)+(owner?' · '+owner:'')));
+      }
       if(this.stalled.lastCompletedTaskId){
         banner.append(this.node('span',t('最近完成：')+this.stalled.lastCompletedTaskId,'muted'));
       }

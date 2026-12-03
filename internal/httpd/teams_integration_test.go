@@ -4489,6 +4489,10 @@ func TestTeamIntegration4StallNotifiesWithoutStopping(t *testing.T) {
 	if sinceMs := eventPayloadInt(stalledPayload, "sinceMs"); sinceMs < 300 {
 		t.Fatalf("run_stalled payload.sinceMs 应≥判定线 300: %v", stalledPayload)
 	}
+	// 停滞归因：显式计划里 Lead 的任务在独立执行会话中运行，按成员执行归因。
+	if stalledPayload["reasonCode"] != team.StallReasonMemberRunning || stalledPayload["taskId"] != "t1" || stalledPayload["memberId"] != "lead" {
+		t.Fatalf("run_stalled 应归因到在途成员任务: %v", stalledPayload)
+	}
 	// stall 通知送达伪 ntfy（click deep link 与其他类别同一组装）。
 	if err := ledger.Reconcile(time.Now(), notifications.NewPublisher(nil)); err != nil {
 		t.Fatalf("通知补发失败: %v", err)
@@ -4499,6 +4503,9 @@ func TestTeamIntegration4StallNotifiesWithoutStopping(t *testing.T) {
 	}
 	if want := "https://bridge.example/#run=" + teamID + "/" + runID; stallPosts[0].Click != want {
 		t.Fatalf("stall 通知 click 异常: %q", stallPosts[0].Click)
+	}
+	if message := stallPosts[0].Message; !strings.Contains(message, "成员任务长时间未回报") || !strings.Contains(message, "任务 t1") {
+		t.Fatalf("stall 通知正文应写明原因与责任任务: %q", message)
 	}
 
 	// 放行 → 任务完成 → Run 正常终局（成功即恢复；不再报第二条 stall）。

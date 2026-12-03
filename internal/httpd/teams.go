@@ -2969,6 +2969,13 @@ func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) str
 	case team.EventTaskRetryScheduled:
 		return "任务 " + taskID + " 已安排重试"
 	case team.EventRunStalled:
+		code, _ := event.Payload["reasonCode"].(string)
+		if text := team.StallReasonText(code); text != "" {
+			if member := memberOf(); member != "" {
+				return "运行停滞：" + text + " · " + member
+			}
+			return "运行停滞：" + text
+		}
 		return "运行停滞，等待成员回报"
 	case team.EventRunVerify:
 		if code, ok := event.Payload["exitCode"]; ok {

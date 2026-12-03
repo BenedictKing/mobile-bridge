@@ -20,7 +20,8 @@ import (
 
 // EventRunStalled 是 §6.3 的 stall 事实（§10.3 事件表的表外增量，照
 // EventRunStopped/EventQuestionWithdrawn 先例补登）：run 超过 stallAfter 无
-// 任务成功完成时落账，payload {sinceMs, lastCompletedTaskId?}。每段停滞至多
+// 任务成功完成时落账，payload {sinceMs, lastCompletedTaskId?, reasonCode,
+// taskId?, memberId?}（归因见 DiagnoseStall）。每段停滞至多
 // 一条（任务 completed 后计时重置、可再次触发）；绝不改 run 状态、绝不取消
 // 任务——只通知，等待用户或恢复事件。
 const EventRunStalled = "run_stalled"
@@ -149,6 +150,14 @@ func (s *Service) maybeStallLocked(state *runState, run *Run) {
 	if state.lastCompletedTaskID != "" {
 		payload["lastCompletedTaskId"] = state.lastCompletedTaskID
 	}
+	diagnosis := DiagnoseStall(run)
+	payload["reasonCode"] = diagnosis.ReasonCode
+	if diagnosis.TaskID != "" {
+		payload["taskId"] = diagnosis.TaskID
+	}
+	if diagnosis.MemberID != "" {
+		payload["memberId"] = diagnosis.MemberID
+	}
 	event := newEvent(run.ID, EventRunStalled, "runner", payload)
 	if err := s.journal.Append(event); err != nil {
 		// 记账失败：不置 stalled，下一轮 pass 整套重试（绝不丢事实）。
@@ -160,6 +169,109 @@ func (s *Service) maybeStallLocked(state *runState, run *Run) {
 	if s.OnRunStatus != nil {
 		s.OnRunStatus(run.ID, runnotification.RunNotifyStall)
 	}
+}
+
+// 停滞原因码（run_stalled payload.reasonCode）：说明「卡在哪、该谁处理」。
+// 停滞只发生在有活调度循环的 Run 上，与 waiting_input 的停靠原因互不重叠。
+const (
+	StallReasonVerifyGate    = "verify_gate"    // 验证闸门迟迟未结束
+	StallReasonQuestion      = "question"       // 成员问题待用户回答（问题不停靠 Run）
+	StallReasonLeadRunning   = "lead_running"   // 负责人控制回合未结束
+	StallReasonMemberRunning = "member_running" // 成员任务执行中未回报
+	StallReasonQueued        = "queued"         // 已派发，会话尚未开始执行
+	StallReasonReadyBlocked  = "ready_blocked"  // 任务就绪但未派发（写锁/并发/限流）
+	StallReasonNoProgress    = "no_progress"    // 没有可推进的任务
+)
+
+// StallDiagnosis 是停滞的确定性归因：原因码 + 责任任务/成员（可空）。
+type StallDiagnosis struct {
+	ReasonCode string
+	TaskID     string
+	MemberID   string
+}
+
+// DiagnoseStall 从 Run 快照归因停滞，按「等谁」由强到弱取第一个命中：
+// 验证闸门 → 待答问题 → 负责人回合 → 成员执行 → 已派发未开始 → 就绪未派发。
+// 纯函数，只读快照，不猜测快照里没有的运行期原因（如具体哪把写锁）。
+func DiagnoseStall(run *Run) StallDiagnosis {
+	if run == nil {
+		return StallDiagnosis{ReasonCode: StallReasonNoProgress}
+	}
+	if run.Status == RunReducing {
+		return StallDiagnosis{ReasonCode: StallReasonVerifyGate}
+	}
+	for _, question := range run.PendingQuestions {
+		if question.Status == QuestionStatusOpen {
+			diagnosis := StallDiagnosis{ReasonCode: StallReasonQuestion, TaskID: question.TaskID}
+			if task := findTaskIn(run, question.TaskID); task != nil {
+				diagnosis.MemberID = task.MemberID
+			}
+			return diagnosis
+		}
+	}
+	for _, step := range []struct {
+		match func(*Task) bool
+		code  string
+	}{
+		{func(t *Task) bool {
+			return t.Status == TaskRunning && t.ExecutionContext == ExecutionContextLeadControl
+		}, StallReasonLeadRunning},
+		{func(t *Task) bool { return t.Status == TaskRunning }, StallReasonMemberRunning},
+		{func(t *Task) bool { return t.Status == TaskDispatching }, StallReasonQueued},
+		{func(t *Task) bool { return t.Status == TaskReady }, StallReasonReadyBlocked},
+	} {
+		for i := range run.Tasks {
+			if task := &run.Tasks[i]; step.match(task) {
+				return StallDiagnosis{ReasonCode: step.code, TaskID: task.ID, MemberID: task.MemberID}
+			}
+		}
+	}
+	return StallDiagnosis{ReasonCode: StallReasonNoProgress}
+}
+
+// StallReasonText 是原因码的中文说明（通知正文与「最近回音」共用）；未知码
+// （含旧事件缺码）返回空串，由调用方回落通用文案。
+func StallReasonText(code string) string {
+	switch code {
+	case StallReasonVerifyGate:
+		return "验证闸门迟迟未结束"
+	case StallReasonQuestion:
+		return "成员问题待回答"
+	case StallReasonLeadRunning:
+		return "负责人回合未结束"
+	case StallReasonMemberRunning:
+		return "成员任务长时间未回报"
+	case StallReasonQueued:
+		return "已派发，会话尚未开始执行"
+	case StallReasonReadyBlocked:
+		return "任务就绪但未能派发"
+	case StallReasonNoProgress:
+		return "没有可推进的任务"
+	}
+	return ""
+}
+
+// stallNotifyBody 组装停滞通知正文：原因 + 责任任务/成员 + 处理提示。
+func stallNotifyBody(run *Run) string {
+	diagnosis := DiagnoseStall(run)
+	line := "已超过 20 分钟没有任务成功完成：" + StallReasonText(diagnosis.ReasonCode)
+	if diagnosis.TaskID != "" {
+		line += "（任务 " + diagnosis.TaskID
+		if diagnosis.MemberID != "" {
+			line += " · 成员 " + diagnosis.MemberID
+		}
+		line += "）"
+	}
+	hint := "运行未停止，不会自动重发。"
+	switch diagnosis.ReasonCode {
+	case StallReasonQuestion:
+		hint = "请回答成员问题；" + hint
+	case StallReasonLeadRunning, StallReasonMemberRunning, StallReasonQueued:
+		hint = "可打开原会话查看进展；" + hint
+	case StallReasonVerifyGate:
+		hint = "请检查验证命令是否卡住；" + hint
+	}
+	return line + "。\n" + hint
 }
 
 // ---- 通知文案组装（纯函数；装配方在 OnRunStatus 回调里读 store 后调用）----
@@ -196,8 +308,7 @@ func RunNotificationText(run *Run, kind string) (string, string) {
 	case runnotification.RunNotifyWaitingInput:
 		return notifyTitle(RunWaitingAction(run).Label, goal), notifyBody(run, false)
 	case runnotification.RunNotifyStall:
-		return notifyTitle("运行疑似停滞", goal),
-			"已超过 20 分钟没有任务成功完成；运行未停止，继续等待任务推进。"
+		return notifyTitle("运行疑似停滞", goal), stallNotifyBody(run)
 	}
 	return "", ""
 }

@@ -106,6 +106,7 @@ autoPlan Lead 可在 `<team-actions>` 顶层声明 `collaborationPattern`，把�
    Run 通知只有在本地账本记录成功后才可投递。首次写入失败时，网关对已经发生的 Run 事件重试记账，存储恢复后再按既有通道发出。旧行、退避状态和已有送达痕迹在保存失败时保持有效。关停补记水位应覆盖尚未入账的事实，水位写失败仍使用上次成功值。
    持续写失败时，待写区按 Run 与通知类别合并，最多保留 2,000 项。超限按时间裁剪，启动时可从 Run 快照补回仍可见的状态；已被裁剪的瞬时停滞提醒无法由快照还原。
    Team 持有 Run 状态到 `completed`、`failed`、`cancelled`、`stopped`、`waiting_input`、`stall` 通知类别的映射和文案。投递账本按同一类别持久记账、退避和补发，不决定 Team 状态或通知文案。
+   `stall` 只覆盖有活调度循环的 Run（20 分钟无任务成功，每段停滞通知一次），并从快照确定性归因：`run_stalled` 载荷带 `reasonCode`（`verify_gate` / `question` / `lead_running` / `member_running` / `queued` / `ready_blocked` / `no_progress`，按此优先级取首个命中）及责任 `taskId`、`memberId`。成员提问不停靠 Run，故待答问题按停滞归因。通知正文、最近回音和 Run 页提示条写明原因与责任对象；旧事件缺 `reasonCode` 时保留原文案。停滞仍只通知，不自动重发、不改 Run 状态。
    Team 的手机收件箱按收到状态事件的顺序入账。收件箱暂时不可写时保留原通知内容，存储恢复后自动重试；正常关停再次尝试写入。恢复后重启仍能读到每条已保存的通知。
 
 ## 5. 工作区、预算与恢复
