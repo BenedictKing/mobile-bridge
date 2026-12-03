@@ -212,6 +212,13 @@ func ParsePlan(team *Team, goal string, mode string, collect string, raw []PlanT
 		default:
 			return nil, fmt.Errorf("任务 %s 的写锁取值无效：%s（可用：exclusive、none）", input.ID, input.WriteLock)
 		}
+		// workspaceId:"auto"：Lead 自选独立 worktree（auto_worktree.go），
+		// 在规范化阶段转成确定性注册键；策略关闭时创建即拒绝。
+		mode, workspaceID, autoErr := normalizeAutoWorkspace(team.Policy, input.ID, input.WorkspaceMode, input.WorkspaceID)
+		if autoErr != nil {
+			return nil, fmt.Errorf("任务 %s：%w", input.ID, autoErr)
+		}
+		input.WorkspaceMode, input.WorkspaceID = mode, workspaceID
 		if input.WorkspaceMode == "" {
 			input.WorkspaceMode = team.Policy.WorkspaceMode
 		}

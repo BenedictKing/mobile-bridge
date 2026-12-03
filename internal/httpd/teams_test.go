@@ -4173,3 +4173,19 @@ func TestRunPlanTaskScopeRoundTripsThroughHTTP(t *testing.T) {
 		t.Fatalf("路径穿越应 400: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func TestTeamPolicyAutoWorktreeToggleRoundTrips(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	response := env.request(http.MethodPatch, "/api/teams/"+teamID, `{"version":1,"policy":{"autoWorktree":true}}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("开启 autoWorktree 失败: %d %s", response.Code, response.Body.String())
+	}
+	if !env.store.Team(teamID).Policy.AutoWorktree {
+		t.Fatal("autoWorktree 应持久化到团队策略")
+	}
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"version":2,"policy":{"autoWorktree":"yes"}}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("非布尔 autoWorktree 应 400: %d", response.Code)
+	}
+}

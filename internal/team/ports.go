@@ -124,6 +124,15 @@ type WorkspaceAdapter interface {
 	Cleanup(workspaceID string) error
 }
 
+// WorkspaceProvisioner 是可选的自动 worktree 供给端口（AutoWorktree 开启且
+// 任务声明 workspaceId:"auto" 时使用）。实现必须按 task.WorkspaceID 幂等：
+// 同一任务重复调用返回同一目录（含崩溃恢复重放），不得盲目重建；不得自动
+// 合并、推送或删除任何分支/工作区。baseCwd 是主工作区目录，用于确定仓库与
+// 基线；实现自行决定是否允许脏主区（不得静默带入未提交改动）。
+type WorkspaceProvisioner interface {
+	Provision(run *Run, task *Task, baseCwd string) (path string, err error)
+}
+
 // ErrWorkspacesUnavailable 表示网关未装配工作区注册表端口（Service.Workspaces
 // 为 nil）：isolated 任务的派发校验与 diff/清理不可用，任务确定性失败。
 var ErrWorkspacesUnavailable = errors.New("网关未装配工作区注册表")

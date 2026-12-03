@@ -287,7 +287,10 @@ type ExecutionThread struct {
 
 // TeamPolicy 是编排策略（§4.2）。零值不可直接使用，请用 DefaultPolicy。
 type TeamPolicy struct {
-	SwarmEnabled           bool   `json:"swarmEnabled,omitempty"`
+	SwarmEnabled bool `json:"swarmEnabled,omitempty"`
+	// AutoWorktree 允许 Lead 用 workspaceId:"auto" 为写任务自动供给独立
+	// worktree 与执行会话（auto_worktree.go）。默认关闭。
+	AutoWorktree           bool   `json:"autoWorktree,omitempty"`
 	MaxParallelTasks       int    `json:"maxParallelTasks"`
 	MinParallelTasks       int    `json:"minParallelTasks"`
 	MaxProviderConcurrency int    `json:"maxProviderConcurrency"`
@@ -775,6 +778,9 @@ func (m *TeamMember) jsonObject() *jsoncompat.Object {
 
 func (p *TeamPolicy) jsonObject() *jsoncompat.Object {
 	object := jsoncompat.NewObject()
+	if p.AutoWorktree {
+		object.Set("autoWorktree", true)
+	}
 	if p.SwarmEnabled {
 		object.Set("swarmEnabled", true)
 	}

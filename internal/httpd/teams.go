@@ -3727,6 +3727,13 @@ func parseTeamPolicy(raw any, base team.TeamPolicy) (team.TeamPolicy, error) {
 	if !ok {
 		return base, errors.New("策略必须是对象")
 	}
+	if value, exists := object.Get("autoWorktree"); exists {
+		enabled, ok := value.(bool)
+		if !ok {
+			return base, errors.New("autoWorktree 必须是布尔值")
+		}
+		policy.AutoWorktree = enabled
+	}
 	if value, exists := object.Get("swarmEnabled"); exists {
 		enabled, ok := value.(bool)
 		if !ok {

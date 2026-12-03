@@ -128,6 +128,24 @@ test('team settings lists enabled agents without project history and adds with o
   assert.equal(changed.members.length,3);
 });
 
+test('team settings toggles automatic worktree provisioning through policy',async()=>{
+  const team={...teams[0],version:3,policy:{}};
+  let patched=null;
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[]};
+    if(path==='/api/teams/team-1'&&options.method==='PATCH'){patched=options.body;return{...team,policy:options.body.policy};}
+    throw new Error('unexpected request '+path);
+  },onChange(){}});
+  await settings.open(team);
+  const boxes=[];const walk=node=>{if(node.tag==='input'&&node.type==='checkbox')boxes.push(node);for(const child of node.children||[])walk(child);};walk(settings.body);
+  const checkbox=boxes.find(node=>text(node._parent).includes('worktree'));
+  assert.ok(checkbox,'应显示自动 worktree 开关');
+  assert.equal(checkbox.checked,false);
+  checkbox.checked=true;checkbox.onchange();await flush();
+  assert.deepEqual(patched,{version:3,policy:{autoWorktree:true}});
+});
+
 test('team settings owns lead compaction and reset actions',async()=>{
   const team={...teams[0],version:2};
   const actions=[];

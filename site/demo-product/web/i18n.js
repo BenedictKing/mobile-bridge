@@ -2052,6 +2052,7 @@ const en={
   "最近完成：": "Last completed: ",
   "停滞原因：": "Stall reason: ",
   "负责范围：": "Owns: ",
+  "允许主控为写任务自动创建独立 worktree（不自动合并或删除）": "Let the lead create isolated worktrees for write tasks (never auto-merged or deleted)",
   "禁改：": "Must not modify: ",
   "完成条件：": "Done when: ",
   " 等": " +",

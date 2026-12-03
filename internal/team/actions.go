@@ -606,6 +606,14 @@ func validateActionEntry(entry *jsoncompat.Object, team *Team, run *Run, policy 
 	ordinal := index + 1
 	for _, field := range []string{"workflowId", "workspaceId"} {
 		if raw, present := entry.Get(field); present {
+			// workspaceId:"auto" 是普通 delegate 也可用的自动 worktree 请求
+			// （auto_worktree.go），不走新版规划的已登记工作区限制。
+			if field == "workspaceId" && raw == AutoWorkspaceRequest && entry.MustGet("type") == ActionTypeDelegate {
+				if !policy.AutoWorktree {
+					violations = append(violations, fmt.Sprintf("第 %d 条动作：%s", ordinal, errAutoWorktreeDisabled))
+				}
+				continue
+			}
 			if run.Planning == nil || entry.MustGet("type") != ActionTypeDelegate {
 				violations = append(violations, fmt.Sprintf("第 %d 条动作的 %s 仅用于新版规划的 delegate", ordinal, field))
 			}
@@ -993,7 +1001,7 @@ func actionRoundViolation(entry *jsoncompat.Object, policy TeamPolicy, ordinal i
 
 // actionSchemaInstruction 是 Lead 简报与修复提示共用的动作协议说明。
 func actionSchemaInstruction() string {
-	return "放在成对的 team-actions 开始与结束标记之间，标记之间是单个 JSON 对象。只输出一个 team-actions 动作块；如果本回合另有 Issue 归类要求，必须同时先输出一个 team-issues 块，再输出动作块。需要派发时输出相应机器块；纯沟通或澄清必须给可读回复，不能只返回归类或空动作块。对象形如 {\"collaborationPattern\":\"fan-out-and-synthesize\",\"actions\": [...]}；顶层 collaborationPattern 可选，只在协作模式明确或需要修订时声明，省略会保留已有声明。允许 classify-and-act（分类后路由）、fan-out-and-synthesize（独立分支后合并）、adversarial-verification（独立质疑验证）、tournament（同题多候选择优）、loop-until-done（有明确质量门槛和退出决策者的反复修订）；声明只表达规划意图，不替代 dependsOn、reviewOf 或验证，也不要为了形式把单 Agent 可完成的工作拆成团队。每条动作只使用这些字段：type（delegate / request_context / summarize）、sourceTaskId（本 Run 内已存在的任务 ID）、round（1 到最大轮次之间的整数）、member 与 task（delegate 和 request_context 必填：member 必须是团队里存在且启用的成员 ID，task 是具体任务内容）、fromTaskId（request_context 必填：指向本 Run 内已完成的任务）、writeLock（可选，仅 delegate/summarize：默认按任务类型决定，纯读任务可声明 none 与写任务并行）、review（可选，仅 delegate：true 表示独立审查，false 表示普通执行；默认评审成员未声明时按 true 兼容旧任务）、key 与 dependsOn（可选，仅 delegate：同一动作块内先实现后审查等先后关系用它们表达——key 是本批内的唯一别名，dependsOn 列出本批其它动作的 key 或本 Run 既有任务 ID，被依赖的动作先执行；不要用自然语言描述顺序代替依赖）、phase（可选，仅 delegate：阶段标签，implement 写任务必须依赖 phase=plan 的任务）、reviewOf（可选，仅审查 delegate：声明本条审查针对哪些任务——同批 key 或本 Run 任务 ID，被审实现完成后审查才派发，且审查结论绑定派发时的工作区版本）、ownedPaths 与 forbiddenPaths 与 doneWhen（可选，仅 delegate：三要素——本任务负责的仓库相对路径、明确不得修改的路径、可核验的完成条件；并行派活时尽量写清，让其他成员知道彼此边界；路径不得为绝对路径或包含 ..，它们是协作声明而不是隔离证明）。不要输出上述之外的字段；动作块只用于确实需要执行的自动动作，不要为无需执行的步骤伪造任务。"
+	return "放在成对的 team-actions 开始与结束标记之间，标记之间是单个 JSON 对象。只输出一个 team-actions 动作块；如果本回合另有 Issue 归类要求，必须同时先输出一个 team-issues 块，再输出动作块。需要派发时输出相应机器块；纯沟通或澄清必须给可读回复，不能只返回归类或空动作块。对象形如 {\"collaborationPattern\":\"fan-out-and-synthesize\",\"actions\": [...]}；顶层 collaborationPattern 可选，只在协作模式明确或需要修订时声明，省略会保留已有声明。允许 classify-and-act（分类后路由）、fan-out-and-synthesize（独立分支后合并）、adversarial-verification（独立质疑验证）、tournament（同题多候选择优）、loop-until-done（有明确质量门槛和退出决策者的反复修订）；声明只表达规划意图，不替代 dependsOn、reviewOf 或验证，也不要为了形式把单 Agent 可完成的工作拆成团队。每条动作只使用这些字段：type（delegate / request_context / summarize）、sourceTaskId（本 Run 内已存在的任务 ID）、round（1 到最大轮次之间的整数）、member 与 task（delegate 和 request_context 必填：member 必须是团队里存在且启用的成员 ID，task 是具体任务内容）、fromTaskId（request_context 必填：指向本 Run 内已完成的任务）、writeLock（可选，仅 delegate/summarize：默认按任务类型决定，纯读任务可声明 none 与写任务并行）、review（可选，仅 delegate：true 表示独立审查，false 表示普通执行；默认评审成员未声明时按 true 兼容旧任务）、key 与 dependsOn（可选，仅 delegate：同一动作块内先实现后审查等先后关系用它们表达——key 是本批内的唯一别名，dependsOn 列出本批其它动作的 key 或本 Run 既有任务 ID，被依赖的动作先执行；不要用自然语言描述顺序代替依赖）、phase（可选，仅 delegate：阶段标签，implement 写任务必须依赖 phase=plan 的任务）、reviewOf（可选，仅审查 delegate：声明本条审查针对哪些任务——同批 key 或本 Run 任务 ID，被审实现完成后审查才派发，且审查结论绑定派发时的工作区版本）、ownedPaths 与 forbiddenPaths 与 doneWhen（可选，仅 delegate：三要素——本任务负责的仓库相对路径、明确不得修改的路径、可核验的完成条件；并行派活时尽量写清，让其他成员知道彼此边界；路径不得为绝对路径或包含 ..，它们是协作声明而不是隔离证明）。workspaceId（可选，仅 delegate：取值 auto 表示本任务需要独立 worktree，由网关在团队开启 autoWorktree 后自动创建副本与独立执行会话；并行写不同模块时使用，只读/共享修改不要声明；产物只生成 diff，绝不自动合并回主工作区）。不要输出上述之外的字段；动作块只用于确实需要执行的自动动作，不要为无需执行的步骤伪造任务。"
 }
 
 func actionSchemaForRun(run *Run) string {
@@ -1698,6 +1706,10 @@ func buildActionTaskWithKeys(run *Run, team *Team, action *Action, batchKeys map
 		Status:           TaskPlanned,
 		InstructionsHead: InstructionsHead(prompt),
 		Reduction:        action.Type == ActionTypeSummarize,
+	}
+	// workspaceId:"auto"（auto_worktree.go）：按派生任务 ID 生成确定性工作区键。
+	if action.WorkspaceID == AutoWorkspaceRequest {
+		task.WorkspaceID = autoWorkspaceID(task.ID)
 	}
 	if workflow := planningWorkflow(run.Planning, action.WorkflowID); workflow != nil && workflow.WorkspaceID != "" {
 		task.WorkspaceID = workflow.WorkspaceID

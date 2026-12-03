@@ -628,6 +628,12 @@ class TeamSettingsDialog{
     const swarmInput=document.createElement('input');swarmInput.type='checkbox';swarmInput.checked=!!team.policy?.swarmEnabled;swarmInput.disabled=this.busy;
     swarmInput.onchange=()=>this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(team.id),{method:'PATCH',body:{version:this.team.version,policy:{swarmEnabled:swarmInput.checked}}}));
     swarmLabel.append(swarmInput,this.node('span',t_safe('启用目标契约与评测（仅新运行）')));this.body.append(swarmLabel);
+    // 自动 worktree（auto_worktree.go）：Lead 可在 delegate 里写 workspaceId:"auto"，
+    // 网关按任务建独立副本与执行会话；不自动合并/删除。
+    const autoLabel=this.node('label',undefined,'team-settings-section');
+    const autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.checked=!!team.policy?.autoWorktree;autoInput.disabled=this.busy;
+    autoInput.onchange=()=>this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(team.id),{method:'PATCH',body:{version:this.team.version,policy:{autoWorktree:autoInput.checked}}}));
+    autoLabel.append(autoInput,this.node('span',t_safe('允许主控为写任务自动创建独立 worktree（不自动合并或删除）')));this.body.append(autoLabel);
     const context=this.node('section',undefined,'team-settings-section team-context-section');
     context.append(this.node('h3',t_safe('主控上下文')));
     const actions=this.node('div',undefined,'team-context-actions');

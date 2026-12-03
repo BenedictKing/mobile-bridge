@@ -1611,7 +1611,34 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "workflow 需要独立执行会话能力，当前网关未装配")
 		return
 	}
+	// 自动 worktree 供给（auto_worktree.go）：Lead 声明 workspaceId:"auto" 的
+	// 写任务在此创建/找回独立工作区，再走独立执行会话。注册表未登记即待供给；
+	// 用户手工键未注册仍是后面的确定性失败。创建幂等由端口保证，失败按确定
+	// 性错误落账，绝不盲目重建或退回共享工作区。
+	if IsAutoWorkspaceTask(task) {
+		provisioner, ok := s.Workspaces.(WorkspaceProvisioner)
+		if !ok || s.ExecutionSessions == nil {
+			s.failDispatch(state, runID, taskID, "自动 worktree 需要工作区供给与独立执行会话能力，当前网关未装配")
+			return
+		}
+		baseCwd := team.ProjectCwd
+		if baseCwd == "" {
+			baseCwd = s.resolver.Cwd(member.SessionID)
+		}
+		if baseCwd == "" {
+			s.failDispatch(state, runID, taskID, "无法确定自动 worktree 的主工作区目录")
+			return
+		}
+		if _, err := provisioner.Provision(run, task, baseCwd); err != nil {
+			s.failDispatch(state, runID, taskID, "自动 worktree 创建失败："+err.Error())
+			return
+		}
+		cwd = ""
+	}
 	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "") && s.ExecutionSessions != nil
+	if IsAutoWorkspaceTask(task) {
+		independentExecution = true
+	}
 	if swarmReviewArtifact(run, task.ID) != nil {
 		independentExecution = false
 	}
@@ -1649,6 +1676,10 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			provisionRunID += "-workflow-" + task.WorkflowID
 		}
 		if run.Swarm != nil && swarmWorker(team, task) {
+			provisionRunID += "-" + task.ID
+		}
+		if IsAutoWorkspaceTask(task) {
+			// 每个自动 worktree 一个独立执行会话（同一成员多个隔离任务不串 cwd）。
 			provisionRunID += "-" + task.ID
 		}
 		providerSessionID, createErr = s.ExecutionSessions.EnsureExecutionSession(team.ID, provisionRunID, member, executionCwd)

@@ -37,8 +37,15 @@ func validateActionPlanGates(team *Team, run *Run, actions []Action, batchKeys m
 		tasks[task.ID] = &task
 	}
 	var violations []string
+	autoWorkspaces := countAutoWorkspaceTasks(run)
 	for i := range actions {
 		task := buildActionTaskWithKeys(run, team, &actions[i], batchKeys)
+		if IsAutoWorkspaceTask(&task) {
+			autoWorkspaces++
+			if autoWorkspaces > maxAutoWorktreesPerRun {
+				violations = append(violations, fmt.Sprintf("动作 %s：单 Run 自动 worktree 最多 %d 个，请减少并行写任务或复用已登记工作区", task.ID, maxAutoWorktreesPerRun))
+			}
+		}
 		if violation := phasePlanGateViolation(policy, &task, tasks); violation != "" {
 			violations = append(violations, violation)
 		}
