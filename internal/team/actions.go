@@ -1016,7 +1016,7 @@ func actionSchemaForRun(run *Run) string {
 // BuildLeadBriefing 返回 autoPlan Lead 的任务级成员目录与动作协议。修复提示
 // 已自带协议，普通成员和显式计划不注入；内容只依赖持久配置，保证确定性。
 func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) string {
-	if team == nil || run == nil || task == nil || !run.AutoPlan ||
+	if team == nil || !leadControlActionsAllowed(run, task) ||
 		team.LeadID == "" || task.MemberID != team.LeadID || task.IssueClassificationOnly || strings.HasPrefix(task.ID, actionRepairPrefix) {
 		return ""
 	}

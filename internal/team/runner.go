@@ -2835,17 +2835,14 @@ func (s *Service) reviewRepairTeam(runID, taskID string, result *TaskResult) *Te
 }
 
 // settlesLeadActions 报告该任务的 completed 回复是否要做 team-actions 解析
-// （§5.1 解析闸门，pollTask 在锁外调用）：仅 AutoPlan Run（创建时显式声明
-// plan 为空、Lead 自动规划，§10.2「plan 为空时才允许 Lead 产生 team-actions」
-// ——显式 Plan 优先）且任务成员是团队 Lead 时成立。执行闸门（autoDispatch）
-// 归执行流，解析与修复不受其影响。
+// （§5.1 解析闸门，pollTask 在锁外调用）：AutoPlan Run 的 Lead 控制任务，或
+// 任意 Run 的失败分诊任务（leadControlActionsAllowed，2026-12-03 起显式计划
+// 在 AutoDispatch 授权下同样自动分诊）。其余显式计划 Lead 任务仍不解析——
+// 显式 Plan 优先。执行闸门（autoDispatch）归执行流，解析与修复不受其影响。
 func (s *Service) settlesLeadActions(state *runState, taskID string) bool {
 	run := s.store.Run(state.runID)
-	if run == nil || !run.AutoPlan {
-		return false
-	}
 	task := findTaskIn(run, taskID)
-	if task == nil {
+	if !leadControlActionsAllowed(run, task) {
 		return false
 	}
 	if task.ExecutionContext == ExecutionContextLeadRun && !task.IssueClassificationOnly {
@@ -2965,7 +2962,10 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 		}
 		source := goalFeedbackWithSnapshot(fresh, findTaskIn(fresh, dispatch.taskID))
 		team := s.store.Team(fresh.TeamID)
-		leadDriven := fresh.AutoPlan && source != nil && !isAutoReductionTask(source) && team != nil &&
+		// 分诊任务（TriageFor）在显式计划 Run 中同样解析 Lead 动作：它是
+		// 网关在 AutoDispatch 授权下主动创建的改派回合。普通 Lead 任务
+		// 仍要求 AutoPlan，不改变显式计划的既有语义。
+		leadDriven := leadControlActionsAllowed(fresh, source) && !isAutoReductionTask(source) && team != nil &&
 			team.LeadID != "" && source.MemberID == team.LeadID
 		invalid := violations
 		staleFeedback := source != nil && source.GoalFeedback && goalFeedbackIsStale(fresh, source)

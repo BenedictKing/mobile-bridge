@@ -12,9 +12,15 @@ const maxFailureTriages = 2
 
 // ensureFailureTriageLocked 在确定性失败终局前补一次 Lead 分诊。
 // 返回 true 表示已补任务或记账需重试，调用方不得按旧快照 fold。
+//
+// 授权口径（2026-12-03 评审定案）：AutoDispatch 是唯一闸门，不再要求
+// run.AutoPlan。自动派发本来就在管「Lead 的改派意图是否自动执行」，显式计划
+// 与自动规划使用同一授权，避免两个开关表达同一件事；AutoDispatch=false
+// （默认）时显式计划失败仍直接终局报告，不替用户改计划。分诊只改派执行成员
+// 与任务说明，保留原任务 ID、依赖与目标，最多 maxFailureTriages 次。
 func (s *Service) ensureFailureTriageLocked(state *runState, run *Run) bool {
 	team := s.store.Team(run.TeamID)
-	if !run.AutoPlan || team == nil || team.LeadID == "" || !policyOf(team).AutoDispatch {
+	if team == nil || team.LeadID == "" || !policyOf(team).AutoDispatch {
 		return false
 	}
 	failed := failureTriageCandidate(run, team)
@@ -43,6 +49,14 @@ func (s *Service) ensureFailureTriageLocked(state *runState, run *Run) bool {
 		log.Printf("team run %s 失败分诊任务记账失败，下轮重试: %v", run.ID, err)
 	}
 	return true
+}
+
+// leadControlActionsAllowed 报告 Lead 任务是否走 team-actions 控制协议：
+// AutoPlan Run 的控制任务（§5.1），或任意 Run 的失败分诊任务——分诊是网关
+// 在 AutoDispatch 授权下主动创建的改派回合，显式计划也需要解析格式与协议
+// 注入。普通显式计划 Lead 任务保持原语义，不产生团队动作。
+func leadControlActionsAllowed(run *Run, task *Task) bool {
+	return run != nil && task != nil && (run.AutoPlan || task.TriageFor != "")
 }
 
 func failureTriageCandidate(run *Run, team *Team) *Task {

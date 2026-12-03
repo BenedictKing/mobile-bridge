@@ -236,3 +236,76 @@ func TestFailureTriageDoesNotRetriageAuthBlockedRun(t *testing.T) {
 		t.Fatalf("认证停靠必须等待用户，不得自动改派: %+v", fresh)
 	}
 }
+
+func TestFailureTriageExplicitPlanUsesSameAutoDispatchGrant(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := execRunFixture()
+	run.AutoPlan = false // 显式计划 Run：AutoDispatch 开启时同样自动分诊。
+	run.Tasks = append(run.Tasks, Task{ID: "dev-task", MemberID: "dev", Status: TaskFailed, Error: "broken", Ordinal: 1})
+	state := h.saveExecRun(t, run)
+	if !h.service.passFold(state) {
+		t.Fatal("补分诊任务后调度循环应继续")
+	}
+	fresh := h.store.Run(run.ID)
+	if fresh.Status == RunFailed || findTaskIn(fresh, "lead-triage-1") == nil {
+		t.Fatalf("显式计划失败应在终局前补 Lead 分诊: %+v", fresh.Status)
+	}
+	// 关闭自动派发：同一显式计划失败直接终局，不替用户改计划。
+	h.team.Policy.AutoDispatch = false
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	manual := execRunFixture()
+	manual.ID, manual.AutoPlan = "run-explicit-manual", false
+	manual.Tasks = append(manual.Tasks, Task{ID: "dev-task", MemberID: "dev", Status: TaskFailed, Ordinal: 1})
+	manualState := h.saveExecRun(t, manual)
+	manualState.mu.Lock()
+	created := h.service.ensureFailureTriageLocked(manualState, manual)
+	manualState.mu.Unlock()
+	if created {
+		t.Fatal("AutoDispatch=false 时显式计划不得自动分诊")
+	}
+}
+
+func TestExplicitPlanTriageLeadReplyRearmsOriginalTask(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := execRunFixture()
+	run.AutoPlan = false
+	run.Tasks = append(run.Tasks,
+		Task{ID: "dev-task", MemberID: "dev", Prompt: "旧说明", Status: TaskFailed, Attempt: 1, Ordinal: 1, Error: "broken"},
+		Task{ID: "lead-triage-1", MemberID: "lead", Status: TaskDispatching, Ordinal: 2, TriageFor: "dev-task", ExecutionContext: ExecutionContextLeadControl})
+	state := h.saveExecRun(t, run)
+	text := `<team-actions>{"actions":[{"type":"delegate","sourceTaskId":"lead-triage-1","round":2,"member":"rev","task":"换成员重做"}]}</team-actions>`
+	if !h.service.settleLeadTaskLocked(state, &taskDispatch{taskID: "lead-triage-1"}, h.team.Policy,
+		collaborationTurn(text), &TaskResult{Result: "改派给评审成员"}) {
+		t.Fatal("分诊 Lead 回合应正常结算")
+	}
+	fresh := h.store.Run(run.ID)
+	if len(fresh.PendingActions) != 1 {
+		t.Fatalf("分诊 Lead 的 delegate 应解析为待执行动作（被 AutoPlan 闸门吞掉则为 0）: %+v", fresh.PendingActions)
+	}
+	action := fresh.PendingActions[0]
+	h.service.executePlannedAction(state, h.team, h.team.Policy, &action, nil, nil)
+	original := findTaskIn(h.store.Run(run.ID), "dev-task")
+	if original == nil || original.MemberID != "rev" || original.Prompt != "换成员重做" || original.Status != TaskReady || original.Attempt != 2 {
+		t.Fatalf("显式计划的分诊改派未生效（Lead 动作可能被 AutoPlan 条件吞掉）: %+v", original)
+	}
+}
+
+func TestExplicitPlanTriageUsesLeadProtocolButOrdinaryLeadTasksDoNot(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := execRunFixture()
+	run.AutoPlan = false
+	triage := Task{ID: "lead-triage-1", MemberID: "lead", TriageFor: "dev-task", ExecutionContext: ExecutionContextLeadControl}
+	run.Tasks = append(run.Tasks, triage)
+	state := h.saveExecRun(t, run)
+	if !h.service.settlesLeadActions(state, triage.ID) {
+		t.Fatal("显式计划的分诊任务必须走 team-actions 结算入口")
+	}
+	if h.service.settlesLeadActions(state, "lead") {
+		t.Fatal("显式计划的普通 Lead 任务保持不解析团队动作")
+	}
+	if !strings.Contains(BuildLeadBriefing(h.team, run, &triage, h.team.Policy), "team-actions") {
+		t.Fatal("分诊任务需要完整动作协议注入，否则 Lead 不知道输出格式")
+	}
+}
