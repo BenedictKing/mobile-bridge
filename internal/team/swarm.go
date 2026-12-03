@@ -741,6 +741,16 @@ func swarmArtifactAuthors(run *Run, a *SwarmArtifact) []*Task {
 	return out
 }
 
+// SwarmReviewIndependenceLevel 在候选审查已独立（不同成员、不同会话）时，
+// 按执行 Agent 类型细分 same_agent / cross_agent；非独立或类型未知返回空串。
+func SwarmReviewIndependenceLevel(run *Run, teamRow *Team, artifactID string) string {
+	if !SwarmReviewIndependent(run, artifactID) {
+		return ""
+	}
+	a := swarmArtifact(run, artifactID)
+	return independenceLevel(run, teamRow, findTaskIn(run, a.ReviewTaskID), swarmArtifactAuthors(run, a))
+}
+
 func SwarmReviewIndependent(run *Run, artifactID string) bool {
 	a := swarmArtifact(run, artifactID)
 	if a == nil {

@@ -46,7 +46,7 @@ const TEAM_SWARM_EN={
   '契约草稿':'Contract draft','查看契约配置':'View contract configuration','未取得独立审查结论':'No independent review verdict yet',
   '契约尚未冻结，不能运行候选检查。':'Freeze the contract before evaluating candidates.',
   '等待处理':'Needs attention','待验证':'Needs verification','结果待确认':'Result needs confirmation',
-  '非独立审查':'Non-independent review','审查':'Review','检查对象尚未就绪。':'The evaluation subject is not ready.',
+  '非独立审查':'Non-independent review','同类 Agent 审查':'Same-agent review','审查':'Review','检查对象尚未就绪。':'The evaluation subject is not ready.',
   'outcome_unknown':'Result needs reconciliation',
   '查看候选差异':'View candidate diff','正在读取差异…':'Loading diff…','读取差异失败，可重试。':'Could not load the diff. Try again.',
   '重试读取差异':'Retry loading diff','此候选没有文件差异。':'This candidate has no file changes.',
@@ -293,7 +293,7 @@ class TeamSwarmPanel{
       if(artifact.isolation==='local_snapshot')row.append(this.node('p',this.text('本地快照检查，不等同于操作系统沙箱。'),'muted'));
       const review=artifact.review;
       if(review){
-        const label=review.independent===false?'非独立审查':review.independent===true?'独立审查':'审查';
+        const label=review.independent===false?'非独立审查':review.independenceLevel==='same_agent'?'同类 Agent 审查':review.independent===true?'独立审查':'审查';
         row.append(this.node('p',this.text(label)+' · '+this.status(review.verdict||'unknown')+' · '+this.text(TEAM_SWARM_STATUS[review.validity]||'有效性未知'),'muted'));
       }else if(this.contract.requireIndependentReview)row.append(this.node('p',this.text('未取得独立审查结论'),'muted'));
       if(!integration){

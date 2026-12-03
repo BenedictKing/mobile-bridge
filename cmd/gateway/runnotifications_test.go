@@ -116,7 +116,7 @@ func TestTeamRunNotificationRetriesProductionRecord(t *testing.T) {
 					t.Fatal(err)
 				}
 				kind := runnotification.RunNotifyCompleted
-				title, body := team.RunNotificationText(run, kind)
+				title, body := team.RunNotificationText(run, store.Team(run.TeamID), kind)
 				settings := []byte(`{"enabled":true,"server":"https://ntfy.invalid","topic":"runs"}`)
 				if err := os.WriteFile(filepath.Join(dir, "notifications.json"), settings, 0o600); err != nil {
 					t.Fatal(err)

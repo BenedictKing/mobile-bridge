@@ -92,7 +92,7 @@ autoPlan Lead 可在 `<team-actions>` 顶层声明 `collaborationPattern`，把�
 ## 4. 审查、验证与交付
 
 1. 审查任务通过 `reviewOf` 绑定被审任务及依赖，不允许没有因果关系的“通过”覆盖执行事实。
-   独立性在成员维度之外按实际执行的 Agent 类型分级：任务与交付证据投影 `reviewIndependenceLevel`（`same_member` / `same_agent` / `cross_agent`），执行线程绑定的类型优先于成员当前配置；被审任务缺失或任一方类型未知时不投影。界面对 `same_agent` 标示“同类 Agent 审查”，仅作提示，不阻断裁决；模型不落账，不据此宣称“同模型”。
+   独立性在成员维度之外按实际执行的 Agent 类型分级：任务与交付证据投影 `reviewIndependenceLevel`（`same_member` / `same_agent` / `cross_agent`），执行线程绑定的类型优先于成员当前配置；被审任务缺失或任一方类型未知时不投影。Swarm 候选审查在已判独立（不同成员、不同实际会话）时同样投影 `review.independenceLevel`，集成候选按全部输入作者取最弱档。界面对 `same_agent` 标示“同类 Agent 审查”，仅作提示，不阻断裁决；模型不落账，不据此宣称“同模型”。
 2. 审查绑定派发时工作区指纹；后续写入使旧裁决标为 stale，但不篡改历史 verdict。
    审查协议把问题分为「阻塞问题」（必须写出具体触发场景，且影响正确性、数据、安全或验收条件）和「建议」；没有阻塞问题时裁决 passed，建议不构成返工理由。目标评估只针对阻塞问题派发返工，并要求返工补一条能拦住同类错误的测试或检查。
    目标评估的执行事实显式带 `reviewVerdict`（含 stale），供主控按裁决决定返工。
@@ -106,7 +106,7 @@ autoPlan Lead 可在 `<team-actions>` 顶层声明 `collaborationPattern`，把�
    Run 通知只有在本地账本记录成功后才可投递。首次写入失败时，网关对已经发生的 Run 事件重试记账，存储恢复后再按既有通道发出。旧行、退避状态和已有送达痕迹在保存失败时保持有效。关停补记水位应覆盖尚未入账的事实，水位写失败仍使用上次成功值。
    持续写失败时，待写区按 Run 与通知类别合并，最多保留 2,000 项。超限按时间裁剪，启动时可从 Run 快照补回仍可见的状态；已被裁剪的瞬时停滞提醒无法由快照还原。
    Team 持有 Run 状态到 `completed`、`failed`、`cancelled`、`stopped`、`waiting_input`、`stall` 通知类别的映射和文案。投递账本按同一类别持久记账、退避和补发，不决定 Team 状态或通知文案。
-   `stall` 只覆盖有活调度循环的 Run（20 分钟无任务成功，每段停滞通知一次），并从快照确定性归因：`run_stalled` 载荷带 `reasonCode`（`verify_gate` / `question` / `lead_running` / `member_running` / `queued` / `ready_blocked` / `no_progress`，按此优先级取首个命中）及责任 `taskId`、`memberId`。成员提问不停靠 Run，故待答问题按停滞归因。通知正文、最近回音和 Run 页提示条写明原因与责任对象；旧事件缺 `reasonCode` 时保留原文案。停滞仍只通知，不自动重发、不改 Run 状态。
+   `stall` 只覆盖有活调度循环的 Run（20 分钟无任务成功，每段停滞通知一次），并从快照确定性归因：`run_stalled` 载荷带 `reasonCode`（`verify_gate` / `question` / `lead_running` / `member_running` / `queued` / `ready_blocked` / `no_progress`，按此优先级取首个命中）及责任 `taskId`、`memberId`。成员提问不停靠 Run，故待答问题按停滞归因。通知正文、最近回音和 Run 页提示条写明原因与责任对象，成员按备注名显示，团队缺失时回落成员 ID；旧事件缺 `reasonCode` 时保留原文案。停滞仍只通知，不自动重发、不改 Run 状态。
    Team 的手机收件箱按收到状态事件的顺序入账。收件箱暂时不可写时保留原通知内容，存储恢复后自动重试；正常关停再次尝试写入。恢复后重启仍能读到每条已保存的通知。
 
 ## 5. 工作区、预算与恢复

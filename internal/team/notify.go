@@ -251,14 +251,19 @@ func StallReasonText(code string) string {
 	return ""
 }
 
-// stallNotifyBody 组装停滞通知正文：原因 + 责任任务/成员 + 处理提示。
-func stallNotifyBody(run *Run) string {
+// stallNotifyBody 组装停滞通知正文：原因 + 责任任务/成员 + 处理提示。成员
+// 显示备注名，与 Run 页同口径；团队缺失或无备注名时回落成员 ID。
+func stallNotifyBody(run *Run, teamRow *Team) string {
 	diagnosis := DiagnoseStall(run)
 	line := "已超过 20 分钟没有任务成功完成：" + StallReasonText(diagnosis.ReasonCode)
 	if diagnosis.TaskID != "" {
 		line += "（任务 " + diagnosis.TaskID
 		if diagnosis.MemberID != "" {
-			line += " · 成员 " + diagnosis.MemberID
+			name := diagnosis.MemberID
+			if member := memberOf(teamRow, diagnosis.MemberID); member != nil && member.Name != "" {
+				name = member.Name
+			}
+			line += " · 成员 " + name
 		}
 		line += "）"
 	}
@@ -291,7 +296,7 @@ const notifyResultTasks = 3
 // 带前 3 个已完成任务的结果摘要（§6.5 salvage：Run 失败/停止也必须保留已
 // 完成结果，绝不因后续失败吞掉）。stall 的精确时长只在 journal 事件的
 // payload 里，正文按默认判定线表述。kind 不在通知词汇内时返回空串。
-func RunNotificationText(run *Run, kind string) (string, string) {
+func RunNotificationText(run *Run, teamRow *Team, kind string) (string, string) {
 	if run == nil {
 		return "", ""
 	}
@@ -308,7 +313,7 @@ func RunNotificationText(run *Run, kind string) (string, string) {
 	case runnotification.RunNotifyWaitingInput:
 		return notifyTitle(RunWaitingAction(run).Label, goal), notifyBody(run, false)
 	case runnotification.RunNotifyStall:
-		return notifyTitle("运行疑似停滞", goal), stallNotifyBody(run)
+		return notifyTitle("运行疑似停滞", goal), stallNotifyBody(run, teamRow)
 	}
 	return "", ""
 }

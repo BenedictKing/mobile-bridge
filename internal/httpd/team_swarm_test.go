@@ -149,6 +149,9 @@ func TestSwarmHTTPProjectionDoesNotExposePrivateOperationLedger(t *testing.T) {
 		if suffix != "/evals" && !strings.Contains(response.Body.String(), `"independent": false`) {
 			t.Errorf("shared actual session must not appear independent on %s: %s", suffix, response.Body.String())
 		}
+		if strings.Contains(response.Body.String(), "independenceLevel") {
+			t.Errorf("non-independent review must not carry an agent level on %s: %s", suffix, response.Body.String())
+		}
 	}
 }
 

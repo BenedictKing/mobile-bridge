@@ -3408,7 +3408,7 @@ func (e *teamIntegrationEnv) attachRunNotifications(t *testing.T, ledger *notifi
 		if run == nil {
 			return
 		}
-		title, body := team.RunNotificationText(run, kind)
+		title, body := team.RunNotificationText(run, e.store.Team(run.TeamID), kind)
 		if title == "" {
 			return
 		}
@@ -3429,7 +3429,7 @@ func teamBackfillCandidates(e *teamIntegrationEnv) []notifications.RunBackfillCa
 		if kind == "" {
 			continue
 		}
-		title, body := team.RunNotificationText(run, kind)
+		title, body := team.RunNotificationText(run, e.store.Team(run.TeamID), kind)
 		if title == "" {
 			continue
 		}

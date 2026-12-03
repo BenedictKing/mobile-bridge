@@ -148,6 +148,13 @@ test('integrated artifacts can be evaluated directly without pretending to be a 
   assert.match(text(root),/独立审查 · 已通过 · 有效/);assert.doesNotMatch(text(root),/未取得独立审查结论/);
 });
 
+test('same-agent candidate review is labelled separately from cross-agent independent review',()=>{
+  const reviewed=review=>{const value=run({swarm:{schemaVersion:1,contract:contract(),artifacts:[{id:'a',taskId:'impl',contentHash:'abc',review}]}});return text(setup(value).root);};
+  assert.match(reviewed({verdict:'passed',independent:true,independenceLevel:'same_agent',validity:'fresh'}),/同类 Agent 审查 · 已通过/);
+  assert.match(reviewed({verdict:'passed',independent:true,independenceLevel:'cross_agent',validity:'fresh'}),/独立审查 · 已通过/);
+  assert.match(reviewed({verdict:'passed',independent:false,independenceLevel:'same_agent',validity:'fresh'}),/非独立审查 · 已通过/);
+});
+
 test('integration requires two selected actual candidates and keeps integration output separate',async()=>{
   const calls=[];
   const value=run({swarm:{schemaVersion:1,contract:contract(),artifacts:[{id:'a',taskId:'impl-a',contentHash:'abc'},{id:'b',taskId:'impl-b',contentHash:'def'},{id:'i',kind:'integration',contentHash:'ghi'}]}});

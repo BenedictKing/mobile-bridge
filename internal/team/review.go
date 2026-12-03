@@ -96,18 +96,29 @@ func ReviewIndependenceLevel(run *Run, teamRow *Team, task *Task) string {
 		if target == nil {
 			return ""
 		}
-		if target.MemberID == task.MemberID {
-			return ReviewIndependenceSameMember
-		}
 		reviewed = append(reviewed, target)
 	}
-	reviewerKind := taskAgentKind(run, teamRow, task)
+	return independenceLevel(run, teamRow, task, reviewed)
+}
+
+// independenceLevel 比较审查者与全部被审作者，取最弱档位（普通审查与 Swarm
+// 候选审查共用）。作者为空或任一方 Agent 类型未知时返回空串。
+func independenceLevel(run *Run, teamRow *Team, reviewer *Task, authors []*Task) string {
+	if reviewer == nil || len(authors) == 0 {
+		return ""
+	}
+	for _, author := range authors {
+		if author.MemberID == reviewer.MemberID {
+			return ReviewIndependenceSameMember
+		}
+	}
+	reviewerKind := taskAgentKind(run, teamRow, reviewer)
 	if reviewerKind == "" {
 		return ""
 	}
 	level := ReviewIndependenceCrossAgent
-	for _, target := range reviewed {
-		switch taskAgentKind(run, teamRow, target) {
+	for _, author := range authors {
+		switch taskAgentKind(run, teamRow, author) {
 		case "":
 			return ""
 		case reviewerKind:
@@ -127,12 +138,8 @@ func taskAgentKind(run *Run, teamRow *Team, task *Task) string {
 			}
 		}
 	}
-	if teamRow != nil {
-		for i := range teamRow.Members {
-			if teamRow.Members[i].ID == task.MemberID {
-				return teamRow.Members[i].AgentKind
-			}
-		}
+	if member := memberOf(teamRow, task.MemberID); member != nil {
+		return member.AgentKind
 	}
 	return ""
 }

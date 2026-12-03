@@ -191,7 +191,11 @@ func (h *handler) swarmProject(run *team.Run) any {
 				if task.ResultDetail != nil {
 					verdict = task.ResultDetail.ReviewVerdict
 				}
-				a.Set("review", goalObject(map[string]any{"verdict": verdict, "independent": team.SwarmReviewIndependent(run, stringField(a, "id")), "validity": map[bool]string{true: "stale", false: "fresh"}[task.ReviewVerdictStale]}))
+				review := goalObject(map[string]any{"verdict": verdict, "independent": team.SwarmReviewIndependent(run, stringField(a, "id")), "validity": map[bool]string{true: "stale", false: "fresh"}[task.ReviewVerdictStale]}).(*jsoncompat.Object)
+				if level := team.SwarmReviewIndependenceLevel(run, h.server.TeamStore.Team(run.TeamID), stringField(a, "id")); level != "" {
+					review.Set("independenceLevel", level)
+				}
+				a.Set("review", review)
 			}
 		}
 	}

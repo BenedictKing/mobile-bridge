@@ -980,3 +980,37 @@ func TestSwarmRepairRechecksStaleFindingBeforeAppend(t *testing.T) {
 		t.Fatal("不能重复修复绑定或消耗两次预算")
 	}
 }
+
+func TestSwarmReviewIndependenceLevelComparesEveryInputAgent(t *testing.T) {
+	teamRow := &Team{Members: []TeamMember{
+		{ID: "first-author", AgentKind: "codex"},
+		{ID: "second-author", AgentKind: "claude"},
+		{ID: "reviewer", AgentKind: "kimi"},
+	}}
+	run := &Run{Swarm: newSwarm("chain"), Tasks: []Task{
+		{ID: "first", MemberID: "first-author", DispatchSessionID: "first-session"},
+		{ID: "second", MemberID: "second-author", DispatchSessionID: "second-session"},
+		{ID: "review", MemberID: "reviewer", DispatchSessionID: "review-session"},
+	}}
+	run.Swarm.Artifacts = []SwarmArtifact{
+		{ID: "a", TaskID: "first", Kind: "task"},
+		{ID: "b", TaskID: "second", Kind: "task"},
+		{ID: "i", Kind: "integration", Inputs: []string{"a", "b"}, ReviewTaskID: "review"},
+	}
+	if got := SwarmReviewIndependenceLevel(run, teamRow, "i"); got != ReviewIndependenceCrossAgent {
+		t.Fatalf("审查 Agent 与全部输入作者都不同应为 cross_agent，得到 %q", got)
+	}
+	// 集成候选取最弱档：任一输入作者与审查者同类即 same_agent。
+	teamRow.Members[2].AgentKind = "claude"
+	if got := SwarmReviewIndependenceLevel(run, teamRow, "i"); got != ReviewIndependenceSameAgent {
+		t.Fatalf("与任一输入作者同类应为 same_agent，得到 %q", got)
+	}
+	// 共享实际会话已判非独立：不再细分档位，由 independent=false 表达。
+	run.Tasks[2].DispatchSessionID = "first-session"
+	if got := SwarmReviewIndependenceLevel(run, teamRow, "i"); got != "" {
+		t.Fatalf("非独立审查不应给出档位，得到 %q", got)
+	}
+	if got := SwarmReviewIndependenceLevel(run, teamRow, "missing"); got != "" {
+		t.Fatalf("候选不存在应返回空串，得到 %q", got)
+	}
+}

@@ -1509,7 +1509,7 @@ func recordTeamRunNotification(ledger *notifications.RunNotificationLedger, stor
 	if run == nil {
 		return
 	}
-	title, body := team.RunNotificationText(run, kind)
+	title, body := team.RunNotificationText(run, store.Team(run.TeamID), kind)
 	if title == "" {
 		return
 	}
@@ -1529,7 +1529,7 @@ func appendTeamRunMobileEvent(feed *notifications.MobileEvents, store *team.Stor
 	if run == nil {
 		return
 	}
-	title, body := team.RunNotificationText(run, kind)
+	title, body := team.RunNotificationText(run, store.Team(run.TeamID), kind)
 	if title == "" {
 		return
 	}
@@ -1575,7 +1575,7 @@ func backfillTeamRunNotifications(ledger *notifications.RunNotificationLedger, s
 		if kind == "" {
 			continue
 		}
-		title, body := team.RunNotificationText(run, kind)
+		title, body := team.RunNotificationText(run, store.Team(run.TeamID), kind)
 		if title == "" {
 			continue
 		}

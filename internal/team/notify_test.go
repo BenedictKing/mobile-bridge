@@ -135,7 +135,7 @@ func TestRunNotificationTextComposition(t *testing.T) {
 		},
 	}
 	// 标题：goal 截 60 rune。
-	title, body := RunNotificationText(run, runnotification.RunNotifyCompleted)
+	title, body := RunNotificationText(run, nil, runnotification.RunNotifyCompleted)
 	if !strings.HasPrefix(title, "本轮执行结束：") || len([]rune(title)) != len([]rune("本轮执行结束："))+60 {
 		t.Fatalf("标题应含 goal 前 60 rune: %q", title)
 	}
@@ -155,30 +155,30 @@ func TestRunNotificationTextComposition(t *testing.T) {
 		t.Fatalf("只携带前 3 个结果: %q", body)
 	}
 	// 失败通知同样带 salvage 结果（§6.5：失败不得吞掉已完成结果）。
-	title, body = RunNotificationText(run, runnotification.RunNotifyFailed)
+	title, body = RunNotificationText(run, nil, runnotification.RunNotifyFailed)
 	if !strings.HasPrefix(title, "运行失败：") || !strings.Contains(body, "有任务失败") || !strings.Contains(body, "- a：第一项结果") {
 		t.Fatalf("失败通知应含原因与 salvage 结果: %q / %q", title, body)
 	}
 	// 取消：原因+计数，无结果摘要。
-	_, body = RunNotificationText(run, runnotification.RunNotifyCancelled)
+	_, body = RunNotificationText(run, nil, runnotification.RunNotifyCancelled)
 	if !strings.Contains(body, "有任务失败") || strings.Contains(body, "- a：") {
 		t.Fatalf("取消通知不带结果摘要: %q", body)
 	}
 	// waiting_input：原因+计数。
-	_, body = RunNotificationText(run, runnotification.RunNotifyWaitingInput)
+	_, body = RunNotificationText(run, nil, runnotification.RunNotifyWaitingInput)
 	if !strings.Contains(body, "有任务失败") || !strings.Contains(body, "任务 6 个") {
 		t.Fatalf("waiting_input 通知应含原因与计数: %q", body)
 	}
 	// stall：判定线表述（精确时长在 journal 事件 payload）。
-	title, body = RunNotificationText(run, runnotification.RunNotifyStall)
+	title, body = RunNotificationText(run, nil, runnotification.RunNotifyStall)
 	if !strings.HasPrefix(title, "运行疑似停滞：") || !strings.Contains(body, "20 分钟") || !strings.Contains(body, "未停止") {
 		t.Fatalf("stall 通知文案不符: %q / %q", title, body)
 	}
 	// 非 compliment：未知类别与 nil run。
-	if title, body = RunNotificationText(run, "bogus"); title != "" || body != "" {
+	if title, body = RunNotificationText(run, nil, "bogus"); title != "" || body != "" {
 		t.Fatalf("未知类别应返回空文案: %q %q", title, body)
 	}
-	if title, body := RunNotificationText(nil, runnotification.RunNotifyCompleted); title != "" || body != "" {
+	if title, body := RunNotificationText(nil, nil, runnotification.RunNotifyCompleted); title != "" || body != "" {
 		t.Fatalf("nil run 应返回空文案: %q %q", title, body)
 	}
 }
@@ -540,9 +540,14 @@ func TestDiagnoseStallPicksStrongestBlocker(t *testing.T) {
 			t.Errorf("%s: %+v，期望 %+v", tc.name, got, tc.want)
 		}
 	}
-	body := stallNotifyBody(&Run{Status: RunDispatching, Tasks: tasks(TaskCompleted), PendingQuestions: []PendingQuestion{{TaskID: "t1", Status: QuestionStatusOpen}}})
-	if !strings.Contains(body, "成员问题待回答（任务 t1 · 成员 m1）") || !strings.Contains(body, "请回答成员问题") || !strings.Contains(body, "不会自动重发") {
+	questionRun := &Run{Status: RunDispatching, Tasks: tasks(TaskCompleted), PendingQuestions: []PendingQuestion{{TaskID: "t1", Status: QuestionStatusOpen}}}
+	body := stallNotifyBody(questionRun, &Team{Members: []TeamMember{{ID: "m1", Name: "前端"}}})
+	if !strings.Contains(body, "成员问题待回答（任务 t1 · 成员 前端）") || !strings.Contains(body, "请回答成员问题") || !strings.Contains(body, "不会自动重发") {
 		t.Fatalf("问题停滞通知正文不符: %q", body)
+	}
+	// 团队缺失时回落成员 ID，不丢责任对象。
+	if body := stallNotifyBody(questionRun, nil); !strings.Contains(body, "（任务 t1 · 成员 m1）") {
+		t.Fatalf("团队缺失应回落成员 ID: %q", body)
 	}
 	if StallReasonText("legacy") != "" {
 		t.Fatal("未知原因码应返回空串，由调用方回落通用文案")
