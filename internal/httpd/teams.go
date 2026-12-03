@@ -2666,6 +2666,9 @@ func teamDeliveryEvidence(teamRow *team.Team, run *team.Run) *jsoncompat.Object 
 		if independence := team.ReviewIndependence(run, teamRow, reviewTask); independence != nil {
 			review.Set("reviewIndependence", *independence)
 		}
+		if level := team.ReviewIndependenceLevel(run, teamRow, reviewTask); level != "" {
+			review.Set("reviewIndependenceLevel", level)
+		}
 		if reviewTask.HeadRevision != "" {
 			review.Set("headRevision", reviewTask.HeadRevision)
 		}
@@ -2763,6 +2766,9 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 				}
 				if independence := team.ReviewIndependence(run, teamRow, model); independence != nil {
 					task.Set("reviewIndependence", *independence)
+				}
+				if level := team.ReviewIndependenceLevel(run, teamRow, model); level != "" {
+					task.Set("reviewIndependenceLevel", level)
 				}
 			}
 			if source := sourceSessions[taskID]; source != "" {

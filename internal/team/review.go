@@ -75,6 +75,68 @@ func ReviewIndependence(run *Run, teamRow *Team, task *Task) *bool {
 	return &independent
 }
 
+// 审查独立性分级：成员不同只说明上下文独立；执行 Agent 类型相同时常是同一
+// 模型家族，审查容易沿用实现者的盲区。模型本身不落账（只在运行期会话快照
+// 里），因此只按已落盘的 agentKind 分级，不宣称「同模型」。
+const (
+	ReviewIndependenceSameMember = "same_member"
+	ReviewIndependenceSameAgent  = "same_agent"
+	ReviewIndependenceCrossAgent = "cross_agent"
+)
+
+// ReviewIndependenceLevel 返回审查任务相对全部被审任务的最弱独立性档位；
+// 引用缺失或任一方 Agent 类型未知时返回空串（不猜测）。
+func ReviewIndependenceLevel(run *Run, teamRow *Team, task *Task) string {
+	if !IsReviewTask(teamRow, task) || len(task.ReviewOf) == 0 {
+		return ""
+	}
+	reviewed := make([]*Task, 0, len(task.ReviewOf))
+	for _, taskID := range task.ReviewOf {
+		target := findTaskIn(run, taskID)
+		if target == nil {
+			return ""
+		}
+		if target.MemberID == task.MemberID {
+			return ReviewIndependenceSameMember
+		}
+		reviewed = append(reviewed, target)
+	}
+	reviewerKind := taskAgentKind(run, teamRow, task)
+	if reviewerKind == "" {
+		return ""
+	}
+	level := ReviewIndependenceCrossAgent
+	for _, target := range reviewed {
+		switch taskAgentKind(run, teamRow, target) {
+		case "":
+			return ""
+		case reviewerKind:
+			level = ReviewIndependenceSameAgent
+		}
+	}
+	return level
+}
+
+// taskAgentKind 取任务实际执行的 Agent 类型：执行线程的绑定快照优先（派发
+// 时落账），未派发时回落成员当前配置。
+func taskAgentKind(run *Run, teamRow *Team, task *Task) string {
+	if run != nil && task.ExecutionThreadID != "" {
+		for i := range run.Threads {
+			if run.Threads[i].ID == task.ExecutionThreadID && run.Threads[i].AgentKind != "" {
+				return run.Threads[i].AgentKind
+			}
+		}
+	}
+	if teamRow != nil {
+		for i := range teamRow.Members {
+			if teamRow.Members[i].ID == task.MemberID {
+				return teamRow.Members[i].AgentKind
+			}
+		}
+	}
+	return ""
+}
+
 // planInputIsReview 判定计划条目是否承担审查语义（IsReviewTask 的创建期
 // 口径）：review=true 显式；未声明时默认评审成员承接的条目按审查兼容。
 func planInputIsReview(team *Team, input PlanTaskInput) bool {

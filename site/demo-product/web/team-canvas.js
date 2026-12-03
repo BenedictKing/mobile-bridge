@@ -136,7 +136,7 @@ function teamCanvasOwnerLine(item,t=value=>value,agentLabel=value=>value){
 function teamCanvasDeliveryRows(run,t=value=>value){
   const delivery=run?.delivery||{},result=delivery.resultSummary||{},rows=[];
   if(result.text)rows.push(result.text+(result.truncated?' · '+t('内容已截断'):''));
-  if(delivery.review)rows.push(t('评审结果')+' · '+t(delivery.review.verdict||'状态待同步')+(delivery.review.stale?' · '+t('评审结果已过期'):'')+(delivery.review.reviewIndependence===false?' · '+t('非独立审查'):''));
+  if(delivery.review)rows.push(t('评审结果')+' · '+t(delivery.review.verdict||'状态待同步')+(delivery.review.stale?' · '+t('评审结果已过期'):'')+(delivery.review.reviewIndependence===false?' · '+t('非独立审查'):delivery.review.reviewIndependenceLevel==='same_agent'?' · '+t('同类 Agent 审查'):''));
   if(delivery.verify){
     const unknown=delivery.verify.status==='unknown'||delivery.verify.exitCode===-1;
     const label=delivery.verify.configured===false?t('未配置'):unknown?t('结果未知'):t(delivery.verify.status||'待验证');

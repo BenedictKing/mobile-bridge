@@ -29,6 +29,7 @@ type deliveryEvidenceView struct {
 		Stale              bool     `json:"stale"`
 		ReviewOf           []string `json:"reviewOf"`
 		ReviewIndependence *bool    `json:"reviewIndependence"`
+		IndependenceLevel  string   `json:"reviewIndependenceLevel"`
 		HeadRevision       string   `json:"headRevision"`
 		DiffHash           string   `json:"diffHash"`
 	} `json:"review"`
@@ -125,6 +126,14 @@ func TestRunDetailMarksSelfReviewAndVerificationEnvironmentFailure(t *testing.T)
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}
+	for i := range teamRow.Members {
+		if teamRow.Members[i].ID == "lead" {
+			teamRow.Members[i].AgentKind = "codex"
+		}
+	}
+	if err := env.store.SaveTeam(teamRow); err != nil {
+		t.Fatal(err)
+	}
 	execution, review := false, true
 	run := &team.Run{
 		ID: "run-self-review", TeamID: teamID, Goal: "标识自审", Status: team.RunCompleted,
@@ -148,6 +157,7 @@ func TestRunDetailMarksSelfReviewAndVerificationEnvironmentFailure(t *testing.T)
 		Tasks []struct {
 			ID                 string `json:"id"`
 			ReviewIndependence *bool  `json:"reviewIndependence"`
+			IndependenceLevel  string `json:"reviewIndependenceLevel"`
 		} `json:"tasks"`
 		Delivery deliveryEvidenceView `json:"delivery"`
 	}
@@ -155,8 +165,13 @@ func TestRunDetailMarksSelfReviewAndVerificationEnvironmentFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	independence := map[string]*bool{}
+	levels := map[string]string{}
 	for _, task := range detail.Tasks {
 		independence[task.ID] = task.ReviewIndependence
+		levels[task.ID] = task.IndependenceLevel
+	}
+	if levels["review-independent"] != team.ReviewIndependenceCrossAgent || levels["review-self"] != team.ReviewIndependenceSameMember || levels["impl-other"] != "" {
+		t.Fatalf("审查独立性档位投影不符: %+v", levels)
 	}
 	if independence["review-independent"] == nil || !*independence["review-independent"] ||
 		independence["review-self"] == nil || *independence["review-self"] {
@@ -164,6 +179,9 @@ func TestRunDetailMarksSelfReviewAndVerificationEnvironmentFailure(t *testing.T)
 	}
 	if detail.Delivery.Review == nil || detail.Delivery.Review.ReviewIndependence == nil || *detail.Delivery.Review.ReviewIndependence {
 		t.Fatalf("交付证据应标识最新审查为自审: %+v", detail.Delivery.Review)
+	}
+	if detail.Delivery.Review.IndependenceLevel != team.ReviewIndependenceSameMember {
+		t.Fatalf("交付证据档位应为 same_member: %+v", detail.Delivery.Review)
 	}
 	if detail.Delivery.Verify.Status != "unknown" {
 		t.Fatalf("环境失败应在交付证据中标记 unknown: %+v", detail.Delivery.Verify)

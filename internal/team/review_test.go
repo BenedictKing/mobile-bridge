@@ -207,3 +207,41 @@ func TestReviewFlagSurvivesSnapshotCloneAndJournalRebuild(t *testing.T) {
 		t.Fatalf("journal 重建丢失 review=false: %+v", run.Tasks)
 	}
 }
+
+func TestReviewIndependenceLevelUsesExecutedAgentKind(t *testing.T) {
+	teamRow := reviewTestTeam()
+	teamRow.Members[1].AgentKind = "codex"
+	teamRow.Members[2].AgentKind = "codex"
+	review := true
+	run := &Run{
+		Threads: []ExecutionThread{{ID: "th-rev", MemberID: "rev", AgentKind: "claude"}},
+		Tasks: []Task{
+			{ID: "impl", MemberID: "dev"},
+			{ID: "impl-2", MemberID: "dev"},
+			{ID: "self", MemberID: "rev", Review: new(bool)},
+			{ID: "r-cross", MemberID: "rev", Review: &review, ReviewOf: []string{"impl"}, ExecutionThreadID: "th-rev"},
+			{ID: "r-same", MemberID: "rev", Review: &review, ReviewOf: []string{"impl", "impl-2"}},
+			{ID: "r-self", MemberID: "rev", Review: &review, ReviewOf: []string{"impl", "self"}, ExecutionThreadID: "th-rev"},
+			{ID: "r-missing", MemberID: "rev", Review: &review, ReviewOf: []string{"gone"}},
+			{ID: "plain", MemberID: "dev"},
+		},
+	}
+	cases := map[string]string{
+		// 执行线程绑定的 Agent 优先于成员当前配置（成员事后改了类型也不改写历史）。
+		"r-cross":   ReviewIndependenceCrossAgent,
+		"r-same":    ReviewIndependenceSameAgent,
+		"r-self":    ReviewIndependenceSameMember,
+		"r-missing": "",
+		"plain":     "",
+	}
+	for id, want := range cases {
+		if got := ReviewIndependenceLevel(run, teamRow, findTaskIn(run, id)); got != want {
+			t.Errorf("%s: level=%q，期望 %q", id, got, want)
+		}
+	}
+	// 任一方 Agent 类型未知时不猜测档位。
+	teamRow.Members[1].AgentKind = ""
+	if got := ReviewIndependenceLevel(run, teamRow, findTaskIn(run, "r-same")); got != "" {
+		t.Fatalf("未知 Agent 类型应返回空档位，得到 %q", got)
+	}
+}

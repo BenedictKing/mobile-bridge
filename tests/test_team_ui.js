@@ -174,6 +174,10 @@ test('self review is visibly labelled as non-independent',()=>{
   assert.match(text(card),/Non-independent review/);
   const independent=screen.renderTask({id:'review-independent',memberId:'buddy',status:'completed',reviewIndependence:true});
   assert.doesNotMatch(text(independent),/Non-independent review/);
+  const sameAgent=screen.renderTask({id:'review-same-agent',memberId:'buddy',status:'completed',reviewIndependence:true,reviewIndependenceLevel:'same_agent'});
+  assert.match(text(sameAgent),/Same-agent review/);
+  const crossAgent=screen.renderTask({id:'review-cross-agent',memberId:'buddy',status:'completed',reviewIndependence:true,reviewIndependenceLevel:'cross_agent'});
+  assert.doesNotMatch(text(crossAgent),/Same-agent review|Non-independent review/);
 });
 
 test('tasks group by phase and legacy tasks fall back to other',()=>{

@@ -644,6 +644,15 @@ test('delivery evidence names isolated workspaces that are not merged',()=>{
   assert.doesNotMatch(text(box),/待回答问题/,'没有待答问题时不显示该维度');
 });
 
+test('delivery evidence flags same-agent review without calling it non-independent',()=>{
+  const make=(tag,value,cls)=>{const node=new FakeNode(tag);if(value!==undefined)node.textContent=value;if(cls)node.className=cls;return node;};
+  const evidence=level=>{const box=new FakeNode('div');renderTeamDeliveryEvidence(box,{agent:{completed:1,total:1},verify:{configured:false},pendingQuestions:0,
+    review:{verdict:'passed',reviewIndependence:true,reviewIndependenceLevel:level},resultSummary:{text:'',truncated:false}},make);return text(box);};
+  assert.match(evidence('same_agent'),/同类 Agent 审查/);
+  assert.doesNotMatch(evidence('same_agent'),/非独立审查/);
+  assert.doesNotMatch(evidence('cross_agent'),/同类 Agent 审查/);
+});
+
 test('a failed refresh keeps the current workflow card',async()=>{
   const run={id:'run-1',status:'running',version:1,tasks:[{id:'lead',memberId:'lead',status:'running'}]};
   const root=new FakeNode('div');let fail=false;

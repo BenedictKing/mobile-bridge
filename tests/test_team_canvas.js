@@ -267,6 +267,8 @@ test('issue detail shows bounded delivery, review and verification evidence',()=
     '待回答问题 · 1',
     '工作区 · ws-1',
   ]);
+  const sameAgent=teamCanvasDeliveryRows({delivery:{review:{verdict:'passed',reviewIndependence:true,reviewIndependenceLevel:'same_agent'}}});
+  assert.deepEqual(sameAgent,['评审结果 · passed · 同类 Agent 审查']);
 });
 
 test('canvas wires reference rendered bubble nodes and omit missing source records',()=>{
