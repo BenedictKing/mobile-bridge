@@ -479,6 +479,11 @@ type Task struct {
 	ReviewOf []string `json:"reviewOf,omitempty"`
 	// ReviewPaths 是被审任务声明触及的仓库相对路径；空集合保守回退全工作区。
 	ReviewPaths []string `json:"reviewPaths,omitempty"`
+	// 三要素（scope.go）：负责范围 / 禁改范围 / 完成条件。声明性协作边界，
+	// 不是文件系统隔离，也不代替验证与审查。
+	OwnedPaths     []string `json:"ownedPaths,omitempty"`
+	ForbiddenPaths []string `json:"forbiddenPaths,omitempty"`
+	DoneWhen       string   `json:"doneWhen,omitempty"`
 	// HeadRevision/DiffHash 是审查任务派发时记录的工作区版本绑定（共享 cwd
 	// 的 HEAD 与内容哈希）：被审路径的后续写入使裁决过期（ReviewVerdictStale），
 	// 旧 passed 不能充当新内容的交付证据。空=未绑定（未声明 reviewOf 的审查保持旧行为）。
@@ -571,10 +576,14 @@ type Action struct {
 	// ReviewOf 是审查动作声明的被审任务（阶段 5，§6）：仅审查 delegate 可
 	// 携带；条目为同批 key 或本 Run 任务 ID，解析后写入派生任务并并入
 	// DependsOn——审查与被审实现的因果由显式绑定表达。
-	ReviewOf  []string `json:"reviewOf,omitempty"`
-	ActionKey string   `json:"actionKey,omitempty"`
-	Status    string   `json:"status,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
+	ReviewOf []string `json:"reviewOf,omitempty"`
+	// 三要素（scope.go）：仅 delegate 可携带，写入派生任务。
+	OwnedPaths     []string `json:"ownedPaths,omitempty"`
+	ForbiddenPaths []string `json:"forbiddenPaths,omitempty"`
+	DoneWhen       string   `json:"doneWhen,omitempty"`
+	ActionKey      string   `json:"actionKey,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 }
 
 // Action 状态取值（§5.2/§12 阶段三）：proposed 已入账待执行；executed 已由
@@ -684,7 +693,7 @@ var taskKnownFields = map[string]bool{
 	"cachedFrom": true,
 	"error":      true, "outcome": true, "stopReason": true, "instructionsHead": true,
 	"sentText": true, "reduction": true, "triageFor": true,
-	"reviewOf": true, "reviewPaths": true, "headRevision": true, "diffHash": true, "reviewVerdictStale": true,
+	"reviewOf": true, "reviewPaths": true, "ownedPaths": true, "forbiddenPaths": true, "doneWhen": true, "headRevision": true, "diffHash": true, "reviewVerdictStale": true,
 }
 
 var taskResultKnownFields = map[string]bool{
@@ -1165,6 +1174,23 @@ func (t *Task) jsonObject() *jsoncompat.Object {
 		}
 		object.Set("reviewPaths", paths)
 	}
+	if len(t.OwnedPaths) > 0 {
+		paths := &jsoncompat.Array{}
+		for _, path := range t.OwnedPaths {
+			paths.Items = append(paths.Items, path)
+		}
+		object.Set("ownedPaths", paths)
+	}
+	if len(t.ForbiddenPaths) > 0 {
+		paths := &jsoncompat.Array{}
+		for _, path := range t.ForbiddenPaths {
+			paths.Items = append(paths.Items, path)
+		}
+		object.Set("forbiddenPaths", paths)
+	}
+	if t.DoneWhen != "" {
+		object.Set("doneWhen", t.DoneWhen)
+	}
 	if t.HeadRevision != "" {
 		object.Set("headRevision", t.HeadRevision)
 	}
@@ -1255,6 +1281,8 @@ func (t *Task) Clone() *Task {
 	copied.DependsOn = append([]string(nil), t.DependsOn...)
 	copied.ReviewOf = append([]string(nil), t.ReviewOf...)
 	copied.ReviewPaths = append([]string(nil), t.ReviewPaths...)
+	copied.OwnedPaths = append([]string(nil), t.OwnedPaths...)
+	copied.ForbiddenPaths = append([]string(nil), t.ForbiddenPaths...)
 	copied.Attachments = append([]string(nil), t.Attachments...)
 	copied.ResultDetail = t.ResultDetail.Clone()
 	copied.extra = cloneExtra(t.extra)

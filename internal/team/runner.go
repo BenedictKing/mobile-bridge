@@ -491,6 +491,7 @@ func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect st
 		if len(task.Attachments) > 0 {
 			payload["attachments"] = append([]string(nil), task.Attachments...)
 		}
+		addTaskScopePayload(payload, task)
 		events = append(events, newEvent(run.ID, EventTaskPlanned, "user", payload))
 	}
 	if err := s.accountCreatedRun(run, events); err != nil {
@@ -973,6 +974,7 @@ func (s *Service) executePlannedAction(state *runState, team *Team, policy TeamP
 				payload["review"] = *task.Review
 			}
 			addWorkflowTaskPayload(payload, &task)
+			addTaskScopePayload(payload, &task)
 			event := newEvent(fresh.ID, EventTaskPlanned, "runner", payload)
 			event.IdempotencyKey = actionExecutionKey(fresh.TeamID, fresh.ID, action.ActionKey)
 			events = []*Event{event}

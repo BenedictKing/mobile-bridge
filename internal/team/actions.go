@@ -65,6 +65,7 @@ var actionKnownFields = map[string]bool{
 	"type": true, "sourceTaskId": true, "round": true, "member": true,
 	"task": true, "fromTaskId": true, "writeLock": true, "review": true,
 	"key": true, "dependsOn": true, "reviewOf": true, "phase": true,
+	"ownedPaths": true, "forbiddenPaths": true, "doneWhen": true,
 }
 
 // ActionKey 生成动作幂等键（§8.2 变体）：
@@ -424,6 +425,9 @@ func ValidateActions(payload *jsoncompat.Object, team *Team, run *Run, policy Te
 				action.ReviewOf = refs
 			}
 		}
+		action.OwnedPaths = actionStringList(entry, "ownedPaths")
+		action.ForbiddenPaths = actionStringList(entry, "forbiddenPaths")
+		action.DoneWhen, _ = entry.MustGet("doneWhen").(string)
 		if review, exists := entry.MustGet("review").(bool); exists {
 			action.Review = reviewFlag(review)
 		}
@@ -746,7 +750,41 @@ func validateActionEntry(entry *jsoncompat.Object, team *Team, run *Run, policy 
 			}
 		}
 	}
+	// 三要素仅 delegate 可携带，且按 scope.go 规则规范化（拒绝绝对路径/..）。
+	owned, forbidden := actionStringList(entry, "ownedPaths"), actionStringList(entry, "forbiddenPaths")
+	doneWhen, _ := entry.MustGet("doneWhen").(string)
+	if actionType != ActionTypeDelegate && (len(owned) > 0 || len(forbidden) > 0 || doneWhen != "") {
+		violations = append(violations, fmt.Sprintf("第 %d 条动作（%s）不支持 ownedPaths/forbiddenPaths/doneWhen：任务边界只用于 delegate", ordinal, actionType))
+	} else if len(owned) > 0 || len(forbidden) > 0 || doneWhen != "" {
+		probe := Task{OwnedPaths: owned, ForbiddenPaths: forbidden, DoneWhen: doneWhen}
+		if err := normalizeTaskScope(&probe); err != nil {
+			violations = append(violations, fmt.Sprintf("第 %d 条动作的任务边界无效：%s", ordinal, err))
+		}
+	}
 	return violations
+}
+
+// actionStringList 读取动作里的字符串数组字段；非数组/非字符串条目由
+// validateActionEntry 的规范化校验拒绝，这里只做安全提取。
+func actionStringList(entry *jsoncompat.Object, key string) []string {
+	raw, has := entry.Get(key)
+	if !has {
+		return nil
+	}
+	list, ok := raw.(*jsoncompat.Array)
+	if !ok {
+		// 保留一个非法占位，让 normalizeScopePaths 报错而不是静默丢弃约束。
+		return []string{""}
+	}
+	out := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		text, isString := item.(string)
+		if !isString {
+			return []string{""}
+		}
+		out = append(out, text)
+	}
+	return out
 }
 
 // validateActionBatchKeys 是同批 key/dependsOn 的批级校验与解析（§4 阶段 2）：
@@ -955,7 +993,7 @@ func actionRoundViolation(entry *jsoncompat.Object, policy TeamPolicy, ordinal i
 
 // actionSchemaInstruction 是 Lead 简报与修复提示共用的动作协议说明。
 func actionSchemaInstruction() string {
-	return "放在成对的 team-actions 开始与结束标记之间，标记之间是单个 JSON 对象。只输出一个 team-actions 动作块；如果本回合另有 Issue 归类要求，必须同时先输出一个 team-issues 块，再输出动作块。需要派发时输出相应机器块；纯沟通或澄清必须给可读回复，不能只返回归类或空动作块。对象形如 {\"collaborationPattern\":\"fan-out-and-synthesize\",\"actions\": [...]}；顶层 collaborationPattern 可选，只在协作模式明确或需要修订时声明，省略会保留已有声明。允许 classify-and-act（分类后路由）、fan-out-and-synthesize（独立分支后合并）、adversarial-verification（独立质疑验证）、tournament（同题多候选择优）、loop-until-done（有明确质量门槛和退出决策者的反复修订）；声明只表达规划意图，不替代 dependsOn、reviewOf 或验证，也不要为了形式把单 Agent 可完成的工作拆成团队。每条动作只使用这些字段：type（delegate / request_context / summarize）、sourceTaskId（本 Run 内已存在的任务 ID）、round（1 到最大轮次之间的整数）、member 与 task（delegate 和 request_context 必填：member 必须是团队里存在且启用的成员 ID，task 是具体任务内容）、fromTaskId（request_context 必填：指向本 Run 内已完成的任务）、writeLock（可选，仅 delegate/summarize：默认按任务类型决定，纯读任务可声明 none 与写任务并行）、review（可选，仅 delegate：true 表示独立审查，false 表示普通执行；默认评审成员未声明时按 true 兼容旧任务）、key 与 dependsOn（可选，仅 delegate：同一动作块内先实现后审查等先后关系用它们表达——key 是本批内的唯一别名，dependsOn 列出本批其它动作的 key 或本 Run 既有任务 ID，被依赖的动作先执行；不要用自然语言描述顺序代替依赖）、phase（可选，仅 delegate：阶段标签，implement 写任务必须依赖 phase=plan 的任务）、reviewOf（可选，仅审查 delegate：声明本条审查针对哪些任务——同批 key 或本 Run 任务 ID，被审实现完成后审查才派发，且审查结论绑定派发时的工作区版本）。不要输出上述之外的字段；动作块只用于确实需要执行的自动动作，不要为无需执行的步骤伪造任务。"
+	return "放在成对的 team-actions 开始与结束标记之间，标记之间是单个 JSON 对象。只输出一个 team-actions 动作块；如果本回合另有 Issue 归类要求，必须同时先输出一个 team-issues 块，再输出动作块。需要派发时输出相应机器块；纯沟通或澄清必须给可读回复，不能只返回归类或空动作块。对象形如 {\"collaborationPattern\":\"fan-out-and-synthesize\",\"actions\": [...]}；顶层 collaborationPattern 可选，只在协作模式明确或需要修订时声明，省略会保留已有声明。允许 classify-and-act（分类后路由）、fan-out-and-synthesize（独立分支后合并）、adversarial-verification（独立质疑验证）、tournament（同题多候选择优）、loop-until-done（有明确质量门槛和退出决策者的反复修订）；声明只表达规划意图，不替代 dependsOn、reviewOf 或验证，也不要为了形式把单 Agent 可完成的工作拆成团队。每条动作只使用这些字段：type（delegate / request_context / summarize）、sourceTaskId（本 Run 内已存在的任务 ID）、round（1 到最大轮次之间的整数）、member 与 task（delegate 和 request_context 必填：member 必须是团队里存在且启用的成员 ID，task 是具体任务内容）、fromTaskId（request_context 必填：指向本 Run 内已完成的任务）、writeLock（可选，仅 delegate/summarize：默认按任务类型决定，纯读任务可声明 none 与写任务并行）、review（可选，仅 delegate：true 表示独立审查，false 表示普通执行；默认评审成员未声明时按 true 兼容旧任务）、key 与 dependsOn（可选，仅 delegate：同一动作块内先实现后审查等先后关系用它们表达——key 是本批内的唯一别名，dependsOn 列出本批其它动作的 key 或本 Run 既有任务 ID，被依赖的动作先执行；不要用自然语言描述顺序代替依赖）、phase（可选，仅 delegate：阶段标签，implement 写任务必须依赖 phase=plan 的任务）、reviewOf（可选，仅审查 delegate：声明本条审查针对哪些任务——同批 key 或本 Run 任务 ID，被审实现完成后审查才派发，且审查结论绑定派发时的工作区版本）、ownedPaths 与 forbiddenPaths 与 doneWhen（可选，仅 delegate：三要素——本任务负责的仓库相对路径、明确不得修改的路径、可核验的完成条件；并行派活时尽量写清，让其他成员知道彼此边界；路径不得为绝对路径或包含 ..，它们是协作声明而不是隔离证明）。不要输出上述之外的字段；动作块只用于确实需要执行的自动动作，不要为无需执行的步骤伪造任务。"
 }
 
 func actionSchemaForRun(run *Run) string {
@@ -1651,6 +1689,9 @@ func buildActionTaskWithKeys(run *Run, team *Team, action *Action, batchKeys map
 		Ordinal:          ordinal + 1,
 		DependsOn:        deps,
 		ReviewOf:         reviewOf,
+		OwnedPaths:       append([]string(nil), action.OwnedPaths...),
+		ForbiddenPaths:   append([]string(nil), action.ForbiddenPaths...),
+		DoneWhen:         action.DoneWhen,
 		WriteLock:        writeLock,
 		Review:           action.Review,
 		WorkspaceMode:    WorkspaceShared,

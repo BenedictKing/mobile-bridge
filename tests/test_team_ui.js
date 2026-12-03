@@ -331,6 +331,18 @@ test('run page shows delivery evidence without accept or discard',()=>{
   assert.match(text(warnings),/Verification: Unknown outcome/);
 });
 
+test('task card shows declared ownership, forbidden paths and done-when',()=>{
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
+  screen.team=team;screen.detail={id:'r1',status:'dispatching',tasks:[],workspace:{}};
+  const card=screen.renderTask({id:'impl',memberId:'buddy',status:'running',ownedPaths:['internal/team/','internal/httpd/'],forbiddenPaths:['web/'],doneWhen:'go test ./internal/team passes'});
+  const body=text(card);
+  assert.match(body,/Owns: internal\/team\//);
+  assert.match(body,/Must not modify: web\//);
+  assert.match(body,/Done when: go test \.\/internal\/team passes/);
+  const plain=screen.renderTask({id:'other',memberId:'buddy',status:'running'});
+  assert.doesNotMatch(text(plain),/Owns:|Done when:/);
+});
+
 test('stall banner names the reason and the responsible member, and clears on task progress',()=>{
   const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
   screen.team=team;screen.teamId='t1';screen.runId='r1';

@@ -3847,6 +3847,29 @@ func parsePlanInputs(raw any) ([]team.PlanTaskInput, error) {
 				input.ReviewOf = append(input.ReviewOf, text)
 			}
 		}
+		// 三要素（scope.go）：HTTP 透传，planner 统一规范化与拒绝。
+		for _, key := range []string{"ownedPaths", "forbiddenPaths"} {
+			rawPaths, exists := object.Get(key)
+			if !exists {
+				continue
+			}
+			list, isArray := rawPaths.(*jsoncompat.Array)
+			if !isArray {
+				return nil, errors.New(key + " 必须是字符串数组")
+			}
+			for _, item := range list.Items {
+				path, isString := item.(string)
+				if !isString {
+					return nil, errors.New(key + " 必须全是字符串")
+				}
+				if key == "ownedPaths" {
+					input.OwnedPaths = append(input.OwnedPaths, path)
+				} else {
+					input.ForbiddenPaths = append(input.ForbiddenPaths, path)
+				}
+			}
+		}
+		input.DoneWhen = stringField(object, "doneWhen")
 		if members, hasMembers := object.MustGet("memberIds").(*jsoncompat.Array); hasMembers {
 			for _, member := range members.Items {
 				text, isString := member.(string)

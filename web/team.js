@@ -2258,6 +2258,11 @@ class TeamRunScreen{
     if(task.baseRevision)metaBits.push(t('基线：')+String(task.baseRevision).slice(0,12));
     if(task.cachedFrom)metaBits.push(t('缓存复用：')+task.cachedFrom);
     if(task.executionThreadId)metaBits.push(t('执行线程：')+task.executionThreadId);
+    // 三要素（scope.go）：并行成员可见的负责范围、禁改范围与完成条件。
+    const scopePaths=paths=>paths.length>3?paths.slice(0,3).join(t('、'))+t(' 等')+' '+paths.length+t(' 条'):paths.join(t('、'));
+    if(task.ownedPaths?.length)metaBits.push(t('负责范围：')+scopePaths(task.ownedPaths));
+    if(task.forbiddenPaths?.length)metaBits.push(t('禁改：')+scopePaths(task.forbiddenPaths));
+    if(task.doneWhen)metaBits.push(t('完成条件：')+(task.doneWhen.length>160?task.doneWhen.slice(0,160)+'…':task.doneWhen));
     if(task.reviewIndependence===false)metaBits.push(t('非独立审查'));
     else if(task.reviewIndependenceLevel==='same_agent')metaBits.push(t('同类 Agent 审查'));
     if(this.detail.workspace?.writeLockHeldBy===task.id)metaBits.push(t('持有项目写锁'));

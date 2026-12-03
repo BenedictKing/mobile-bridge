@@ -4150,3 +4150,26 @@ func TestStallEchoNamesReasonAndMember(t *testing.T) {
 		t.Fatalf("旧事件缺原因码应保留原文案: %q", got)
 	}
 }
+
+func TestRunPlanTaskScopeRoundTripsThroughHTTP(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	runID := env.createRun(t, teamID, `{"goal":"声明任务边界","mode":"pipeline","plan":[
+		{"id":"impl","memberId":"lead","prompt":"实现","ownedPaths":["internal/team/"],"forbiddenPaths":["web/"],"doneWhen":"测试通过"}]}`)
+	detail := env.runDetail(t, teamID, runID)
+	task := teamTaskOf(t, detail, "impl")
+	if task["doneWhen"] != "测试通过" {
+		t.Fatalf("完成条件应随任务投影: %v", task)
+	}
+	owned, _ := task["ownedPaths"].([]any)
+	forbidden, _ := task["forbiddenPaths"].([]any)
+	if len(owned) != 1 || owned[0] != "internal/team/" || len(forbidden) != 1 || forbidden[0] != "web/" {
+		t.Fatalf("路径范围应随任务投影: %v", task)
+	}
+	// 路径穿越在创建时拒绝，不落 Run。
+	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs", `{"goal":"越界","mode":"pipeline","plan":[
+		{"id":"bad","memberId":"lead","prompt":"x","ownedPaths":["../escape"]}]}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("路径穿越应 400: %d %s", response.Code, response.Body.String())
+	}
+}

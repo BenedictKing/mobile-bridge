@@ -797,6 +797,10 @@ func applyJournalEventToRun(run *Run, event *Event) {
 		if refs := payloadStrings(event.Payload, "reviewOf"); len(refs) > 0 {
 			task.ReviewOf = refs
 		}
+		// 三要素随创建事实重建（旧事件无字段时保持空，语义不变）。
+		task.OwnedPaths = payloadStrings(event.Payload, "ownedPaths")
+		task.ForbiddenPaths = payloadStrings(event.Payload, "forbiddenPaths")
+		task.DoneWhen = payloadString(event.Payload, "doneWhen")
 		if task.Reduction || task.GoalFeedback || task.WorkflowID != "" || task.TriageFor != "" || payloadString(event.Payload, "sourceTaskId") != "" {
 			task.Prompt = payloadString(event.Payload, "prompt")
 			task.DependsOn = payloadStrings(event.Payload, "dependsOn")

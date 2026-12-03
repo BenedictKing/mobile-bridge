@@ -65,6 +65,10 @@ type PlanTaskInput struct {
 	ReviewOf      []string `json:"reviewOf,omitempty"`
 	WorkspaceMode string   `json:"workspaceMode,omitempty"`
 	WorkspaceID   string   `json:"workspaceId,omitempty"`
+	// 三要素（scope.go）：并行成员可见的负责范围、禁改范围与完成条件。
+	OwnedPaths     []string `json:"ownedPaths,omitempty"`
+	ForbiddenPaths []string `json:"forbiddenPaths,omitempty"`
+	DoneWhen       string   `json:"doneWhen,omitempty"`
 }
 
 // Plan 是 ParsePlan 的规范化输出：任务按拓扑序排列并赋 Ordinal（0 起），
@@ -244,16 +248,19 @@ func ParsePlan(team *Team, goal string, mode string, collect string, raw []PlanT
 		for _, memberID := range input.MemberIDs {
 			taskID := input.ID + "-" + memberID
 			expanded = append(expanded, PlanTaskInput{
-				ID:            taskID,
-				MemberID:      memberID,
-				Prompt:        input.Prompt,
-				Phase:         input.Phase,
-				DependsOn:     input.DependsOn,
-				WriteLock:     input.WriteLock,
-				Review:        input.Review,
-				ReviewOf:      input.ReviewOf,
-				WorkspaceMode: input.WorkspaceMode,
-				WorkspaceID:   input.WorkspaceID,
+				ID:             taskID,
+				MemberID:       memberID,
+				Prompt:         input.Prompt,
+				Phase:          input.Phase,
+				DependsOn:      input.DependsOn,
+				WriteLock:      input.WriteLock,
+				Review:         input.Review,
+				ReviewOf:       input.ReviewOf,
+				WorkspaceMode:  input.WorkspaceMode,
+				WorkspaceID:    input.WorkspaceID,
+				OwnedPaths:     input.OwnedPaths,
+				ForbiddenPaths: input.ForbiddenPaths,
+				DoneWhen:       input.DoneWhen,
 			})
 			broadcastGroup[taskID] = input.ID
 			expansionOf[input.ID] = append(expansionOf[input.ID], taskID)
@@ -390,8 +397,14 @@ func ParsePlan(team *Team, goal string, mode string, collect string, raw []PlanT
 			WorkspaceID:      input.WorkspaceID,
 			WriteLock:        writeLock,
 			Review:           input.Review,
+			OwnedPaths:       append([]string(nil), input.OwnedPaths...),
+			ForbiddenPaths:   append([]string(nil), input.ForbiddenPaths...),
+			DoneWhen:         input.DoneWhen,
 			Status:           TaskPlanned,
 			InstructionsHead: InstructionsHead(input.Prompt),
+		}
+		if err := normalizeTaskScope(&task); err != nil {
+			return nil, fmt.Errorf("任务 %s：%w", input.ID, err)
 		}
 		if task.MemberID == team.LeadID {
 			task.ExecutionContext = ExecutionContextLeadRun
@@ -533,6 +546,20 @@ func InputHashFor(task *Task, policyDigest, contextText string) string {
 			attachments.Items = append(attachments.Items, id)
 		}
 		object.Set("attachments", attachments)
+	}
+	if len(task.OwnedPaths) > 0 || len(task.ForbiddenPaths) > 0 || task.DoneWhen != "" {
+		// 三要素进入输入指纹：同一 prompt 换边界/完成条件不得在 amend 时复用旧结果。
+		owned := &jsoncompat.Array{}
+		for _, path := range task.OwnedPaths {
+			owned.Items = append(owned.Items, path)
+		}
+		object.Set("ownedPaths", owned)
+		forbidden := &jsoncompat.Array{}
+		for _, path := range task.ForbiddenPaths {
+			forbidden.Items = append(forbidden.Items, path)
+		}
+		object.Set("forbiddenPaths", forbidden)
+		object.Set("doneWhen", task.DoneWhen)
 	}
 	object.Set("policyDigest", policyDigest)
 	object.Set("contextText", contextText)
