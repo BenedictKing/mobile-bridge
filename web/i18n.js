@@ -2218,6 +2218,7 @@ const en={
   "处理账号或配置后，继续会重新派发停靠的任务。": "Fix the account or configuration, then Continue resends the parked tasks.",
   "失败的任务不会重试，依赖它的分支会终止。": "Failed tasks are not retried; branches that depend on them will stop.",
   "继续会派发剩余可运行的任务。": "Continue dispatches the remaining runnable tasks.",
+  "自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。": "Automatic continuation has reached its limit, so Continue cannot resume this run. Send a follow-up request in team chat to start a revision run that uses this run as its parent and keeps the existing results.",
   "待回答问题": "Open questions",
   "独立工作区：": "Isolated workspace: ",
   "不会自动合入主工作区": "not merged into the main workspace automatically",

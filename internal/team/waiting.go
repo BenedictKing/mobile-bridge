@@ -11,7 +11,7 @@ type WaitingAction struct {
 }
 
 func RunWaitingAction(run *Run) WaitingAction {
-	action := WaitingAction{Kind: "inspect", Label: "查看阻塞原因", ReasonCode: "blocked", Actor: "user", Reason: run.StopReason}
+	action := WaitingAction{Kind: "inspect", Label: "查看阻塞原因", ReasonCode: "blocked", Actor: "user", Reason: DisplayStopReason(run.StopReason)}
 	set := func(kind, label, code string) WaitingAction {
 		action.Kind, action.Label, action.ReasonCode = kind, label, code
 		return action
@@ -34,6 +34,17 @@ func RunWaitingAction(run *Run) WaitingAction {
 			return set("verify", "检查验证环境并重新验证", "verification_unknown")
 		}
 		return set("verify", "查看验证失败并重新验证", "verification_failed")
+	}
+	if strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
+		// 目标循环停靠：按原因给出可直接执行的下一步，而不是泛化的「查看阻塞原因」。
+		switch DisplayStopReason(run.StopReason) {
+		case goalLoopTaskCapReason, goalLoopIterationCapReason:
+			// Resume 在上限处必然拒绝；只能经团队聊天的补充需求启动修订 Run。
+			return set("revise", "在团队聊天发送补充需求，启动修订 Run", "goal_loop_capped")
+		case goalLoopAutoDispatchOffReason:
+			return set("configure", "在团队设置开启自动派发后继续", "auto_dispatch_off")
+		}
+		return set("inspect", "按主控列出的阻塞处理后继续", "goal_blocked")
 	}
 	for _, task := range run.Tasks {
 		if task.Status != TaskStopped {

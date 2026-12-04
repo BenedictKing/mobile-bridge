@@ -3937,7 +3937,7 @@ func (s *Service) Resume(runID string) (*Run, error) {
 	if run.Status != RunWaitingInput && run.Status != RunPaused {
 		return nil, fmt.Errorf("%w: 当前状态 %s", ErrRunNotWaiting, run.Status)
 	}
-	if run.Status == RunWaitingInput && run.Planning != nil && strings.HasPrefix(run.StopReason, "goal_loop: ") {
+	if run.Status == RunWaitingInput && run.Planning != nil && strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
 		if run.Planning.Iteration >= run.Planning.MaxIterations || len(run.Tasks) >= policyOf(s.store.Team(run.TeamID)).MaxTasksPerRun {
 			return nil, fmt.Errorf("%w: 目标续做上限已到，请通过聊天发送补充需求启动后续修订", ErrRunNotWaiting)
 		}

@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -435,11 +436,19 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeMemberDisabled}}}, "member_disabled", "configure"},
 		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeWorkspaceUnresolvable}}}, "workspace_unresolvable", "inspect"},
 		{Run{Tasks: []Task{{Status: TaskStopped, StopReason: workspaceLostStopReason}}}, "workspace_lost", "revise"},
+		// 目标循环停靠按原因给出可执行的下一步：到上限只能修订，自动派发关闭去设置，其余按主控阻塞处理。
+		{Run{StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason}, "goal_loop_capped", "revise"},
+		{Run{StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason}, "goal_loop_capped", "revise"},
+		{Run{StopReason: GoalLoopStopPrefix + goalLoopAutoDispatchOffReason}, "auto_dispatch_off", "configure"},
+		{Run{StopReason: GoalLoopStopPrefix + "缺少生产库只读凭据"}, "goal_blocked", "inspect"},
 	}
 	for _, scenario := range cases {
 		action := RunWaitingAction(&scenario.run)
 		if action.ReasonCode != scenario.code || action.Kind != scenario.kind || action.Actor != "user" {
 			t.Fatalf("等待原因误分类: %+v", action)
+		}
+		if strings.HasPrefix(action.Reason, GoalLoopStopPrefix) {
+			t.Fatalf("展示给用户的原因不得带 goal_loop 前缀: %+v", action)
 		}
 	}
 }

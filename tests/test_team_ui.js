@@ -128,6 +128,19 @@ test('a park caused by an offline member offers to bring the member back online'
   assert.deepEqual(calls[0].options,{method:'PATCH',body:{enabled:true,version:7}});
   assert.equal(screen.team.version,8);
 });
+test('a run parked at the goal continuation limit points to team chat instead of offering continue',()=>{
+  const {TeamRunScreen,teamRunStopReasonText}=require('../web/team.js');
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>{throw new Error('不应发请求');}});
+  screen.render=()=>{};screen.teamId='t1';screen.runId='r1';screen.team={id:'t1',version:1,policy:{},members:[]};
+  screen.detail={id:'r1',status:'waiting_input',stopReason:'goal_loop: 任务数量已达上限，目标尚未验收完成',
+    nextAction:{kind:'revise',reasonCode:'goal_loop_capped',label:'在团队聊天发送补充需求，启动修订 Run'},tasks:[{status:'completed'}]};
+  const actions=screen.renderActions();
+  assert.match(text(actions),/Send a follow-up request in team chat/);
+  const labels=actions.children.filter(node=>node.tagName==='BUTTON'||node.textContent).map(node=>node.textContent);
+  assert.ok(!labels.includes('Continue'),'到上限时不应再给必然被拒的「继续」');
+  assert.ok(labels.includes('Cancel')&&labels.includes(BridgeI18n.t('创建修订 Run')));
+  assert.equal(teamRunStopReasonText({stopReason:'goal_loop: 任务数量已达上限，目标尚未验收完成'}).startsWith('goal_loop'),false);
+});
 test('requests that need the member chat are shown with a way to open it',()=>{
   const {renderTeamQuestionCard}=require('../web/team.js');
   const opened=[];

@@ -7,6 +7,20 @@ import (
 	"strings"
 )
 
+// 目标循环停靠：run.StopReason = GoalLoopStopPrefix + 原因。前缀供 Resume/路由
+// 识别语义，界面展示时剥除（DisplayStopReason）。
+const (
+	GoalLoopStopPrefix            = "goal_loop: "
+	goalLoopTaskCapReason         = "任务数量已达上限，目标尚未验收完成"
+	goalLoopIterationCapReason    = "目标评估轮次已达上限，目标尚未完成"
+	goalLoopAutoDispatchOffReason = "自动派发关闭，规划等待用户处理：可在团队设置开启自动派发后继续"
+)
+
+// DisplayStopReason 去掉停靠原因里供程序识别的 goal_loop 前缀，返回给用户看的原因。
+func DisplayStopReason(reason string) string {
+	return strings.TrimPrefix(reason, GoalLoopStopPrefix)
+}
+
 const goalPlanningInstruction = "\n[Goal workflow planning]\n先明确完整原目标的可验证验收条件，不把「开始实现」或一个 Agent 正常返回当作完成。把可独立验收的交付分成 workflows；公共接口/契约任务可以串行，独立 workflow 在真实依赖释放后并行，每个 workflow 自己完成实现和验证，不按工序横切接力。delegate 必须带 workflowId，并用 key/dependsOn 表达真实依赖，不为所有分支强加不必要的前后链。同一成员的不同 workflow 使用独立执行会话；同目录写入仍受独占锁保护。只有用户已登记的独立 workspaceId 可用于并行写，不自动创建 worktree、合并或提高预算。规划信息不足时先派发只读规划任务，后续评估会继续补齐工作。\nteam-actions 对象支持 plan 与 actions：plan={\"criteria\":[{\"id\":\"delivery\",\"text\":\"完整目标与验收标准\"}],\"workflows\":[{\"id\":\"core\",\"title\":\"可独立验收的交付\",\"workspaceId\":\"可选的已登记工作区\"}]}。没有独立工作区时省略 workspaceId，不填写占位符。首次实质派发必须带 plan；后续不得缩减或改写验收条件。actions 使用既有协议，每条 delegate 带对应 workflowId。\n"
 
 const goalFeedbackInstruction = "你是目标评估与续做控制回合。逐项核对完整原目标、计划验收条件、实际产物与执行结果。任务 completed 仅表示回合结束；只有进度说明、空结果、降级产物或未验证声明不能作为完成证据。返回一个 team-actions 对象，包含 feedback 与 actions；可以在块外给用户可读说明。feedback={\"status\":\"continue/complete/blocked\",\"checks\":[{\"id\":\"条件ID\",\"state\":\"met/unmet/unknown\",\"evidenceTaskIds\":[\"已完成且有可读结果的任务ID\"],\"reason\":\"具体依据\"}],\"remaining\":[\"尚未完成的具体工作\"],\"blockers\":[\"权限、环境或外部资源阻塞\"]}。只有全部条件有证据满足、remaining/blockers 为空时才 complete，actions=[]。未完成且仍有可推进工作时 continue，并在 actions 中派发下一批独立 workflow；只补缺口，保留有效成果，不重复全部工作。审查不通过时只针对其中的阻塞问题派发返工，「建议」不构成返工理由；返工任务要求同时补一条能拦住同类错误的测试或检查。同一 workflow 自用户最近一次输入以来审查不通过达到 2 次后，不再为它派发返工，改为在 blockers 中列出剩余阻塞问题，交用户决定。某些外部步骤阻塞时继续其余可推进部分。只有无法再推进时 blocked，actions=[]，明确需要用户处理什么。不要只做最终汇总，不要缩小目标、提高预算或自行解除用户停止。"
@@ -98,13 +112,13 @@ func (s *Service) ensureGoalFeedbackLocked(state *runState, run *Run) bool {
 	team := s.store.Team(run.TeamID)
 	policy := policyOf(team)
 	if !policy.AutoDispatch {
-		return s.parkGoalPlanningLocked(state, run, "自动派发关闭，规划等待用户处理：可在团队设置开启自动派发后继续")
+		return s.parkGoalPlanningLocked(state, run, goalLoopAutoDispatchOffReason)
 	}
 	if len(run.Tasks) >= policy.MaxTasksPerRun {
-		return s.parkGoalPlanningLocked(state, run, "任务数量已达上限，目标尚未验收完成")
+		return s.parkGoalPlanningLocked(state, run, goalLoopTaskCapReason)
 	}
 	if run.Planning.Iteration >= run.Planning.MaxIterations {
-		return s.parkGoalPlanningLocked(state, run, "目标评估轮次已达上限，目标尚未完成")
+		return s.parkGoalPlanningLocked(state, run, goalLoopIterationCapReason)
 	}
 	iteration := run.Planning.Iteration + 1
 	depends := make([]string, 0, len(run.Tasks))
@@ -140,7 +154,7 @@ func (s *Service) ensureGoalFeedbackLocked(state *runState, run *Run) bool {
 // goalLoopRequiresAmend 表示当前自动规划 Run 已无法在原 Run 中继续追加
 // 任务。聊天输入应创建带 parentRunId 的新修订 Run，保留旧 Run 的证据链。
 func goalLoopRequiresAmend(run *Run, policy TeamPolicy) bool {
-	if run == nil || run.Status != RunWaitingInput || run.Planning == nil || !strings.HasPrefix(run.StopReason, "goal_loop: ") {
+	if run == nil || run.Status != RunWaitingInput || run.Planning == nil || !strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
 		return false
 	}
 	return len(run.Tasks) >= policy.MaxTasksPerRun || run.Planning.Iteration >= run.Planning.MaxIterations
@@ -154,7 +168,7 @@ func (s *Service) parkGoalPlanningLocked(state *runState, run *Run, reason strin
 		if terminalRun(fresh.Status) || fresh.Status == RunPaused || fresh.Status == RunWaitingInput {
 			return nil, false
 		}
-		fresh.Status, fresh.StopReason = RunWaitingInput, "goal_loop: "+reason
+		fresh.Status, fresh.StopReason = RunWaitingInput, GoalLoopStopPrefix+reason
 		event := newEvent(fresh.ID, EventRunWaitingInput, "planner", map[string]any{"stopReason": fresh.StopReason})
 		return []*Event{event}, true
 	}); err != nil {

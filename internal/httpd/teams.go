@@ -3055,7 +3055,7 @@ func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) str
 		return "验证闸门执行中"
 	case team.EventRunWaitingInput:
 		if reason, ok := event.Payload["stopReason"].(string); ok && reason != "" {
-			return "等待处理：" + reason
+			return "等待处理：" + team.DisplayStopReason(reason)
 		}
 		return "运行等待处理"
 	case team.EventQuestionOpened:

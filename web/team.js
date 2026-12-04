@@ -32,7 +32,8 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
 function teamRunStopReasonText(run){
-  const t=BridgeI18n.t,reason=String(run&&run.stopReason||'');
+  // goal_loop: 前缀只供服务端识别续做语义（goal_feedback.go GoalLoopStopPrefix），不展示。
+  const t=BridgeI18n.t,reason=String(run&&run.stopReason||'').replace(/^goal_loop: /,'');
   if(reason.startsWith('verify_failed')&&run?.delivery?.verify?.status==='unknown')return t('检查验证环境并重新验证');
   if(!BridgeI18n.language||BridgeI18n.language()==='zh')return reason;
   const task=(run&&run.tasks||[]).find(x=>x.status==='stopped'&&TEAM_BLOCKED_OUTCOMES.has(x.outcome)&&reason.startsWith('任务 '+x.id+' 停靠：'));
@@ -2310,18 +2311,24 @@ class TeamRunScreen{
       box.append(this.button(t('核查原会话结果'),()=>this.postAction('recheck')));
     }
     if(status==='waiting_input'){
-      const hint=this.resumeHint();
-      if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
-      // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
-      for(const member of this.disabledBlockingMembers()){
-        box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+      // 目标续做已到上限（waiting.go goal_loop_capped）：Resume 必然被拒，不给「继续」，
+      // 直接说明要在团队聊天发送补充需求以启动修订 Run。
+      if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
+        box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
+      }else{
+        const hint=this.resumeHint();
+        if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
+        // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
+        for(const member of this.disabledBlockingMembers()){
+          box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+        }
+        // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
+        const verifyFailed=stopReason.startsWith('verify_failed');
+        const resume=this.button(verifyFailed?t('重新验证'):t('继续'),async()=>{
+          await this.postAction('resume');
+        });
+        box.append(resume);
       }
-      // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
-      const verifyFailed=stopReason.startsWith('verify_failed');
-      const resume=this.button(verifyFailed?t('重新验证'):t('继续'),async()=>{
-        await this.postAction('resume');
-      });
-      box.append(resume);
     }
     if(status==='paused'){
       // 暂停态（阶段四）：同一 resume 端点恢复（契约 waiting_input|paused→200）。
