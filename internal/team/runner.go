@@ -4348,6 +4348,10 @@ func (s *Service) RecoverAll() error {
 			firstErr = err
 		}
 	}
+	// 路由循环原本只在接受新输入时惰性启动：重启后若没有新消息，停靠/排队中的
+	// 输入（等 Run 收尾释放槽位、等验证结束）没有任何定时补泵，会一直等下去。
+	// 恢复完成后立即启动并泵一轮（未装配输入账本时为 no-op）。
+	s.PumpRouting()
 	return firstErr
 }
 

@@ -243,7 +243,7 @@ func LoadInputLedger(snapshotPath string, journal *Journal) *InputLedger {
 	if !ok {
 		// 整文件损坏：原件隔离留存（防后续写盘覆盖原始字节），下方按
 		// journal 事实重建（store.go 同款语义）。
-		if quarantineCorruptFile(snapshotPath) {
+		if quarantineCorruptFile(snapshotPath, "team-inputs.json") {
 			log.Printf("team-inputs.json 损坏，原文件已留存，按 journal 重建: path=%s", snapshotPath)
 		}
 	}

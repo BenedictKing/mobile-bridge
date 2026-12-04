@@ -66,6 +66,10 @@ type Store struct {
 	// 留存（防后续写盘覆盖原始字节），调用方应打开 journal 后调
 	// RebuildRunsFromJournal 按事实来源重建（§8.1）。
 	runsCorrupt bool
+	// unreadableTeams 保留 teams.json 中解析失败的条目原文（键 → 原始值，按序）：
+	// 每次写 teams.json 原样写回，绝不因单个条目损坏让团队在下次保存时永久消失。
+	unreadableTeams      map[string]any
+	unreadableTeamsOrder []string
 }
 
 var _ TeamStore = (*Store)(nil)
@@ -94,22 +98,75 @@ func (s *Store) RunsLedgerCorrupt() bool {
 func (s *Store) loadTeams() {
 	object, ok := readLedgerObject(s.teamsPath, "teams.json")
 	if !ok {
+		// 整文件损坏（区别于文件缺失）：原始字节改名留存，不被下一次 SaveTeam 的
+		// 全量重写覆盖，人工恢复仍有可能。
+		quarantineCorruptFile(s.teamsPath, "teams.json")
 		return
 	}
 	for _, key := range object.Keys() {
 		raw, _ := object.Get(key)
 		var team Team
 		if err := json.Unmarshal(jsoncompat.EncodeCompact(raw), &team); err != nil {
-			log.Printf("teams.json 条目解析失败，已跳过: key=%s err=%v", key, err)
+			s.keepUnreadableTeam(key, raw, fmt.Sprintf("解析失败：%v", err))
 			continue
 		}
 		if team.ID == "" || team.ID != key {
-			log.Printf("teams.json 条目缺少 id 或与键不一致，已跳过: key=%s id=%s", key, team.ID)
+			s.keepUnreadableTeam(key, raw, fmt.Sprintf("缺少 id 或与键不一致：id=%s", team.ID))
 			continue
 		}
 		s.teams[key] = &team
 		s.teamsOrder = append(s.teamsOrder, key)
 	}
+	if len(s.unreadableTeamsOrder) > 0 {
+		// 留一份损坏时的完整副本（复制，原文件保持原位继续使用）。
+		if backup, err := backupLedgerFile(s.teamsPath); err != nil {
+			log.Printf("teams.json 有 %d 个团队条目无法读取，备份失败: %v", len(s.unreadableTeamsOrder), err)
+		} else {
+			log.Printf("teams.json 有 %d 个团队条目无法读取（已保留原文，写盘时原样写回）；完整备份: %s", len(s.unreadableTeamsOrder), backup)
+		}
+	}
+}
+
+// keepUnreadableTeam 记录无法读取的 teams.json 条目原文，供写盘时原样写回。
+func (s *Store) keepUnreadableTeam(key string, raw any, reason string) {
+	log.Printf("teams.json 条目无法读取，已跳过加载并隔离保留原文（写盘时原样写回）: key=%s %s", key, reason)
+	if s.unreadableTeams == nil {
+		s.unreadableTeams = map[string]any{}
+	}
+	if _, exists := s.unreadableTeams[key]; !exists {
+		s.unreadableTeamsOrder = append(s.unreadableTeamsOrder, key)
+	}
+	s.unreadableTeams[key] = raw
+}
+
+// UnreadableTeamIDs 返回 teams.json 中无法读取、被隔离保留的条目键。
+func (s *Store) UnreadableTeamIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.unreadableTeamsOrder...)
+}
+
+// appendUnreadableTeamsLocked 把隔离保留的条目原样写回 dump（同键已被正常条目占用时跳过）。
+func (s *Store) appendUnreadableTeamsLocked(dump *jsoncompat.Object) {
+	for _, key := range s.unreadableTeamsOrder {
+		if _, taken := dump.Get(key); taken {
+			continue
+		}
+		dump.Set(key, s.unreadableTeams[key])
+	}
+}
+
+// backupLedgerFile 把账本文件复制为 <path>.corrupt-<pid>-<nanos>，返回备份路径。
+func backupLedgerFile(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	backup := fmt.Sprintf("%s.corrupt-%d-%d", path, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(backup, raw, 0o600); err != nil {
+		return "", err
+	}
+	return backup, nil
 }
 
 func (s *Store) loadRuns() {
@@ -117,7 +174,7 @@ func (s *Store) loadRuns() {
 	if !ok {
 		// 整文件损坏（区别于文件缺失）：原始字节改名留存，不被后续
 		// SaveRun 的全量重写覆盖——人工恢复与审计仍有可能；重建走 journal。
-		s.runsCorrupt = quarantineCorruptFile(s.runsPath)
+		s.runsCorrupt = quarantineCorruptFile(s.runsPath, "team-runs.json")
 		return
 	}
 	for _, key := range object.Keys() {
@@ -163,16 +220,16 @@ func readLedgerObject(path, name string) (*jsoncompat.Object, bool) {
 // 留存（使用独立的损坏文件名）。文件不存在返回
 // false；改名失败（权限等）返回 true 并留痕——调用方按「账本损坏但无法
 // 留存」处理，后续写盘会覆盖原文件（与既有行为一致，但显式留痕）。
-func quarantineCorruptFile(path string) bool {
+func quarantineCorruptFile(path, name string) bool {
 	if _, err := os.Stat(path); err != nil {
 		return false
 	}
 	quarantined := fmt.Sprintf("%s.corrupt-%d-%d", path, os.Getpid(), time.Now().UnixNano())
 	if err := os.Rename(path, quarantined); err != nil {
-		log.Printf("team-runs.json 损坏且无法改名留存（后续写盘将覆盖原始字节）: path=%s err=%v", path, err)
+		log.Printf("%s 损坏且无法改名留存（后续写盘将覆盖原始字节）: path=%s err=%v", name, path, err)
 		return true
 	}
-	log.Printf("team-runs.json 损坏，原文件已留存: %s", quarantined)
+	log.Printf("%s 损坏，原文件已留存: %s", name, quarantined)
 	return true
 }
 
@@ -261,6 +318,7 @@ func (s *Store) DeleteTeam(id string, version uint64) error {
 			dump.Set(existingID, team.jsonObject())
 		}
 	}
+	s.appendUnreadableTeamsLocked(dump)
 	if err := s.writeFileLocked(s.teamsPath, dump); err != nil {
 		return fmt.Errorf("teams.json 写入失败: %w", err)
 	}
@@ -420,6 +478,7 @@ func (s *Store) teamsDumpWithLocked(id string, substitute *Team) *jsoncompat.Obj
 	if !inserted {
 		dump.Set(id, substitute.jsonObject())
 	}
+	s.appendUnreadableTeamsLocked(dump)
 	return dump
 }
 
