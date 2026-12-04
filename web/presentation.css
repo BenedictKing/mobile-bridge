@@ -1094,8 +1094,11 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 .team-live-selection>p{margin:5px 0;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .team-live-relation-line{display:flex;align-items:flex-start;flex-wrap:wrap;gap:4px;margin:6px 0;font-size:11px;line-height:1.6}
 .team-live-related-task{padding:3px 6px;border:1px solid var(--line);border-radius:var(--r-xs);font-size:11px;text-align:left}
-.team-live-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:9px}
-.team-live-actions .plain{min-height:36px;padding:6px 8px;font-size:11px}
+.team-live-actions{display:flex;align-items:center;flex-wrap:wrap;gap:2px 16px;margin-top:6px}
+.team-live-actions .plain{min-height:28px;padding:4px 0;font-size:11px}
+/* 选中区后紧跟 Run 级操作时，收拢两行操作之间的空白。 */
+.team-live-selection:has(>.team-live-actions){padding-bottom:2px}
+.team-live-selection+.team-live-actions{margin-top:0}
 @media(min-width:1400px){
   .team-canvas-viewport.detail-docked .team-canvas-stage{right:var(--team-canvas-detail-size)}
   .team-canvas-viewport.detail-docked .team-canvas-detail{box-shadow:none}
@@ -1104,7 +1107,7 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
   .team-canvas-current-run{max-width:104px;padding:0 6px;font-size:9px}
   .team-live-member-select{min-height:44px}
   .team-live-member-open{min-width:44px;min-height:44px}
-  .team-live-actions .plain{min-height:44px}
+  .team-live-actions .plain{min-height:40px}
 }
 @media(max-width:390px){.team-canvas-current-run{max-width:88px}}
 
