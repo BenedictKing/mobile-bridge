@@ -534,3 +534,24 @@ func TestGoalReasonFollowsExecutionStatus(t *testing.T) {
 		t.Fatalf("执行中的原因应说明尚未结束: %q", out.Reason)
 	}
 }
+
+// 已取消的执行关闭追踪后显示「已关闭」，不被「已取消」盖掉。
+func TestCancelledRunShowsClosedAfterClose(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := goalRun()
+	run.Status = RunCancelled
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run = h.store.Run(run.ID)
+	scope := RunGoalScope(run)
+	request := goalRequest(run, scope, "close")
+	request.Reason = "不再需要"
+	fresh, err := h.service.ReviewGoal(run.ID, scope, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := EvaluateGoal(fresh, h.team, scope); !out.Closed || out.Label != "已关闭" || out.Reason != "不再需要" {
+		t.Fatalf("取消后关闭追踪应显示已关闭: %+v", out)
+	}
+}

@@ -558,11 +558,16 @@ func TestGoalWorkflowStaleEvaluationCannotCompleteAfterSupplement(t *testing.T) 
 	waitFor(t, "旧评估结算", func() bool { return h.taskOf(run.ID, check.ID).Status == TaskCompleted })
 	if fresh := h.store.Run(run.ID); fresh.Planning.Status == "complete" {
 		t.Fatal("评估期间新增任务后，旧评估不能关闭目标")
+	} else if fresh.Planning.Iteration != 0 {
+		t.Fatalf("作废的评估应退还续做轮次: %d", fresh.Planning.Iteration)
 	}
 	completeGoalEntry(h, followUp, entryFollowUp, "")
 	check2, _ := waitGoalTaskEntry(t, h, run.ID, "lead-goal-check-2")
 	if check2.GoalFeedback && h.store.Run(run.ID).Status == RunCompleted {
 		t.Fatal("补充任务空结果后必须重新评估，不能直接完成")
+	}
+	if iteration := h.store.Run(run.ID).Planning.Iteration; iteration != 1 {
+		t.Fatalf("重新评估只算第一轮有效评估: %d", iteration)
 	}
 }
 
@@ -714,5 +719,50 @@ func TestRecoverRunSupersedesCappedParentThatAlreadyHasAmendRun(t *testing.T) {
 	got := h.store.Run(parent.ID)
 	if got.Status != RunStopped || got.StopReason != supersededByAmendStopReason(child.ID) {
 		t.Fatalf("重启恢复应收尾已有修订 Run 的上限父 Run：status=%s reason=%q", got.Status, got.StopReason)
+	}
+}
+
+// 续做轮次用完时主控本轮的提议不再静默丢弃：留在提议列表里记为已拒绝并说明
+// 原因，重建后一致；Run 停靠等用户。
+func TestGoalWorkflowCappedRoundKeepsActionsVisible(t *testing.T) {
+	h, _, run := newGoalWorkflowRun(t)
+	startGoalBranches(t, h, run, goalTestPlan(), workflowAction("lead", "a"))
+	a, entry := waitGoalTaskEntry(t, h, run.ID, "lead-d1-0")
+	completeGoalEntry(h, a, entry, "A 部分完成")
+	check, checkEntry := waitGoalTaskEntry(t, h, run.ID, "lead-goal-check-1")
+	capped := h.store.Run(run.ID)
+	capped.Planning.MaxIterations = 1
+	if err := h.store.SaveRun(capped); err != nil {
+		t.Fatal(err)
+	}
+	feedback := &planningFeedback{Status: "continue", Checks: []PlanningCheck{{ID: "all", State: "unmet", Reason: "还差 B"}}, Remaining: []string{"完成 B"}}
+	completeGoalEntry(h, check, checkEntry, workflowReply(nil, feedback, workflowAction(check.ID, "b")))
+	fresh := waitGoalStatus(t, h, run.ID, RunWaitingInput)
+	var kept *Action
+	for i := range fresh.PendingActions {
+		if fresh.PendingActions[i].SourceTaskID == check.ID {
+			kept = &fresh.PendingActions[i]
+		}
+	}
+	if kept == nil || kept.Status != ActionStatusRejected || kept.Reason != goalLoopCappedActionReason {
+		t.Fatalf("上限轮次的提议应记为已拒绝并说明原因: %+v", fresh.PendingActions)
+	}
+	if findTaskIn(fresh, "lead-goal-check-1-d1-0") != nil {
+		t.Fatal("上限轮次的提议不得执行")
+	}
+	events, err := h.journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := &Run{ID: run.ID}
+	for _, event := range events {
+		if event.RunID == run.ID {
+			applyJournalEventToRun(rebuilt, event)
+		}
+	}
+	for _, action := range rebuilt.PendingActions {
+		if action.SourceTaskID == check.ID && action.Status != ActionStatusRejected {
+			t.Fatalf("重建后应仍为已拒绝: %+v", action)
+		}
 	}
 }

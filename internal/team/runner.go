@@ -37,6 +37,13 @@ const EventRunStopped = "run_stopped"
 // 事件，既不通知用户，journal 重建也无法还原。
 const EventRunOutcomeUnknown = "run_outcome_unknown"
 
+// 续做上限转 blocked 时本轮主控动作的拒绝原因：轮次用尽只能经聊天启动修订；
+// 连续无进展仍可「继续」重新评估（Resume 会清零无进展计数）。
+const (
+	goalLoopCappedActionReason     = "目标续做轮次已用完，本轮提议未执行；需要继续时请在团队聊天发送补充需求"
+	goalLoopNoProgressActionReason = "连续两轮没有可验证进展，本轮提议未执行；可点继续重新评估，或在团队聊天发送补充需求"
+)
+
 // defaultWaitSlice 是 watcher 与调度循环的等待片长：等待用 session.Wait
 // （changed 通道，manager.go:1574-1582），片长 ≤25s。
 const defaultWaitSlice = 25 * time.Second
@@ -297,6 +304,9 @@ type runState struct {
 	// questionSeen 是普通权限卡首次观察时刻（questionID → 时刻，mu 保护），
 	// 供登记宽限期判定（questions.go permissionReady）。
 	questionSeen map[string]time.Time
+	// cappedQuestions 是各任务因未决上限未登记的成员请求数（taskID → 数量，
+	// mu 保护；questions.go observeQuestions 每轮重算）。
+	cappedQuestions map[string]int
 	// gateLaunched 标记验证闸门 goroutine 在飞（§6.4.1，mu 保护）：RunReducing
 	// 分支据此避免重复启动闸门；settleVerifyGateLocked 收尾（含记账失败）
 	// 复位，resume 复验经 fold 拦截重新启动。
@@ -3095,6 +3105,10 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 				// 另一个同样过期的 actfix 任务。新任务全部收尾后，fold 会
 				// 重新创建下一轮目标评估。
 				fresh.Planning.Status = "running"
+				// 作废的评估不计入续做轮次：用户补充需求不应吃掉评估额度。
+				if fresh.Planning.Iteration > 0 {
+					fresh.Planning.Iteration--
+				}
 				fresh.Planning.Blockers = nil
 				fresh.Planning.Remaining = nil
 				fresh.StopReason = ""
@@ -3189,13 +3203,19 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 					"collaborationPattern": collaborationPattern,
 				}))
 			}
-			toExecute := actions
+			// cappedReason 非空：续做上限把本轮转为 blocked，动作不执行，但如实
+			// 记为「已拒绝 + 原因」留在提议列表里（不再静默丢弃，用户看得到
+			// 主控原本打算做什么，可据此在聊天里发补充需求）。
+			cappedReason := ""
 			if planningUpdate != nil {
 				fresh.Planning = cloneGoalPlanning(planningUpdate)
 				if fresh.Planning.Status == "continue" && (fresh.Planning.Iteration >= fresh.Planning.MaxIterations || fresh.Planning.NoProgress >= 2) {
 					fresh.Planning.Status = "blocked"
 					fresh.Planning.Blockers = append(fresh.Planning.Blockers, "达到目标续做轮次上限或连续两轮没有可验证进展")
-					toExecute = nil
+					cappedReason = goalLoopNoProgressActionReason
+					if fresh.Planning.Iteration >= fresh.Planning.MaxIterations {
+						cappedReason = goalLoopCappedActionReason
+					}
 				}
 				event := planningEvent(fresh, dispatch.taskID)
 				if fresh.Planning.Status == "continue" && fresh.Verify != nil {
@@ -3204,8 +3224,11 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 				}
 				events = append(events, event)
 			}
-			for i := range toExecute {
-				action := toExecute[i]
+			for i := range actions {
+				action := actions[i]
+				if cappedReason != "" {
+					action.Status, action.Reason = ActionStatusRejected, cappedReason
+				}
 				fresh.PendingActions = append(fresh.PendingActions, action)
 				if action.Round > fresh.Round {
 					fresh.Round = action.Round
@@ -3253,6 +3276,11 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 				event := newEvent(fresh.ID, EventActionProposed, "watcher", payload)
 				event.IdempotencyKey = action.ActionKey
 				events = append(events, event)
+				if cappedReason != "" {
+					rejected := newEvent(fresh.ID, EventActionRejected, "runner", actionRejectedPayload(&action, cappedReason))
+					rejected.IdempotencyKey = action.ActionKey
+					events = append(events, rejected)
+				}
 			}
 		}
 		settled = true

@@ -2887,6 +2887,16 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 		recheckable.Items = append(recheckable.Items, id)
 	}
 	detail.Set("recheckableTaskIds", recheckable)
+	// 未决问题达上限时成员会话里还有未进团队界面的请求（taskID → 数量）。
+	if h.server.Teams != nil {
+		if capped := h.server.Teams.CappedQuestions(run.ID); len(capped) > 0 {
+			counts := jsoncompat.NewObject()
+			for taskID, count := range capped {
+				counts.Set(taskID, count)
+			}
+			detail.Set("cappedQuestions", counts)
+		}
+	}
 	// 执行线程投影（阶段一执行线程契约）：threads 随 Run 快照直出，状态按
 	// Run 终态派生（线程随 Run 创建与关闭，关闭态不落盘——重建与运行期
 	// 天然一致）；任务的 executionThreadId 已随 Task 投影携带。

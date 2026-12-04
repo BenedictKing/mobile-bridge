@@ -2244,6 +2244,8 @@ const en={
   "移除成员后团队不再派活给它（成员会话本身保留，可重新添加）。确认移除？": "After removal the team no longer assigns work to this member (its chat is kept and it can be added again). Remove?",
   "自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。": "Automatic continuation has reached its limit, so Continue cannot resume this run. Send a follow-up request in team chat to start a revision run that uses this run as its parent and keeps the existing results.",
   "待回答问题": "Open questions",
+  " 还有 ": " has ",
+  " 个成员请求未显示：每个任务最多同时显示 3 个，回答已有问题后会自动出现，也可以到成员会话直接处理。": " more member requests not shown: each task shows at most 3 at a time; they appear after you answer the current ones, or you can handle them in the member chat.",
   "独立工作区：": "Isolated workspace: ",
   "不会自动合入主工作区": "not merged into the main workspace automatically",
   "刷新失败：": "Refresh failed: ",

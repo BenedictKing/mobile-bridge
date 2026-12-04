@@ -370,6 +370,9 @@ func TestRegisterQuestionCapAtThree(t *testing.T) {
 	if findQuestionIn(h.store.Run("run-q"), "dev1:req-4") != nil {
 		t.Fatal("req-4 不应被登记")
 	}
+	if capped := h.service.CappedQuestions("run-q"); capped["dev1"] != 1 {
+		t.Fatalf("未登记的请求数应可见，让用户知道去成员会话处理: %v", capped)
+	}
 	// answered 释放额度：置一个 answered 后第四个可登记。
 	fresh := h.store.Run("run-q")
 	fresh.PendingQuestions[0].Status = QuestionStatusAnswered
@@ -381,6 +384,9 @@ func TestRegisterQuestionCapAtThree(t *testing.T) {
 	if fresh = h.store.Run("run-q"); countOpenQuestions(fresh, "dev1") != 3 ||
 		findQuestionIn(fresh, "dev1:req-4") == nil {
 		t.Fatalf("answered 释放额度后 req-4 应可登记: %+v", fresh.PendingQuestions)
+	}
+	if capped := h.service.CappedQuestions("run-q"); len(capped) != 0 {
+		t.Fatalf("全部登记后提示应清除: %v", capped)
 	}
 }
 

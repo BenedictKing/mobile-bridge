@@ -307,6 +307,8 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 	requests, _ := snapshot.MustGet("requests").(*jsoncompat.Array)
 	live := map[string]bool{}
 	now := time.Now()
+	capped := 0
+	defer func() { state.setCappedQuestions(dispatch.taskID, capped) }()
 	if requests != nil {
 		for _, item := range requests.Items {
 			entry, ok := item.(*jsoncompat.Object)
@@ -338,7 +340,9 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 			if request.kind == QuestionKindPermission && !permissionReady(entry, state.questionFirstSeen(questionID, now), now) {
 				continue
 			}
-			s.registerQuestion(state, state.runID, dispatch.taskID, questionID, request)
+			if s.registerQuestion(state, state.runID, dispatch.taskID, questionID, request) {
+				capped++
+			}
 		}
 	}
 	state.forgetQuestionsSeen(live)
@@ -381,8 +385,9 @@ func (state *runState) forgetQuestionsSeen(live map[string]bool) {
 // registerQuestion 单批 commitRun 登记一个问题（§5.4）：question_opened 事件
 // （幂等键预扫描防重）+ 快照 append（Status=open、Version=登记时 Run 快照版本）。
 // 同 Task 未决达 maxOpenQuestionsPerTask 不登记、留日志；任务保持 running、Run
-// 不强制 waiting_input（独立分支继续）。
-func (s *Service) registerQuestion(state *runState, runID, taskID, questionID string, request memberRequest) {
+// 不强制 waiting_input（独立分支继续）；返回 true 表示因上限未登记（调用方据此
+// 统计成员会话里还有多少请求没进团队界面）。
+func (s *Service) registerQuestion(state *runState, runID, taskID, questionID string, request memberRequest) bool {
 	kind, summary, detail, options := request.kind, request.summary, request.detail, request.options
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -444,12 +449,49 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID st
 	})
 	if err != nil {
 		log.Printf("team run %s 问题 %s 登记记账失败（watcher 继续观察重试）: %v", runID, questionID, err)
-		return
+		return false
 	}
 	if capped {
 		log.Printf("team run %s 任务 %s 的未决问题已达上限 %d，新问题 %s 不再登记（可在原会话直接回答）",
 			runID, taskID, maxOpenQuestionsPerTask, questionID)
 	}
+	return capped
+}
+
+// setCappedQuestions 记录 taskID 本轮观察中因上限未登记的请求数（0 即清除）。
+// 进程内记账：watcher 每轮重算，重启后下一轮观察即恢复。
+func (state *runState) setCappedQuestions(taskID string, count int) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if count == 0 {
+		delete(state.cappedQuestions, taskID)
+		return
+	}
+	if state.cappedQuestions == nil {
+		state.cappedQuestions = map[string]int{}
+	}
+	state.cappedQuestions[taskID] = count
+}
+
+// CappedQuestions 返回 Run 内仍在运行的任务因上限未进入团队界面的成员请求数
+// （taskID → 数量）：用户据此知道要去成员会话处理，或先回答已有问题。
+func (s *Service) CappedQuestions(runID string) map[string]int {
+	s.mu.Lock()
+	state := s.runs[runID]
+	s.mu.Unlock()
+	run := s.store.Run(runID)
+	if state == nil || run == nil || terminalRun(run.Status) {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	counts := map[string]int{}
+	for taskID, count := range state.cappedQuestions {
+		if task := findTaskIn(run, taskID); task != nil && !terminalTask(task.Status) {
+			counts[taskID] = count
+		}
+	}
+	return counts
 }
 
 // withdrawTaskQuestions 撤回 run 快照里 taskID 的全部 open 问题（§5.4：Task

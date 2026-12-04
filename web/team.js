@@ -159,7 +159,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const reviewable=!executionStatus||executionStatus==='completed';
   // 未正常完成的终局（失败、停止、结果未知）不能确认，但可以关闭追踪，结束「需要处理」。
   const ended=['failed','stopped','outcome_unknown'].includes(executionStatus);
-  if(!reviewable&&!ended&&!outcome.result?.text){box.hidden=true;return box;}
+  if(!reviewable&&!ended&&!outcome.closed&&!outcome.result?.text){box.hidden=true;return box;}
   box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
   if(outcome.result?.text){
     const result=node('details',undefined,'team-goal-result');result.open=true;
@@ -2240,6 +2240,9 @@ class TeamRunScreen{
       this.pruneQuestionState(questions);
       body.append(this.renderQuestions(questions));
     }
+    // 未决问题达上限：成员会话里还有请求没进团队界面，明确告诉用户去哪处理。
+    const capped=detail.cappedQuestions&&typeof detail.cappedQuestions==='object'?Object.entries(detail.cappedQuestions):[];
+    for(const [taskId,count] of capped)body.append(this.node('p',t('任务 ')+taskId+t(' 还有 ')+count+t(' 个成员请求未显示：每个任务最多同时显示 3 个，回答已有问题后会自动出现，也可以到成员会话直接处理。'),'muted'));
     // Lead 动作预览（§5.2/§11）：任务列表上方展示三态（proposed/executed/
     // rejected），拒绝原因与派生任务引用从 detail 读（run 级事件不留 payload）。
     const pendingActions=detail.pendingActions;

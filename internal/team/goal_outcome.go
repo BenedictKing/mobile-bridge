@@ -421,6 +421,13 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 		if run.StopReason != "" {
 			out.Reason = run.StopReason
 		}
+		// 已取消的执行也可以关闭追踪：关闭事实要如实展示，不被「已取消」盖掉。
+		if record != nil && record.Closed && record.Scope.Hash == scope.Hash && record.EvidenceHash == out.EvidenceHash {
+			out.Closed, out.AssessedBy, out.AssessedAt, out.Label = true, record.AssessedBy, record.AssessedAt, "已关闭"
+			if record.Reason != "" {
+				out.Reason = record.Reason
+			}
+		}
 		return out
 	}
 	blocked := run.Status != RunCompleted
@@ -485,16 +492,23 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 			out.Reason = "目标或执行证据已变化，请重新核对结果。"
 		}
 	}
-	if run.Planning != nil && scope.ID == "run" && record == nil {
-		out.Contract.Criteria = nil
-		for _, criterion := range run.Planning.Criteria {
-			projected := GoalCriterion{ID: criterion.ID, Text: criterion.Text, State: "unknown"}
-			for _, check := range run.Planning.Checks {
-				if check.ID == criterion.ID {
-					projected.State = check.State
+	// 规划投影：Run 范围用规划验收条件替换表单；Issue 范围保留自己的条件，
+	// 但同样服从「规划未完成不能确认」——同一个 Run 的两张卡不再一张「尚未
+	// 评估」、另一张「结果待确认」且可确认。用户已作出的结论不被覆盖。
+	runScope := scope.ID == "run" && record == nil
+	issueScope := scope.ID != "run" && out.AssessedBy != "user"
+	if run.Planning != nil && (runScope || issueScope && len(run.Planning.Criteria) > 0) {
+		if runScope {
+			out.Contract.Criteria = nil
+			for _, criterion := range run.Planning.Criteria {
+				projected := GoalCriterion{ID: criterion.ID, Text: criterion.Text, State: "unknown"}
+				for _, check := range run.Planning.Checks {
+					if check.ID == criterion.ID {
+						projected.State = check.State
+					}
 				}
+				out.Contract.Criteria = append(out.Contract.Criteria, projected)
 			}
-			out.Contract.Criteria = append(out.Contract.Criteria, projected)
 		}
 		if len(run.Planning.Criteria) == 0 {
 			out.Contract.Criteria = DefaultGoalContract(scope).Criteria

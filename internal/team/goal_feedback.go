@@ -138,8 +138,14 @@ func (s *Service) ensureGoalFeedbackLocked(state *runState, run *Run) bool {
 	for _, task := range run.Tasks {
 		depends = append(depends, task.ID)
 	}
+	// 评估任务 ID 取第一个未占用的序号：过期作废的评估会退还轮次（runner.go
+	// staleFeedback），轮次号可能与已有评估任务重名。
+	taskID := fmt.Sprintf("lead-goal-check-%d", iteration)
+	for n := iteration + 1; findTaskIn(run, taskID) != nil; n++ {
+		taskID = fmt.Sprintf("lead-goal-check-%d", n)
+	}
 	task := Task{
-		ID: fmt.Sprintf("lead-goal-check-%d", iteration), MemberID: team.LeadID,
+		ID: taskID, MemberID: team.LeadID,
 		Prompt: goalFeedbackInstruction, Phase: "evaluate", GoalFeedback: true, Reduction: true,
 		ExecutionContext: ExecutionContextLeadControl, WriteLock: TaskWriteLockNone,
 		WorkspaceMode: WorkspaceShared, DependsOn: depends, Ordinal: len(run.Tasks), Status: TaskPlanned,
