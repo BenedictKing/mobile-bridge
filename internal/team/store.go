@@ -696,6 +696,15 @@ func applyJournalEventToRun(run *Run, event *Event) {
 				run.PendingActions = append(run.PendingActions, rebuilt)
 			}
 			advanceRebuildRound(run, event)
+		case EventActionApproved:
+			// 用户逐条批准（DecideAction）：执行闸门对该动作打开。
+			if actionKey := payloadString(event.Payload, "actionKey"); actionKey != "" {
+				for i := range run.PendingActions {
+					if run.PendingActions[i].ActionKey == actionKey {
+						run.PendingActions[i].Approved = true
+					}
+				}
+			}
 		case EventActionRejected:
 			// 执行侧的拒绝事实（写入归执行流，重建归本包）：按 actionKey
 			// 定位并置 rejected+Reason。

@@ -62,15 +62,21 @@ test('finished goals offer a one-click confirmation; supplements still go throug
       const panel=renderTeamGoalReview(feedbackOutcome({scope,executionStatus}),{runVersion:7,submit:async body=>{sent.push(body);return{};},feedback:()=>feedback++});
       assert.match(text(panel),/回答已经给出/);
       assert.match(text(panel),/Send additional requirements in team chat/);
-      for(const tag of ['textarea','select','fieldset'])assert.equal(panel.querySelectorAll(tag).length,0,tag+' form must stay removed');
+      for(const tag of ['select','fieldset'])assert.equal(panel.querySelectorAll(tag).length,0,tag+' form must stay removed');
       const buttons=panel.querySelectorAll('button');
-      if(executionStatus!=='completed'){assert.equal(buttons.length,0);continue;}
-      assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues']);
+      if(executionStatus!=='completed'){assert.equal(buttons.length,0);assert.equal(panel.querySelectorAll('textarea').length,0);continue;}
+      assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues','Close tracking','Confirm close']);
       await buttons[0].listeners.click();
       assert.equal(sent.length,1);
       assert.deepEqual({...sent[0],id:undefined},{action:'assess',version:7,goalRevision:1,scopeId:scope.id,scopeHash:'scope',evidenceHash:'evidence',reason:'',states:{original:'met'},id:undefined});
       assert.match(sent[0].id,/^[0-9a-f-]{36}$/);
       buttons[1].listeners.click();assert.equal(feedback,1);
+      // 关闭追踪必须记录原因，报文 action=close。
+      buttons[2].listeners.click();
+      await buttons[3].listeners.click();assert.equal(sent.length,1,'empty reason must not submit');
+      panel.querySelectorAll('textarea')[0].value='需求取消';
+      await buttons[3].listeners.click();
+      assert.equal(sent[1].action,'close');assert.equal(sent[1].reason,'需求取消');assert.equal(sent[1].scopeId,scope.id);
     }
   }
   const blocked=renderTeamGoalReview(feedbackOutcome({canConfirm:false}),{submit:async()=>({})});

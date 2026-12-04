@@ -1358,6 +1358,9 @@ func (h *handler) handleRunAction(method, teamID, runID, action string) {
 		h.output(http.StatusOK, h.teamRunDetail(run), contentTypeJSON, "")
 	case "goal-review":
 		h.handleRunGoalReview(teamID, runID)
+	case "actions":
+		// Lead 动作的用户确认（自动派发关闭时逐条批准或拒绝）。
+		h.handleRunActionDecision(teamID, runID)
 	case "forward":
 		// 成员间显式转发（§7 阶段二工作项 4）。
 		h.handleRunForward(teamID, runID)
@@ -1985,6 +1988,35 @@ func (h *handler) handleRunGraph(teamID, runID string) {
 // 队列。HTTP 侧只做参数与状态预检（来源二选一、任务已 completed、目标成员
 // 存在且启用），信封合成/幂等/记账入队都在 Service.ForwardToMember。
 // →200 {submissionId, duplicate}。
+// handleRunActionDecision 处理 POST /runs/:id/actions {actionKey, decision:
+// approve|reject, reason?}：成功返回 RunDetail；动作已处理或 Run 已结束 409。
+func (h *handler) handleRunActionDecision(teamID, runID string) {
+	if run := h.loadRun(teamID, runID); run == nil {
+		return
+	}
+	value, err := h.readJSON()
+	if err != nil {
+		h.fail(http.StatusBadRequest, errorBody(err.Error()))
+		return
+	}
+	body := value.(*jsoncompat.Object)
+	decision := stringField(body, "decision")
+	if decision != "approve" && decision != "reject" {
+		h.fail(http.StatusBadRequest, errorBody("决定只能是批准或拒绝"))
+		return
+	}
+	run, err := h.server.Teams.DecideAction(runID, stringField(body, "actionKey"), decision == "approve", stringField(body, "reason"))
+	if err != nil {
+		if errors.Is(err, team.ErrActionNotPending) {
+			h.fail(http.StatusConflict, errorBody(err.Error()))
+		} else {
+			h.failTeamError(err)
+		}
+		return
+	}
+	h.output(http.StatusOK, h.teamRunDetail(run), contentTypeJSON, "")
+}
+
 func (h *handler) handleRunForward(teamID, runID string) {
 	teamRow := h.loadTeam(teamID)
 	if teamRow == nil {
@@ -3146,6 +3178,12 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 			action.Set("questionId", question.QuestionID)
 			return action
 		}
+		if waiting := teamActionsAwaitingApproval(teamRow, run); waiting > 0 {
+			action.Set("kind", "approve_actions")
+			action.Set("label", fmt.Sprintf("批准或拒绝主控提议的 %d 个动作", waiting))
+			action.Set("actor", "user")
+			return action
+		}
 	}
 	switch run.Status {
 	case team.RunWaitingInput:
@@ -3201,6 +3239,22 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 	action.Set("kind", "advance")
 	action.Set("label", "编排推进中")
 	return action
+}
+
+// teamActionsAwaitingApproval 统计自动派发关闭时等待用户批准的 Lead 动作。
+func teamActionsAwaitingApproval(teamRow *team.Team, run *team.Run) int {
+	if teamRow == nil || teamRow.Policy.AutoDispatch {
+		return 0
+	}
+	count := 0
+	for i := range run.PendingActions {
+		action := &run.PendingActions[i]
+		if action.Status == team.ActionStatusProposed && !action.Approved &&
+			(action.Type == team.ActionTypeDelegate || action.Type == team.ActionTypeRequestContext) {
+			count++
+		}
+	}
+	return count
 }
 
 // teamDeliveryDigest 是 Run 列表行的轻量交付投影（闭环契约·结果在哪）：

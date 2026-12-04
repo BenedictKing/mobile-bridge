@@ -1079,7 +1079,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	if policy.AutoDispatch {
 		builder.WriteString("当前 autoDispatch=true：delegate 与 request_context 校验通过后可自动执行；summarize 由 Lead 汇总。\n")
 	} else {
-		builder.WriteString("当前 autoDispatch=false：delegate 与 request_context 只生成待确认预览，不会自动执行；summarize 仍可执行。\n")
+		builder.WriteString("当前 autoDispatch=false：delegate 与 request_context 只生成待确认预览，用户逐条批准后才执行；summarize 仍可执行。\n")
 	}
 	if run.Planning == nil {
 		builder.WriteString("如果需要等成员结果后由 Lead 汇总或继续规划，请在首批动作中同时给 Lead 自己一条 delegate 作为后续任务；不要在该批动作中直接混用 summarize。后续 Lead 任务取得结果后，再输出 summarize。\n")
@@ -1752,10 +1752,17 @@ func hasRunnableProposedActions(run *Run, policy TeamPolicy) bool {
 		case ActionTypeSummarize:
 			return true
 		case ActionTypeDelegate, ActionTypeRequestContext:
-			if policy.AutoDispatch {
+			if actionGateOpen(policy, action) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// actionGateOpen 报告 delegate/request_context 动作的执行闸门是否打开：团队
+// 开启自动派发，或用户已逐条批准（DecideAction）。闸门关闭时动作停在
+// proposed，作为待用户确认的预览。
+func actionGateOpen(policy TeamPolicy, action *Action) bool {
+	return policy.AutoDispatch || action.Approved
 }

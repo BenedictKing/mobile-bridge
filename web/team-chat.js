@@ -209,7 +209,7 @@ function teamWorkflowMemberLabel(member,task){
 
 // 下一步里需要用户动手的类型（回答请求、核查、继续、验证、配置、确认结果、
 // 修订）：聊天回音给「去处理」直达 Run 详情，等待用户的事不能只有文字。
-const TEAM_USER_ACTION_KINDS=new Set(['answer','inspect','resume','recheck','verify','configure','review_goal','verify_goal','revise']);
+const TEAM_USER_ACTION_KINDS=new Set(['answer','approve_actions','inspect','resume','recheck','verify','configure','review_goal','verify_goal','revise']);
 class TeamChatController{
   constructor({root,request,openRun,onChange,onCompactLead,onResetLead}){
     Object.assign(this,{root,request,openRun,onChange,onCompactLead,onResetLead});
@@ -631,6 +631,12 @@ class TeamSettingsDialog{
     const swarmInput=document.createElement('input');swarmInput.type='checkbox';swarmInput.checked=!!team.policy?.swarmEnabled;swarmInput.disabled=this.busy;
     swarmInput.onchange=()=>this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(team.id),{method:'PATCH',body:{version:this.team.version,policy:{swarmEnabled:swarmInput.checked}}}));
     swarmLabel.append(swarmInput,this.node('span',t_safe('启用目标契约与评测（仅新运行）')));this.body.append(swarmLabel);
+    // 自动派发（autoDispatch）：关闭时主控提议的派发动作停在待确认，需在 Run
+    // 详情逐条批准；目标循环也会停下等待处理。
+    const dispatchLabel=this.node('label',undefined,'team-settings-section');
+    const dispatchInput=document.createElement('input');dispatchInput.type='checkbox';dispatchInput.checked=!!team.policy?.autoDispatch;dispatchInput.disabled=this.busy;
+    dispatchInput.onchange=()=>this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(team.id),{method:'PATCH',body:{version:this.team.version,policy:{autoDispatch:dispatchInput.checked}}}));
+    dispatchLabel.append(dispatchInput,this.node('span',t_safe('自动执行主控派发的任务（关闭时需逐条批准）')));this.body.append(dispatchLabel);
     // 自动 worktree（auto_worktree.go）：Lead 可在 delegate 里写 workspaceId:"auto"，
     // 网关按任务建独立副本与执行会话；不自动合并/删除。
     const autoLabel=this.node('label',undefined,'team-settings-section');

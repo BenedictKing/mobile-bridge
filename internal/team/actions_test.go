@@ -1191,6 +1191,55 @@ func TestPassActionsAutoDispatchGate(t *testing.T) {
 	}
 }
 
+// TestDecideActionApprovesAndRejectsPreviews 自动派发关闭时的用户确认：批准
+// 打开该动作的执行闸门（下一轮执行，重复批准幂等，可经 journal 重建），拒绝
+// 落 action_rejected（source=user）；已处理的动作与已结束的 Run 不再接受决定。
+func TestDecideActionApprovesAndRejectsPreviews(t *testing.T) {
+	h := newActionsExecHarness(t)
+	h.team.Policy.AutoDispatch = false
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	approveKey, rejectKey := ActionKey("team-1", "run-ex", "lead", 1, 0), ActionKey("team-1", "run-ex", "lead", 1, 1)
+	run := execRunFixture(
+		Action{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 1, Member: "dev", Task: "实现接口",
+			ActionKey: approveKey, Status: ActionStatusProposed},
+		Action{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 1, Member: "rev", Task: "审查",
+			ActionKey: rejectKey, Status: ActionStatusProposed},
+	)
+	state := h.saveExecRun(t, run)
+	if _, err := h.service.DecideAction("run-ex", approveKey, true, ""); err != nil {
+		t.Fatalf("批准失败: %v", err)
+	}
+	if _, err := h.service.DecideAction("run-ex", approveKey, true, ""); err != nil {
+		t.Fatalf("重复批准应幂等: %v", err)
+	}
+	if _, err := h.service.DecideAction("run-ex", rejectKey, false, "不需要审查"); err != nil {
+		t.Fatalf("拒绝失败: %v", err)
+	}
+	if len(h.eventsOf(t, EventActionApproved)) != 1 {
+		t.Fatal("批准应只落一条 action_approved")
+	}
+	h.service.passActions(state)
+	fresh := h.store.Run("run-ex")
+	if fresh.PendingActions[0].Status != ActionStatusExecuted || findTaskIn(fresh, "lead-d1-0") == nil {
+		t.Fatalf("批准后的动作应在下一轮执行: %+v", fresh.PendingActions[0])
+	}
+	if fresh.PendingActions[1].Status != ActionStatusRejected || !strings.Contains(fresh.PendingActions[1].Reason, "不需要审查") {
+		t.Fatalf("拒绝应落 rejected 与原因: %+v", fresh.PendingActions[1])
+	}
+	if _, err := h.service.DecideAction("run-ex", rejectKey, true, ""); !errors.Is(err, ErrActionNotPending) {
+		t.Fatalf("已处理的动作不得再决定: %v", err)
+	}
+	rebuilt := &Run{ID: "run-ex", PendingActions: []Action{{ActionKey: approveKey, Status: ActionStatusProposed}}}
+	for _, event := range h.eventsOf(t, EventActionApproved) {
+		applyJournalEventToRun(rebuilt, event)
+	}
+	if !rebuilt.PendingActions[0].Approved {
+		t.Fatal("action_approved 应可从 journal 重建")
+	}
+}
+
 // TestPassActionsRequestContextForwards request_context 经 ForwardToMember
 // 落地：转发入队（幂等 RequestID 派生）、task_forwarded 增载 actionKey、
 // 动作 executed；重复驱动由 journal 事实收敛，零重复副作用。

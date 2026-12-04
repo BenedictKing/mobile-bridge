@@ -89,7 +89,7 @@ function teamRunGroup(status){
     const run=status;status=run.status;
     if(status==='completed'&&run.outcome&&!run.outcome.closed&&run.outcome.status!=='satisfied')return 'attention';
     // 执行中但成员请求在等用户（提问、输入、未被 Jev 放行的权限卡）。
-    if(run.nextAction?.kind==='answer')return 'attention';
+    if(run.nextAction?.kind==='answer'||run.nextAction?.kind==='approve_actions')return 'attention';
   }
   if(TEAM_ATTENTION_RUN_STATUSES.has(status))return 'attention';
   if(TEAM_ACTIVE_RUN_STATUSES.has(status))return 'active';
@@ -163,21 +163,33 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   if(checks.length)box.append(node('p',checks.map(([label,check])=>t(label)+' · '+(check.requirement==='not_required'?t('本次不需要')+' · '+(check.reason||''):t(labels[check.status]||'未配置'))).join(' / '),'muted'));
   if(submit&&reviewable&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
     const actions=node('div',undefined,'team-run-actions team-goal-actions'),notice=node('p','','muted'),error=node('p','','error');
-    const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
-    confirm.addEventListener('click',async()=>{
-      if(confirm.disabled)return;
-      const payload={action:'assess',version:runVersion,goalRevision:outcome.contract.revision,scopeId:outcome.scope.id,scopeHash:outcome.scope.hash,
-        evidenceHash:outcome.evidenceHash,reason:'',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))};
+    // 同一请求签名沿用同一操作 ID：失败重试由服务端幂等处理。
+    const send=async(control,fields,done)=>{
+      const payload={version:runVersion,goalRevision:outcome.contract.revision,scopeId:outcome.scope.id,scopeHash:outcome.scope.hash,evidenceHash:outcome.evidenceHash,reason:'',...fields};
       const signature=JSON.stringify(payload);
       if(!teamGoalOperationIDs.has(signature))teamGoalOperationIDs.set(signature,typeof uuid==='function'?uuid():crypto.randomUUID());
       payload.id=teamGoalOperationIDs.get(signature);
-      confirm.disabled=true;error.textContent='';notice.textContent=t('正在处理…');
-      try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t('已确认结果符合要求');updated?.(result);}
-      catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));confirm.disabled=false;}
-    });
+      control.disabled=true;error.textContent='';notice.textContent=t('正在处理…');
+      try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t(done);updated?.(result);}
+      catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));control.disabled=false;}
+    };
+    const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
+    confirm.addEventListener('click',()=>{if(!confirm.disabled)send(confirm,{action:'assess',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))},'已确认结果符合要求');});
     actions.append(confirm);
     if(feedback){const more=node('button',t('还有问题'));more.type='button';more.addEventListener('click',feedback);actions.append(more);}
-    box.append(actions);
+    // 关闭追踪：结果不再推进时（不做了、已另行处理）结束目标追踪，必须记录原因。
+    const closeForm=node('div',undefined,'team-goal-close');closeForm.hidden=true;
+    const reason=node('textarea');reason.rows=2;reason.maxLength=2000;reason.value='';reason.placeholder=t('关闭原因');
+    const closeSubmit=node('button',t('确认关闭'));closeSubmit.type='button';
+    closeSubmit.addEventListener('click',()=>{
+      if(!reason.value.trim()){error.textContent=t('请记录关闭原因');return;}
+      send(closeSubmit,{action:'close',reason:reason.value.trim()},'已关闭目标追踪');
+    });
+    closeForm.append(reason,closeSubmit);
+    const close=node('button',t('关闭追踪'));close.type='button';
+    close.addEventListener('click',()=>{closeForm.hidden=!closeForm.hidden;if(!closeForm.hidden)reason.focus?.();});
+    actions.append(close);
+    box.append(actions,closeForm);
     if(!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
     box.append(notice,error);
   }
@@ -2295,16 +2307,16 @@ class TeamRunScreen{
     if(typeof renderTeamDeliveryEvidence==='function')renderTeamDeliveryEvidence(box,this.detail.delivery,(tag,text,cls)=>this.node(tag,text,cls));
     return box;
   }
-  async postAction(action){
+  async postAction(action,body){
     if(!this.detail||this.actionBusy)return;
     this.actionBusy=true;this.actionError='';this.actionNotice=BridgeI18n.t('正在处理…');
     const runId=this.runId,teamId=this.teamId,generation=this.generation;
     this.render(); // 立即进入 busy 态：按钮禁用 + 「正在处理…」
     try{
-      const detail=await this.request(this.runUrl(action),{method:'POST'});
+      const detail=await this.request(this.runUrl(action),body===undefined?{method:'POST'}:{method:'POST',body});
       if(teamId!==this.teamId||runId!==this.runId||generation!==this.generation)return;
       this.detail=detail;this.meta=null;
-      this.actionNotice=({resume:BridgeI18n.t('已继续运行'),pause:BridgeI18n.t('已暂停运行'),cancel:BridgeI18n.t('已取消运行')})[action]||BridgeI18n.t('操作已完成');
+      this.actionNotice=({resume:BridgeI18n.t('已继续运行'),pause:BridgeI18n.t('已暂停运行'),cancel:BridgeI18n.t('已取消运行'),actions:BridgeI18n.t('已记录你的决定')})[action]||BridgeI18n.t('操作已完成');
       if(action==='recheck')this.actionNotice=BridgeI18n.t((detail.tasks||[]).some(task=>task.status==='outcome_unknown')?'仍有任务缺少可确认的完成回合，请打开原会话核查或创建修订 Run。':'已核查原会话结果，请检查任务并继续运行。');
       // 暂停/继续/取消会改变图节点状态与统计口径：动作成功后补拉一次补充视图
       //（404 静默回退，旧网关不报错）。
@@ -2605,8 +2617,19 @@ class TeamRunScreen{
       if(derived)actionsBox.append(this.button(t('派生任务：')+derived.id,()=>this.revealTask(derived.id)));
     }
     if(actionsBox.childNodes.length)card.append(actionsBox);
-    if(action.status==='proposed'&&this.team?.policy?.autoDispatch!==true){
-      card.append(this.node('p',t('未开启自动执行，仅预览。'),'muted'));
+    if(action.status==='proposed'&&this.team?.policy?.autoDispatch!==true&&action.type!=='summarize'){
+      // 自动派发关闭：主控提议的派发等你确认。Run 结束后预览作废。
+      if(action.approved)card.append(this.node('p',t('已批准，等待执行。'),'muted'));
+      else if(TEAM_TERMINAL_RUN_STATUSES.has(this.detail?.status))card.append(this.node('p',t('Run 已结束，未执行的提议已作废。'),'muted'));
+      else{
+        const decide=this.node('div',undefined,'task-actions team-action-decision');
+        const approve=this.button(t('批准执行'),()=>this.postAction('actions',{actionKey:action.actionKey,decision:'approve'}));
+        approve.className='primary';approve.disabled=this.actionBusy;
+        const reject=this.button(t('拒绝'),()=>this.postAction('actions',{actionKey:action.actionKey,decision:'reject'}));
+        reject.disabled=this.actionBusy;
+        decide.append(approve,reject);
+        card.append(this.node('p',t('自动派发未开启，这条提议需要你确认。'),'muted'),decide);
+      }
     }
     if(action.status==='rejected'&&action.reason){
       card.append(this.node('p',t('拒绝原因：')+action.reason,'error'));

@@ -847,8 +847,8 @@ func (s *Service) passActions(state *runState) {
 	runnable := make([]Action, 0, len(proposed))
 	for i := range proposed {
 		action := proposed[i]
-		if (action.Type == ActionTypeDelegate || action.Type == ActionTypeRequestContext) && !policy.AutoDispatch {
-			continue // 执行闸门关闭：停在 proposed（动作预览），不判定不落账。
+		if (action.Type == ActionTypeDelegate || action.Type == ActionTypeRequestContext) && !actionGateOpen(policy, &action) {
+			continue // 执行闸门关闭且未经用户批准：停在 proposed（待确认预览），不判定不落账。
 		}
 		runnable = append(runnable, action)
 	}
@@ -2472,7 +2472,7 @@ func countRunnableProposedActions(run *Run, policy TeamPolicy) int {
 		case ActionTypeSummarize:
 			count++
 		case ActionTypeDelegate, ActionTypeRequestContext:
-			if policy.AutoDispatch {
+			if actionGateOpen(policy, action) {
 				count++
 			}
 		}

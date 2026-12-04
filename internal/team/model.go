@@ -122,6 +122,7 @@ const (
 	// final=true 表示修复回路耗尽按普通文本收场）。
 	EventActionProposed          = "action_proposed"
 	EventActionRejected          = "action_rejected"
+	EventActionApproved          = "action_approved"
 	EventInvalidActionBlock      = "invalid_action_block"
 	EventRunCollaborationPattern = "run_collaboration_pattern"
 	// EventTaskCacheHit 是 amend 缓存命中的入账事实（§6.4.1/§10.2 amend 段，
@@ -587,6 +588,8 @@ type Action struct {
 	ActionKey      string   `json:"actionKey,omitempty"`
 	Status         string   `json:"status,omitempty"`
 	Reason         string   `json:"reason,omitempty"`
+	// Approved 表示自动派发关闭时用户已逐条批准执行（action_approved 事实）。
+	Approved bool `json:"approved,omitempty"`
 }
 
 // Action 状态取值（§5.2/§12 阶段三）：proposed 已入账待执行；executed 已由
@@ -986,6 +989,9 @@ func (a *Action) jsonObject() *jsoncompat.Object {
 	}
 	if a.Reason != "" {
 		object.Set("reason", a.Reason)
+	}
+	if a.Approved {
+		object.Set("approved", true)
 	}
 	return object
 }

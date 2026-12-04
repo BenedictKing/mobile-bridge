@@ -4219,3 +4219,30 @@ func TestTeamPolicyAutoWorktreeToggleRoundTrips(t *testing.T) {
 		t.Fatalf("非布尔 autoWorktree 应 400: %d", response.Code)
 	}
 }
+
+// 下一步优先说清等用户的事：开放的成员请求 > 待批准的主控提议 > 等待成员。
+func TestTeamRunNextActionPrefersUserDecisions(t *testing.T) {
+	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", Name: "Claude"}}}
+	run := &team.Run{Status: team.RunDispatching,
+		Tasks:          []team.Task{{ID: "impl", MemberID: "dev", Status: team.TaskRunning}},
+		PendingActions: []team.Action{{Type: team.ActionTypeDelegate, ActionKey: "k1", Status: team.ActionStatusProposed}},
+	}
+	if kind := teamRunNextAction(teamRow, run).MustGet("kind"); kind != "approve_actions" {
+		t.Fatalf("自动派发关闭时应先请用户批准提议: %v", kind)
+	}
+	run.PendingQuestions = []team.PendingQuestion{{QuestionID: "impl:r1", TaskID: "impl", Kind: team.QuestionKindPermission, Status: team.QuestionStatusOpen}}
+	next := teamRunNextAction(teamRow, run)
+	if next.MustGet("kind") != "answer" || next.MustGet("label") != "确认成员的权限请求 · Claude" {
+		t.Fatalf("开放的权限请求应最优先: %v", next)
+	}
+	run.PendingQuestions = nil
+	teamRow.Policy.AutoDispatch = true
+	if kind := teamRunNextAction(teamRow, run).MustGet("kind"); kind != "await" {
+		t.Fatalf("自动派发开启后不再等用户批准: %v", kind)
+	}
+	run.PendingActions[0].Approved = true
+	teamRow.Policy.AutoDispatch = false
+	if kind := teamRunNextAction(teamRow, run).MustGet("kind"); kind != "await" {
+		t.Fatalf("已批准的提议不再等用户: %v", kind)
+	}
+}

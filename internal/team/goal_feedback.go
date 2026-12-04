@@ -98,7 +98,7 @@ func (s *Service) ensureGoalFeedbackLocked(state *runState, run *Run) bool {
 	team := s.store.Team(run.TeamID)
 	policy := policyOf(team)
 	if !policy.AutoDispatch {
-		return s.parkGoalPlanningLocked(state, run, "自动派发关闭，规划等待用户处理")
+		return s.parkGoalPlanningLocked(state, run, "自动派发关闭，规划等待用户处理：可在团队设置开启自动派发后继续")
 	}
 	if len(run.Tasks) >= policy.MaxTasksPerRun {
 		return s.parkGoalPlanningLocked(state, run, "任务数量已达上限，目标尚未验收完成")
