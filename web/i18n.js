@@ -1884,6 +1884,7 @@ const en={
   "已停止": "Stopped",
   "结果未知": "Outcome unknown",
   "已规划": "Planned",
+  "等待原任务中断": "Waiting for the original task to stop",
   "就绪": "Ready",
   "正在读取团队…": "Loading teams…",
   "收起新建": "Collapse create form",
