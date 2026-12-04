@@ -338,19 +338,33 @@
 | 12 | ~~结果未知：核查对主控任务、对从没派发过的任务都是空操作~~ **已修 `2f56957b`**：只对可核查任务给入口；「Run 结束后入口消失」未改（outcome_unknown 终态仍可核查） | `recheck.go:15-57` |
 | 13 | ~~结果卡：非 completed 状态下原因文案自相矛盾；failed / stopped 不能关闭追踪~~ **已修 `f21be8cd`**；「只能确认符合」是刻意设计（`f90112dc`：问题回团队聊天补充），保留 | `goal_outcome.go:400,505`，`team.js:143,177` |
 | 14 | ~~审查结论过期（stale）后没有重新审查的路径~~ **已修 `f21be8cd`**（部分）：主控 complete 被拒时附具体原因并要求重新派发审查，结果卡显示原因；无规划 Run 结束后仍需在聊天发起修订 | `runner.go:2797-2825` |
-| 15 | Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口 | `issueproposal.go:234`，`team-canvas.js:592` |
+| 15 | ~~Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口~~ **已修 `d8f3aac2`**：失败可「重新归类」（新归类 Run、失败幂等键按次数区分），需要澄清可「标记已澄清」 | `issueproposal.go:234`，`team-canvas.js:592` |
 | 16 | ~~maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned~~ **已修 `d64773a1`**（可见性）：下一步说明阻塞原因，工作目录解析不到给 configure；仍不自动失败 | `runner.go:1391,803`，`scheduler.go:221` |
 | 17 | ~~因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动~~ **已修 `2f56957b`**：预算、额度、认证、成员下线、执行环境停靠只追加任务不解除；结果未知按既有设计仍由补充消息续跑 | `conversation.go:94-97` |
 | 18 | ~~队列面板把可以取消、可以选择归属的停靠消息误报成「排队操作不可用」~~ **已修 `80aabd5c`** | `team-chat.js:352-360` |
 
 ### P2：能力缺失、死代码、可观测性
-- 19 策略界面缺失：maxTasksPerRun、maxActiveRuns、queueDispatchBudget、maxPendingInputs 都只能走 API，提示文案却叫用户去「调整」。
-- 20 死状态和死字段：Run 的 `planning` / `collecting`、`InputFailed`、`writePolicy`、`autoApplyChanges`、TargetTaskID 分支、`/propose`；update_pending 前端完全没有接入。
-- 21 failed 没有任何重试入口；分诊只看第一个失败任务；修复任务（actfix / revfix）也计入 maxTasksPerRun。
-- 22 定时失败、跳过、自动停用都只写日志；通知不覆盖 paused / reducing / outcome_unknown / Swarm blocked。
+- 19 ~~策略界面缺失：maxTasksPerRun、maxActiveRuns、queueDispatchBudget、maxPendingInputs 都只能走 API，提示文案却叫用户去「调整」~~ **已修 `ad5a75a4`**：团队管理 →「策略」完整编辑，提示文案指向该入口。
+- 20 死状态和死字段：Run 的 `planning` / `collecting`、`InputFailed`、`writePolicy`、`autoApplyChanges`、TargetTaskID 分支、`/propose` 仍保留（未删）；~~update_pending 前端完全没有接入~~ **已修 `4b32b470`**：任务状态显示「等待原任务中断」，收口见下方补充表。
+- 21 ~~failed 没有任何重试入口~~ **已修 `7f1c8d10`**：失败 Run 的下一步改为「创建修订 Run」并说明复用已完成结果；分诊只看第一个失败任务、修复任务计入 maxTasksPerRun 仍按现状。
+- 22 ~~定时失败、跳过、自动停用都只写日志；通知不覆盖 outcome_unknown / Swarm blocked~~ **已修 `f6f9bcfa`、`4c00a2f5`**：定时卡显示最近未触发原因；结果待核查终局发事件并按「等待处理」通知；Swarm 未通过改为停靠（随 waiting_input 通知）。paused（用户主动）/ reducing（瞬态）仍不通知。
 - 23 ~~机器前缀外泄：`verify_failed（…）`、`budget_exhausted（…）` 原样显示在界面上~~ **已修 `2f56957b`**（`goal_loop:` 已在 `4394a89c` 去掉）。
-- 24 ~~网关重启后，路由的 15s 定时轮询不会自动启动~~ **已修 `be1ab18f`**；journal 损坏时网关直接 Fatal、没有修复入口仍未处理。
-- 25 worktree 改动没有 apply 路径，直接点「清理」就丢了；成员换绑会话没有界面入口；「移除成员」没有二次确认。
+- 24 ~~网关重启后，路由的 15s 定时轮询不会自动启动~~ **已修 `be1ab18f`**；~~journal 损坏时网关直接 Fatal~~ **已修 `cb126f97`**：启动时整份备份后只保留可解析且序号递增的记录，再正常打开。
+- 25 worktree 改动没有 apply 路径（仍未提供，需自行合并分支）；~~直接点「清理」就丢了~~ **已修 `f653abcf`**：未提交改动、未保存到分支的提交都会拒绝清理；成员换绑会话后端已支持（成员 PATCH `sessionId`，仅 ACP），界面入口仍未提供；~~「移除成员」没有二次确认~~ **已修 `f653abcf`**。
+
+### 补充：正文各节缺口的处理情况
+| 位置 | 缺口 | 处理 |
+|---|---|---|
+| §3 running | 成员中途被下线完全感知不到，要等超时后 failed | **更正**：前端没有「下线」入口（只能走 API），停用不中断成员会话，在途任务照常收回结果；停用只影响之后的派发（派发时停靠并引导重新上线） |
+| §3 update_pending | 前端不展示；重启后无人收口；对已失败任务的更新返回 accepted 后立刻被级联终止 | **已修 `bed8f766`、`4b32b470`**：未完成终态的目标拒绝排队更新；中断更新继承原任务依赖并改接下游；重启遗留的中断意图记为结果未知；前端显示「等待原任务中断」 |
+| §4.2 running | 有任务不是 completed（first_success 被取消的败选者）→ 不评估 | **核实不可达**：带规划的 Run 只来自聊天，固定 single 模式 + all 收集；first_success 仅限并行分派模式 |
+| §4.2 continue | Iteration 或 NoProgress 到上限强制 blocked，本轮动作被丢弃 | **已修 `7360c505`**：本轮提议记为已拒绝并写明原因（轮次用完 → 聊天补充需求；连续无进展 → 可继续重新评估），重建一致 |
+| §4.2 评估过期 | 用户新消息让评估作废，但 Iteration 已加 1 | **已修 `7360c505`**：作废的评估退还轮次，下一轮评估任务序号自动避让已占用的 ID |
+| §4.5 cancelled | 通过 API 关闭后界面不显示「已关闭」 | **已修 `7360c505`**：已取消的执行关闭追踪后显示「已关闭」及原因 |
+| §4.7 | Issue 范围不套用规划投影，两张卡结论不一致 | **已修 `7360c505`**：Issue 范围保留自己的条件，但同样服从「规划未完成不能确认」；用户已作出的结论不被覆盖 |
+| §5.3 | 第 4 个问题不登记，团队界面看不到 | **已修 `7360c505`**：Run 详情提示「任务 X 还有 N 个成员请求未显示」，并说明回答已有问题后自动出现或到成员会话处理 |
+| §7.1 Swarm | 界面不显示 swarm.status、标签缺失；blocked / 预算用完时超时收尾为 completed；修订 Run 继承截止时间；评测 outcome_unknown 死路 | **已修 `f1cca4f1`、`4c00a2f5`**：显示状态与补齐标签；未通过时停靠说明原因；修订 Run 只继承 ChainID 不继承截止时间；outcome_unknown 评测给出处理指引（不再给无效的复验按钮） |
+| §7.2 定时 | 创建失败放弃、自动停用只写日志 | **已修 `f6f9bcfa`**：定时卡显示最近未触发原因，成功后清除 |
 
 ## 9. 建议的修复顺序
 
