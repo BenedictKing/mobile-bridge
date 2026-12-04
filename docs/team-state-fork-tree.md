@@ -136,7 +136,7 @@
 - **completed**
   - 写任务完成后，涉及同一路径的旧审查结论标为 stale（过期）→ **没有重新审查的路径，目标会一直卡在待验证** ⚠
   - 审查任务没给出结论 → 追加一次 `revfix-` 修复（上限 1 次），用完后记为 unknown
-  - 审查任务**没声明 reviewOf** → 即使结论是 passed 也被降为 unknown → **目标永远确认不了** ⚠⚠（`goal_outcome.go:335`；与 `model.go:492`「保持旧行为」的注释矛盾）
+  - ~~审查任务**没声明 reviewOf** → 即使结论是 passed 也被降为 unknown → **目标永远确认不了**~~ ✓ 已修 `f21be8cd`（`goal_outcome.go:335`；与 `model.go:492`「保持旧行为」的注释矛盾）
 - **failed**
   - 来源：确定性失败 / context_overflow / 重试用完（默认 `maxTaskRetries=1`）/ 超时
   - 自动恢复：**无**；只有自动派发开启时，主控会分诊第一个失败任务（上限 2 次，只看第一个，`triage.go:62-69`）
@@ -322,7 +322,7 @@
 |---|---|---|---|
 | 1 | ~~建了修订 Run 以后，父 Run 永远停在 waiting_input~~ **已修 `1fd45a87`、`322608b4`**：对话修订接替时收尾父 Run，重启恢复补偿存量；显式「创建修订 Run」按契约仍不写父 Run | `amend.go:108`，`goal_review.go:241`，`httpd/teams.go:516`，`schedule.go:743` | 已核 |
 | 2 | ~~消息停靠时意图不清 → 目标 Run 结束后每一轮都失败，永久卡住~~ **已修 `80aabd5c`**：过时意图自动释放并在本轮重新决定，验证中不固定意图 | `inputroute.go:117,201-208`，`inputqueue.go:887` | 已核 |
-| 3 | 审查任务没声明 reviewOf → passed 也被降为 unknown → 目标永远确认不了 | `review.go:51-57`，`goal_outcome.go:335` | 已核 |
+| 3 | ~~审查任务没声明 reviewOf → passed 也被降为 unknown → 目标永远确认不了~~ **已修 `f21be8cd`**：派发时绑定全工作区版本，通过以版本绑定为准；非 git 工作区仍按未取得结论并说明原因 | `review.go:51-57`，`goal_outcome.go:335` | 已核 |
 | 4 | 自动派发关闭 + 无规划 → 提议当轮作废、Run 判为 completed，一个什么都没执行的 Run 可以被「确认符合要求」 | `actions.go:1738-1761`，`goal_outcome.go:431-440` | 已核（刻意设计带来的副作用） |
 | 5 | Swarm 没通过的 Run，超时后被收尾为 completed，并发出完成通知 | `runner.go:2588-2590` | 已核 |
 | 6 | 在验证闸门窗口里暂停再继续 → 退出码非 0 也会被收尾成 completed | `runner.go:3971`，`verify.go:362`，`runner.go:1494` | 已核（时序推导） |
@@ -336,8 +336,8 @@
 | 10 | workspace_unresolvable：界面提示「处理后继续」，点了 Run 直接 stopped | `aimd.go:172-178`，`reducer.go:593`（已核） |
 | 11 | 自动派发关闭 + 有规划：每轮都停靠，永远评估不到；waiting_input 时批准提议也没有反馈 | `goal_feedback.go:100`，`runner.go:696,833` |
 | 12 | 结果未知：核查对主控任务、对从没派发过的任务都是空操作；Run 结束后核查入口消失 | `recheck.go:15-57` |
-| 13 | 结果卡：非 completed 状态下原因文案自相矛盾；failed / stopped 不能关闭追踪；只能确认「符合」 | `goal_outcome.go:400,505`，`team.js:143,177` |
-| 14 | 审查结论过期（stale）后没有重新审查的路径 | `runner.go:2797-2825` |
+| 13 | ~~结果卡：非 completed 状态下原因文案自相矛盾；failed / stopped 不能关闭追踪~~ **已修 `f21be8cd`**；「只能确认符合」是刻意设计（`f90112dc`：问题回团队聊天补充），保留 | `goal_outcome.go:400,505`，`team.js:143,177` |
+| 14 | ~~审查结论过期（stale）后没有重新审查的路径~~ **已修 `f21be8cd`**（部分）：主控 complete 被拒时附具体原因并要求重新派发审查，结果卡显示原因；无规划 Run 结束后仍需在聊天发起修订 | `runner.go:2797-2825` |
 | 15 | Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口 | `issueproposal.go:234`，`team-canvas.js:592` |
 | 16 | maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned | `runner.go:1391,803`，`scheduler.go:221` |
 | 17 | 因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动 | `conversation.go:94-97` |
