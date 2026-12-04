@@ -333,14 +333,14 @@
 | # | 问题 | 证据 |
 |---|---|---|
 | 9 | ~~goal_loop 到上限：「继续」按钮照常显示，点了 409；要去聊天发消息这条路发现不了~~ **已修 `4394a89c`**：下一步按原因给出指引，到上限时隐藏「继续」 | `runner.go:3940`，`waiting.go` |
-| 10 | workspace_unresolvable：界面提示「处理后继续」，点了 Run 直接 stopped | `aimd.go:172-178`，`reducer.go:593`（已核） |
-| 11 | 自动派发关闭 + 有规划：每轮都停靠，永远评估不到；waiting_input 时批准提议也没有反馈 | `goal_feedback.go:100`，`runner.go:696,833` |
-| 12 | 结果未知：核查对主控任务、对从没派发过的任务都是空操作；Run 结束后核查入口消失 | `recheck.go:15-57` |
+| 10 | ~~workspace_unresolvable：界面提示「处理后继续」，点了 Run 直接 stopped~~ **已修 `2f56957b`**：加入重派白名单 | `aimd.go:172-178`，`reducer.go:593`（已核） |
+| 11 | ~~自动派发关闭 + 有规划：每轮都停靠，永远评估不到；waiting_input 时批准提议也没有反馈~~ **已修 `2f56957b`**：有待确认提议才停靠等批准，否则照常评估；批准后续跑（含旧停靠） | `goal_feedback.go:100`，`runner.go:696,833` |
+| 12 | ~~结果未知：核查对主控任务、对从没派发过的任务都是空操作~~ **已修 `2f56957b`**：只对可核查任务给入口；「Run 结束后入口消失」未改（outcome_unknown 终态仍可核查） | `recheck.go:15-57` |
 | 13 | ~~结果卡：非 completed 状态下原因文案自相矛盾；failed / stopped 不能关闭追踪~~ **已修 `f21be8cd`**；「只能确认符合」是刻意设计（`f90112dc`：问题回团队聊天补充），保留 | `goal_outcome.go:400,505`，`team.js:143,177` |
 | 14 | ~~审查结论过期（stale）后没有重新审查的路径~~ **已修 `f21be8cd`**（部分）：主控 complete 被拒时附具体原因并要求重新派发审查，结果卡显示原因；无规划 Run 结束后仍需在聊天发起修订 | `runner.go:2797-2825` |
 | 15 | Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口 | `issueproposal.go:234`，`team-canvas.js:592` |
 | 16 | ~~maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned~~ **已修 `d64773a1`**（可见性）：下一步说明阻塞原因，工作目录解析不到给 configure；仍不自动失败 | `runner.go:1391,803`，`scheduler.go:221` |
-| 17 | 因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动 | `conversation.go:94-97` |
+| 17 | ~~因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动~~ **已修 `2f56957b`**：预算、额度、认证、成员下线、执行环境停靠只追加任务不解除；结果未知按既有设计仍由补充消息续跑 | `conversation.go:94-97` |
 | 18 | ~~队列面板把可以取消、可以选择归属的停靠消息误报成「排队操作不可用」~~ **已修 `80aabd5c`** | `team-chat.js:352-360` |
 
 ### P2：能力缺失、死代码、可观测性
@@ -348,7 +348,7 @@
 - 20 死状态和死字段：Run 的 `planning` / `collecting`、`InputFailed`、`writePolicy`、`autoApplyChanges`、TargetTaskID 分支、`/propose`；update_pending 前端完全没有接入。
 - 21 failed 没有任何重试入口；分诊只看第一个失败任务；修复任务（actfix / revfix）也计入 maxTasksPerRun。
 - 22 定时失败、跳过、自动停用都只写日志；通知不覆盖 paused / reducing / outcome_unknown / Swarm blocked。
-- 23 机器前缀外泄：`verify_failed（…）`、`budget_exhausted（…）` 原样显示在界面上（`goal_loop:` 已在 `4394a89c` 去掉）。
+- 23 ~~机器前缀外泄：`verify_failed（…）`、`budget_exhausted（…）` 原样显示在界面上~~ **已修 `2f56957b`**（`goal_loop:` 已在 `4394a89c` 去掉）。
 - 24 网关重启后，路由的 15s 定时轮询不会自动启动；journal 损坏时网关直接 Fatal，没有修复入口。
 - 25 worktree 改动没有 apply 路径，直接点「清理」就丢了；成员换绑会话没有界面入口；「移除成员」没有二次确认。
 
