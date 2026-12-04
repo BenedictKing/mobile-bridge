@@ -64,6 +64,11 @@ test('finished goals offer a one-click confirmation; supplements still go throug
       assert.match(text(panel),/Send additional requirements in team chat/);
       for(const tag of ['select','fieldset'])assert.equal(panel.querySelectorAll(tag).length,0,tag+' form must stay removed');
       const buttons=panel.querySelectorAll('button');
+      if(executionStatus==='failed'){
+        // 未正常完成：不能确认，只能补充或关闭追踪。
+        assert.deepEqual(buttons.map(button=>button.textContent),['Still has issues','Close tracking','Confirm close']);
+        continue;
+      }
       if(executionStatus!=='completed'){assert.equal(buttons.length,0);assert.equal(panel.querySelectorAll('textarea').length,0);continue;}
       assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues','Close tracking','Confirm close']);
       await buttons[0].listeners.click();
@@ -150,6 +155,22 @@ test('requests that need the member chat are shown with a way to open it',()=>{
   const buttons=card.querySelectorAll('button');
   assert.deepEqual(buttons.map(button=>button.textContent),['Open member chat']);
   buttons[0].onclick();assert.deepEqual(opened,['t1:8']);
+});
+test('ended runs without results can still close tracking and leave attention',()=>{
+  const {renderTeamGoalReview,teamRunGroup}=require('../web/team.js');
+  const panel=renderTeamGoalReview(feedbackOutcome({executionStatus:'stopped',result:null,canConfirm:false,reason:'本次执行未正常完成'}),{submit:async()=>({})});
+  assert.equal(panel.hidden,false);
+  assert.match(text(panel),/本次执行未正常完成/);
+  assert.deepEqual(panel.querySelectorAll('button').map(button=>button.textContent),['Close tracking','Confirm close']);
+  assert.equal(teamRunGroup({status:'failed',outcome:{status:'unassessed',closed:true}}),'terminal');
+  assert.equal(teamRunGroup({status:'failed',outcome:{status:'unassessed'}}),'attention');
+});
+test('unpassed checks explain what to do next',()=>{
+  const {renderTeamGoalReview}=require('../web/team.js');
+  const reason='审查 review 的结论已因后续写入过期，需要重新审查';
+  const panel=renderTeamGoalReview(feedbackOutcome({canConfirm:false,contract:{revision:1,criteria:[{id:'original',text:'原始要求'}],verify:{requirement:'auto',status:'not_configured'},review:{requirement:'required',status:'stale',reason}}}));
+  assert.match(text(panel),/Evidence is stale/);
+  assert.ok(text(panel).includes(reason));
 });
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');

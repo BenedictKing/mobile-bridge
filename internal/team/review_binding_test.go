@@ -307,3 +307,31 @@ func TestVerifyGateBindsWorkspaceVersion(t *testing.T) {
 		t.Fatalf("验证结果应携带工作区绑定: %+v", outcome.result)
 	}
 }
+
+// TestReviewWithoutReviewOfBindsWholeWorkspace 未声明 reviewOf 的审查派发时
+// 绑定全工作区版本；读不到版本时不阻断派发（按未绑定处理）。
+func TestReviewWithoutReviewOfBindsWholeWorkspace(t *testing.T) {
+	plan := []PlanTaskInput{
+		{ID: "impl", MemberID: "dev", Prompt: "实现", WriteLock: TaskWriteLockNone},
+		{ID: "review", MemberID: "rev", Prompt: "审查", WriteLock: TaskWriteLockNone, DependsOn: []string{"impl"}},
+	}
+	h := newDispatchHarness(t)
+	h.service.Fingerprints = &fakeFingerprint{head: "h-all", diff: "d-all"}
+	run := h.createRun(t, ModePipeline, plan)
+	sub, text := h.waitForSubmission(t, "s-dev", "任务 impl")
+	h.completeSubmission("s-dev", sub, text, "实现完成。")
+	h.waitForSubmission(t, "s-rev", "任务 review")
+	if task := h.taskOf(run.ID, "review"); task.HeadRevision != "h-all" || task.DiffHash != "d-all" {
+		t.Fatalf("未声明 reviewOf 的审查应绑定全工作区版本: %+v", task)
+	}
+
+	h2 := newDispatchHarness(t)
+	h2.service.Fingerprints = &fakeFingerprint{err: errFake("不是 git 仓库")}
+	run2 := h2.createRun(t, ModePipeline, plan)
+	sub2, text2 := h2.waitForSubmission(t, "s-dev", "任务 impl")
+	h2.completeSubmission("s-dev", sub2, text2, "实现完成。")
+	h2.waitForSubmission(t, "s-rev", "任务 review")
+	if task := h2.taskOf(run2.ID, "review"); task.DiffHash != "" || task.Status == TaskStopped {
+		t.Fatalf("读不到版本时应照常派发且不绑定: %+v", task)
+	}
+}

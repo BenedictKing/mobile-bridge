@@ -493,3 +493,41 @@ func TestConcurrentGoalConfirmationIsRecordedOnce(t *testing.T) {
 		t.Fatal("确认不能重发消息")
 	}
 }
+
+// 未声明 reviewOf 的审查：派发时已绑定全工作区版本的 passed 有效；未绑定的
+// 按未取得结论处理并说明原因；过期结论说明需要重新审查。
+func TestGoalReviewWithoutReviewOfUsesWorkspaceBinding(t *testing.T) {
+	scope := RunGoalScope(goalRun())
+	bound := goalRun()
+	bound.Tasks = append(bound.Tasks, Task{ID: "review", MemberID: "rev", Status: TaskCompleted, HeadRevision: "h", DiffHash: "d",
+		ResultDetail: &TaskResult{ReviewVerdict: ReviewVerdictPassed}})
+	if _, review := goalCheckEvidence(bound, testTeam(), DefaultGoalContract(scope)); review.Status != "passed" {
+		t.Fatalf("已绑定版本的审查通过应有效: %+v", review)
+	}
+	unbound := goalRun()
+	unbound.Tasks = append(unbound.Tasks, Task{ID: "review", MemberID: "rev", Status: TaskCompleted,
+		ResultDetail: &TaskResult{ReviewVerdict: ReviewVerdictPassed}})
+	if _, review := goalCheckEvidence(unbound, testTeam(), DefaultGoalContract(scope)); review.Status != "unknown" || !strings.Contains(review.Reason, "未绑定工作区版本") {
+		t.Fatalf("未绑定版本的通过不能作为证据，且要说明原因: %+v", review)
+	}
+	stale := goalRun()
+	stale.Tasks = append(stale.Tasks, Task{ID: "review", MemberID: "rev", Status: TaskCompleted, HeadRevision: "h", DiffHash: "d",
+		ReviewVerdictStale: true, ResultDetail: &TaskResult{ReviewVerdict: ReviewVerdictPassed}})
+	if _, review := goalCheckEvidence(stale, testTeam(), DefaultGoalContract(scope)); review.Status != "stale" || !strings.Contains(review.Reason, "重新审查") {
+		t.Fatalf("过期结论应提示重新审查: %+v", review)
+	}
+}
+
+// 未正常完成的执行不沿用完成态文案：说明真实状态与后续出口。
+func TestGoalReasonFollowsExecutionStatus(t *testing.T) {
+	failed := goalRun()
+	failed.Status, failed.StopReason = RunFailed, "任务 answer 失败"
+	if out := EvaluateGoal(failed, testTeam(), RunGoalScope(failed)); !strings.Contains(out.Reason, "未正常完成") || !strings.Contains(out.Reason, "任务 answer 失败") || out.CanConfirm {
+		t.Fatalf("失败执行的原因应说明未正常完成: %+v", out)
+	}
+	running := goalRun()
+	running.Status = RunDispatching
+	if out := EvaluateGoal(running, testTeam(), RunGoalScope(running)); out.Reason != "执行尚未结束，结束后再核对结果。" {
+		t.Fatalf("执行中的原因应说明尚未结束: %q", out.Reason)
+	}
+}

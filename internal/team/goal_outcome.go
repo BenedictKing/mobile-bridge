@@ -320,23 +320,29 @@ func goalCheckEvidence(run *Run, teamRow *Team, contract GoalContract) (GoalChec
 		review.Requirement = "required"
 	}
 	for _, task := range reviews {
-		status := "pending"
+		status, reason := "pending", ""
 		if task.Status == TaskCompleted {
-			status = "unknown"
+			status, reason = "unknown", fmt.Sprintf("审查 %s 没有给出明确结论", task.ID)
 			if task.ResultDetail != nil && task.ResultDetail.ReviewVerdict != "" {
-				status = task.ResultDetail.ReviewVerdict
+				status, reason = task.ResultDetail.ReviewVerdict, ""
+				if status == ReviewVerdictFailed {
+					reason = fmt.Sprintf("审查 %s 未通过", task.ID)
+				}
 			}
 		} else if terminalTask(task.Status) {
-			status = "failed"
+			status, reason = "failed", fmt.Sprintf("审查 %s 未正常结束", task.ID)
 		}
 		if task.ReviewVerdictStale {
-			status = "stale"
+			status, reason = "stale", fmt.Sprintf("审查 %s 的结论已因后续写入过期，需要重新审查", task.ID)
 		}
-		if review.Requirement == "required" && status == "passed" && (task.HeadRevision == "" || task.DiffHash == "" || len(task.ReviewOf) == 0) {
-			status = "unknown"
+		// 通过结论必须绑定派发时的工作区版本，否则无法确认它对应当前内容。
+		// 未声明 reviewOf 的审查在派发时绑定全工作区，同样有效。
+		if review.Requirement == "required" && status == "passed" && (task.HeadRevision == "" || task.DiffHash == "") {
+			status, reason = "unknown", fmt.Sprintf("审查 %s 未绑定工作区版本（工作区需为 git 仓库），无法确认结论对应当前内容，需要重新审查", task.ID)
 		}
 		if priority[status] > priority[review.Status] {
 			review.Status = status
+			review.Reason = reason
 		}
 	}
 	return verify, review
@@ -444,6 +450,10 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 		out.Status = "pending_verification"
 		out.Reason = "Swarm 候选的必要检查尚未有效通过。"
 	}
+	if run.Status != RunCompleted {
+		// 未正常完成的执行不能沿用「请核对最终结果」「检查未通过」这类完成态文案。
+		out.Reason = executionGoalReason(run)
+	}
 	if record != nil && record.Scope.Hash == scope.Hash && (preserveAssessment || record.EvidenceHash == out.EvidenceHash) {
 		out.AssessedBy, out.AssessedAt, out.Closed = record.AssessedBy, record.AssessedAt, record.Closed
 		if record.AssessedBy == "user" {
@@ -525,6 +535,22 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 		out.CanConfirm = false
 	}
 	return out
+}
+
+// executionGoalReason 按执行状态说明结果为什么暂不能核对：未结束的给出等待原因，
+// 未正常完成的说明已有结果保留和后续出口（团队聊天续做或关闭追踪）。
+func executionGoalReason(run *Run) string {
+	reason := DisplayStopReason(run.StopReason)
+	if !terminalRun(run.Status) {
+		if run.Status == RunWaitingInput && reason != "" {
+			return "执行等待处理：" + reason + "。执行结束后再核对结果。"
+		}
+		return "执行尚未结束，结束后再核对结果。"
+	}
+	if reason != "" {
+		return "本次执行未正常完成（" + reason + "），已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。"
+	}
+	return "本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。"
 }
 
 func cloneGoalRecord(record *GoalRecord) *GoalRecord {

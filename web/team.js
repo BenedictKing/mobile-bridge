@@ -89,6 +89,8 @@ function teamRunGroup(status){
   if(status&&typeof status==='object'){
     const run=status;status=run.status;
     if(status==='completed'&&run.outcome&&!run.outcome.closed&&run.outcome.status!=='satisfied')return 'attention';
+    // 失败、结果未知的 Run 关闭目标追踪后不再需要处理。
+    if(run.outcome?.closed&&TEAM_TERMINAL_RUN_STATUSES.has(status))return 'terminal';
     // 执行中但成员请求在等用户（提问、输入、未被 Jev 放行的权限卡）。
     if(run.nextAction?.kind==='answer'||run.nextAction?.kind==='approve_actions')return 'attention';
   }
@@ -142,8 +144,10 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const box=node('section',undefined,'team-goal-review');
   const reviewable=!executionStatus||executionStatus==='completed';
-  if(!reviewable&&!outcome.result?.text){box.hidden=true;return box;}
-  if(reviewable||outcome.result?.text)box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
+  // 未正常完成的终局（失败、停止、结果未知）不能确认，但可以关闭追踪，结束「需要处理」。
+  const ended=['failed','stopped','outcome_unknown'].includes(executionStatus);
+  if(!reviewable&&!ended&&!outcome.result?.text){box.hidden=true;return box;}
+  box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
   if(outcome.result?.text){
     const result=node('details',undefined,'team-goal-result');result.open=true;
     result.append(node('summary',t(reviewable?'最终结果':'已有结果')));
@@ -162,7 +166,9 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const labels={passed:'已通过',failed:'未通过',pending:'待执行',stale:'证据已过期',unknown:'未取得结论',not_configured:'未配置'};
   const checks=[['验证',outcome.contract?.verify],['审查',outcome.contract?.review]].filter(([,check])=>check&&(check.requirement==='required'||check.status!=='not_configured'));
   if(checks.length)box.append(node('p',checks.map(([label,check])=>t(label)+' · '+(check.requirement==='not_required'?t('本次不需要')+' · '+(check.reason||''):t(labels[check.status]||'未配置'))).join(' / '),'muted'));
-  if(submit&&reviewable&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
+  // 未有效通过的检查给出具体原因（如审查结论过期、未绑定工作区版本），告诉用户下一步。
+  for(const [,check] of checks)if(check.requirement!=='not_required'&&check.status!=='passed'&&check.reason)box.append(node('p',check.reason,'muted'));
+  if(submit&&(reviewable||ended)&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
     const actions=node('div',undefined,'team-run-actions team-goal-actions'),notice=node('p','','muted'),error=node('p','','error');
     // 同一请求签名沿用同一操作 ID：失败重试由服务端幂等处理。
     const send=async(control,fields,done)=>{
@@ -174,9 +180,11 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
       try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t(done);updated?.(result);}
       catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));control.disabled=false;}
     };
-    const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
-    confirm.addEventListener('click',()=>{if(!confirm.disabled)send(confirm,{action:'assess',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))},'已确认结果符合要求');});
-    actions.append(confirm);
+    if(reviewable){
+      const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
+      confirm.addEventListener('click',()=>{if(!confirm.disabled)send(confirm,{action:'assess',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))},'已确认结果符合要求');});
+      actions.append(confirm);
+    }
     if(feedback){const more=node('button',t('还有问题'));more.type='button';more.addEventListener('click',feedback);actions.append(more);}
     // 关闭追踪：结果不再推进时（不做了、已另行处理）结束目标追踪，必须记录原因。
     const closeForm=node('div',undefined,'team-goal-close');closeForm.hidden=true;
@@ -191,7 +199,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
     close.addEventListener('click',()=>{closeForm.hidden=!closeForm.hidden;if(!closeForm.hidden)reason.focus?.();});
     actions.append(close);
     box.append(actions,closeForm);
-    if(!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
+    if(reviewable&&!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
     box.append(notice,error);
   }
   if(!outcome.closed)box.append(node('p',t('补充需求请在团队聊天中发送，AI 会归集到对应工作流。'),'muted'));

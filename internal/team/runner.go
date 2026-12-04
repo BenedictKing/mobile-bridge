@@ -1794,6 +1794,14 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			return
 		}
 		reviewHead, reviewDiff = head, diffHash
+	} else if s.Fingerprints != nil && IsReviewTask(team, task) {
+		// 未声明 reviewOf 的审查保守绑定全工作区：后续写入使裁决过期，passed 才能
+		// 充当交付证据。读不到版本（如非 git 目录）不阻断派发，裁决按未绑定处理。
+		if head, diffHash, fpErr := s.fingerprintForPaths(cwd, nil); fpErr == nil {
+			reviewHead, reviewDiff = head, diffHash
+		} else {
+			log.Printf("team run %s 审查任务 %s 无法绑定工作区版本: %v", runID, taskID, fpErr)
+		}
 	}
 	// (3) 短暂持锁：记账（先记账后发送，§3.1 原则 4）。accountDispatchLocked
 	// 的调用约定是持有 state.mu（写 state.taskCwds 等 run 级内存状态）——

@@ -153,7 +153,13 @@ func parsePlanningReply(fullText string, team *Team, run *Run, source *Task, pol
 		if feedback.Status == "complete" {
 			verify, review := goalCheckEvidence(run, team, DefaultGoalContract(GoalScope{}))
 			if review.Requirement == "required" && review.Status != "passed" || run.Verify != nil && verify.Status != "passed" {
-				return nil, nil, []string{"必要检查未有效通过，不能 complete；请 continue 派发修复或 blocked 说明真实阻塞"}
+				detail := ""
+				for _, check := range []GoalCheck{verify, review} {
+					if check.Status != "passed" && check.Reason != "" {
+						detail += "；" + check.Reason
+					}
+				}
+				return nil, nil, []string{"必要检查未有效通过，不能 complete" + detail + "。请 continue 派发修复或重新审查（delegate 带 reviewOf 指向被审任务），或 blocked 说明真实阻塞"}
 			}
 		}
 	} else if feedbackPresent {
