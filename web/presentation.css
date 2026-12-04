@@ -730,6 +730,7 @@ main{background:var(--page);overflow:hidden}
 .team-canvas-message .timeline-attachments{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .team-canvas-message .attachment-image{display:block;width:112px;height:88px;object-fit:cover;border-radius:var(--r-sm)}
 .team-canvas-delete-input{display:block;margin:8px 0 0 auto;min-height:32px;font-size:11px;color:var(--muted)}
+.team-canvas-reply-input{display:block;margin:8px 0 0 auto;min-height:32px;font-size:11px;color:var(--green)}
 .team-canvas-message:hover{border-color:var(--muted);box-shadow:var(--shadow-2)}
 .team-canvas-message-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;color:var(--muted);font-size:11px}
 .team-canvas-message-index{flex:none;color:var(--green);font-variant-numeric:tabular-nums;font-weight:700}

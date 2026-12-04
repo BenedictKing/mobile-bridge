@@ -605,6 +605,9 @@ const (
 const (
 	QuestionKindQuestion = "question"
 	QuestionKindInput    = "input"
+	// QuestionKindPermission 是普通权限卡（工具调用、计划审批）：Jev 已评估但
+	// 未放行，或挂起超过宽限期仍无人处理时登记，让用户在团队界面确认。
+	QuestionKindPermission = "permission"
 )
 
 // PendingQuestion 状态取值（§5.4）：open 已登记待回答；answered 已按
@@ -631,14 +634,16 @@ type QuestionOption struct {
 // QuestionStatus* 常量。任务保持 running、Run 不强制 waiting_input（§5.4
 // 独立分支继续；开放问题期间任务与 run 超时豁免）。
 type PendingQuestion struct {
-	QuestionID string           `json:"questionId"`
-	TaskID     string           `json:"taskId"`
-	Version    uint64           `json:"version"`
-	Kind       string           `json:"kind"`
-	Summary    string           `json:"summary"`
-	Options    []QuestionOption `json:"options,omitempty"`
-	Status     string           `json:"status"`
-	OpenedAt   time.Time        `json:"openedAt"`
+	QuestionID string `json:"questionId"`
+	TaskID     string `json:"taskId"`
+	Version    uint64 `json:"version"`
+	Kind       string `json:"kind"`
+	Summary    string `json:"summary"`
+	// Detail 是确认所需的有界上下文（权限卡的命令或待审批的计划正文）。
+	Detail   string           `json:"detail,omitempty"`
+	Options  []QuestionOption `json:"options,omitempty"`
+	Status   string           `json:"status"`
+	OpenedAt time.Time        `json:"openedAt"`
 }
 
 // Event 是写入 journal 的运行事实（§4.3）。Sequence 由 Journal.Append
@@ -992,6 +997,9 @@ func (q *PendingQuestion) jsonObject() *jsoncompat.Object {
 	object.Set("version", json.Number(strconv.FormatUint(q.Version, 10)))
 	object.Set("kind", q.Kind)
 	object.Set("summary", q.Summary)
+	if q.Detail != "" {
+		object.Set("detail", q.Detail)
+	}
 	if len(q.Options) > 0 {
 		options := &jsoncompat.Array{}
 		for i := range q.Options {

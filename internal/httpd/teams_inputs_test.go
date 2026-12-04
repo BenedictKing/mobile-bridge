@@ -691,3 +691,57 @@ func TestTeamInputsShareLedgerWithLeadConversation(t *testing.T) {
 		t.Fatalf("跨入口重放应命中同一 Run: %d %s", response.Code, response.Body.String())
 	}
 }
+
+// 执行中的成员请求（这里是未被 Jev 放行的权限卡）只出现在所属事项上：事项
+// 直出可回答的请求、状态转为等待处理、下一步说清要用户确认。
+func TestTeamIssueProjectionSurfacesPendingRequests(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	runID := seedSharedIssueRun(t, env, teamID, "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee09", team.RunDispatching, []team.Task{
+		{ID: "item-a", MemberID: "lead", Status: team.TaskRunning},
+		{ID: "item-b", MemberID: "lead", Status: team.TaskRunning},
+	})
+	run := env.store.Run(runID)
+	run.PendingQuestions = []team.PendingQuestion{{QuestionID: "item-b:req-1", TaskID: "item-b", Version: run.Version,
+		Kind: team.QuestionKindPermission, Summary: "执行 make deploy", Detail: "make deploy",
+		Options: []team.QuestionOption{{ID: "allow", Label: "允许"}}, Status: team.QuestionStatusOpen}}
+	if err := env.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/issues", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("Issue list failed: %d %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Issues []struct {
+			Title            string `json:"title"`
+			Status           string `json:"status"`
+			QuestionRunID    string `json:"questionRunId"`
+			PendingQuestions []struct {
+				QuestionID string `json:"questionId"`
+				Kind       string `json:"kind"`
+				Detail     string `json:"detail"`
+			} `json:"pendingQuestions"`
+			NextAction struct {
+				Kind string `json:"kind"`
+			} `json:"nextAction"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range result.Issues {
+		switch issue.Title {
+		case "乙事项":
+			if issue.Status != "waiting" || issue.QuestionRunID != runID || len(issue.PendingQuestions) != 1 ||
+				issue.PendingQuestions[0].Kind != team.QuestionKindPermission || issue.PendingQuestions[0].Detail != "make deploy" ||
+				issue.NextAction.Kind != "answer" {
+				t.Fatalf("乙事项应直出待确认请求: %+v", issue)
+			}
+		case "甲事项":
+			if len(issue.PendingQuestions) != 0 || issue.Status != "in_progress" || issue.NextAction.Kind == "answer" {
+				t.Fatalf("甲事项不应带上乙的请求: %+v", issue)
+			}
+		}
+	}
+}

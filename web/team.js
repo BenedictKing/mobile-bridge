@@ -88,6 +88,8 @@ function teamRunGroup(status){
   if(status&&typeof status==='object'){
     const run=status;status=run.status;
     if(status==='completed'&&run.outcome&&!run.outcome.closed&&run.outcome.status!=='satisfied')return 'attention';
+    // 执行中但成员请求在等用户（提问、输入、未被 Jev 放行的权限卡）。
+    if(run.nextAction?.kind==='answer')return 'attention';
   }
   if(TEAM_ATTENTION_RUN_STATUSES.has(status))return 'attention';
   if(TEAM_ACTIVE_RUN_STATUSES.has(status))return 'active';
@@ -181,6 +183,71 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   }
   if(!outcome.closed)box.append(node('p',t('补充需求请在团队聊天中发送，AI 会归集到对应工作流。'),'muted'));
   return box;
+}
+/* 成员请求卡（提问、输入、未被 Jev 放行的权限卡），Run 详情与事项详情共用。
+   state={busy,error,draft} 由调用方持有（帧重渲染不丢草稿与错误）；decide
+   提交 decision 报文 response：选项类 {optionId}/{cancel:true}，输入类
+   {action,content}。open 用 .approval 琥珀卡（需要你处理），已解决退成灰卡。 */
+function renderTeamQuestionCard(question,{state,decide,rerender}){
+  const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+  const button=text=>{const n=node('button',text);n.type='button';return n;};
+  const status=question.status||'open',open=status==='open';
+  const card=node('section',undefined,open?'approval':'task-card');
+  if(open)card.append(node('h3',t(question.kind==='permission'?'需要你确认':'成员提问')));
+  else{
+    // 「问题已撤回」不复用聊天队列的「已撤回」键（那里指排队消息撤回）。
+    const head=node('div',undefined,'task-head');
+    head.append(teamStatusBadge('stopped',{stopped:status==='answered'?'已回答':status==='withdrawn'?'问题已撤回':status}));
+    card.append(head);
+  }
+  if(question.summary)card.append(node('pre',question.summary,open?undefined:'task-result-text'));
+  // 权限卡的命令或待审批计划正文：确认前必须能看到要批准的内容。
+  if(open&&question.detail){
+    const detail=node('details',undefined,'team-question-detail');detail.open=true;
+    detail.append(node('summary',t('请求详情')),node('pre',question.detail));
+    card.append(detail);
+  }
+  const bits=[];
+  if(question.taskId)bits.push(t('来源任务：')+question.taskId);
+  if(typeof question.version==='number')bits.push(t('版本：')+question.version);
+  if(bits.length)card.append(node('p',bits.join(' · '),open?'muted':'task-meta'));
+  if(!open)return card;
+  const options=Array.isArray(question.options)?question.options:[];
+  const actionsBox=node('div',undefined,'actions');
+  if(options.length){
+    // 选项即答：每个选项一个按钮直接提交 {optionId}，无独立「提交」步。
+    for(const option of options){
+      const optionButton=button(option.label||option.id||'');
+      optionButton.className='secondary';optionButton.disabled=state.busy;
+      optionButton.onclick=()=>decide({optionId:option.id});
+      actionsBox.append(optionButton);
+    }
+  }else if(question.kind==='input'){
+    const label=node('label'),input=document.createElement('textarea');
+    input.rows=3;input.maxLength=100000;input.value=state.draft;
+    input.oninput=()=>{state.draft=input.value;};
+    label.append(input);card.append(label);
+    const submit=button(t('提交回答'));
+    submit.className='primary';submit.disabled=state.busy;
+    submit.onclick=()=>{
+      if(!state.draft.trim()){state.error=t('请输入回复内容。');rerender();return;}
+      decide({action:'accept',content:state.draft});
+    };
+    actionsBox.append(submit);
+  }
+  // 无选项的提问卡（服务端契约下不该出现）：只保留取消，卡不失效。
+  const cancel=button(t('取消'));
+  cancel.className='secondary';cancel.disabled=state.busy;
+  cancel.onclick=()=>decide(question.kind==='input'?{action:'cancel'}:{cancel:true});
+  actionsBox.append(cancel);
+  card.append(actionsBox);
+  if(state.error)card.append(node('p',state.error,'error'));
+  return card;
+}
+// decision 报文：decisionId 每次提交新生成——答案只允许消费一次，重复或过期
+// 提交由服务端按问题状态拒绝（409），客户端幂等键不承担去重职责。
+function teamDecisionBody(question,response){
+  return{decisionId:teamUUID(),questionId:question.questionId,version:question.version,response};
 }
 // 状态徽标：label 同时写进 data-i18n，切语言时 BridgeI18n.apply 可热刷新。
 function teamStatusBadge(status,labels){
@@ -2470,71 +2537,10 @@ class TeamRunScreen{
     for(const question of questions)if(question.questionId)live.add(String(question.questionId));
     for(const key of this.questionState.keys())if(!live.has(key))this.questionState.delete(key);
   }
-  questionStatusBadge(status){
-    // 「问题已撤回」不复用聊天队列的「已撤回」键（那里指排队消息撤回，英文
-    // 语义不同）；问题态用独立词条。
-    return teamStatusBadge('stopped',{stopped:status==='answered'?'已回答':status==='withdrawn'?'问题已撤回':status});
-  }
   renderQuestionCard(question){
-    const t=BridgeI18n.t;
-    const status=question.status||'open';
-    const open=status==='open';
-    // open 用 .approval 卡（与聊天页待确认卡同款琥珀底=需要你处理）；已解决
-    // 的退成白卡+灰态徽标，靠后不抢注意力。
-    const card=this.node('section',undefined,open?'approval':'task-card');
-    if(open){
-      const head=this.node('h3');
-      head.append(document.createTextNode(t('成员提问')));
-      card.append(head);
-    }else{
-      const head=this.node('div',undefined,'task-head');
-      head.append(this.questionStatusBadge(status));
-      card.append(head);
-    }
-    if(question.summary)card.append(this.node('pre',question.summary,open?undefined:'task-result-text'));
-    const bits=[];
-    if(question.taskId)bits.push(t('来源任务：')+question.taskId);
-    if(typeof question.version==='number')bits.push(t('版本：')+question.version);
-    if(bits.length)card.append(this.node('p',bits.join(' · '),open?'muted':'task-meta'));
-    if(!open)return card;
-    const state=this.questionEntry(question);
-    const options=Array.isArray(question.options)?question.options:[];
-    const actionsBox=this.node('div',undefined,'actions');
-    const cancelResponse=question.kind==='input'?{action:'cancel'}:{cancel:true};
-    const cancel=this.button(t('取消'));
-    cancel.className='secondary';cancel.disabled=state.busy;
-    cancel.onclick=()=>this.submitDecision(question,cancelResponse);
-    if(options.length){
-      // 选项即答（app.js renderAcpApproval 的 question 卡形态）：每个选项一个
-      // 按钮直接提交 {optionId}，无独立「提交」步。
-      for(const option of options){
-        const optionButton=this.button(option.label||option.id||'');
-        optionButton.className='secondary';
-        optionButton.disabled=state.busy;
-        optionButton.onclick=()=>this.submitDecision(question,{optionId:option.id});
-        actionsBox.append(optionButton);
-      }
-    }else if(question.kind==='input'){
-      const label=this.node('label');
-      const input=document.createElement('textarea');
-      input.rows=3;input.maxLength=100000;
-      input.value=state.draft;
-      input.oninput=()=>{state.draft=input.value;};
-      label.append(input);
-      card.append(label);
-      const submit=this.button(t('提交回答'));
-      submit.className='primary';submit.disabled=state.busy;
-      submit.onclick=()=>{
-        if(!state.draft.trim()){state.error=t('请输入回复内容。');this.render();return;}
-        this.submitDecision(question,{action:'accept',content:state.draft});
-      };
-      actionsBox.append(submit);
-    }
-    // question 形态却无选项（服务端契约下不该出现）：只保留取消，卡不失效。
-    actionsBox.append(cancel);
-    card.append(actionsBox);
-    if(state.error)card.append(this.node('p',state.error,'error'));
-    return card;
+    const open=(question.status||'open')==='open';
+    return renderTeamQuestionCard(question,{state:open?this.questionEntry(question):null,
+      decide:response=>this.submitDecision(question,response),rerender:()=>this.render()});
   }
   submitDecision(question,response){
     const state=this.questionEntry(question);
@@ -2546,10 +2552,7 @@ class TeamRunScreen{
     return this.request(this.runUrl('decision'),{method:'POST',body:{
       // decisionId 每次点击新生成：答案只允许消费一次（§5.4），重复/过期提交
       // 由服务端按问题状态拒绝（409），客户端幂等键不承担去重职责。
-      decisionId:teamUUID(),
-      questionId:question.questionId,
-      version:question.version,
-      response,
+      ...teamDecisionBody(question,response),
     }}).then(()=>{
       if(generation!==this.generation)return;
       // decision 响应是 {ok,duplicate?} 而非 RunDetail：不能走 postAction 的整
@@ -2842,4 +2845,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,teamRunGroup,teamTaskSessionId};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,teamRunGroup,teamTaskSessionId};

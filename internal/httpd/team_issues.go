@@ -464,6 +464,18 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 			result.Set("reviewRunVersion", jsoncompat.Num(int(latestRun.Version)))
 		}
 		result.Set("executionStatus", viewRun.Status)
+		// 等用户处理的成员请求（提问、输入、未被 Jev 放行的权限卡）随事项直出，
+		// 事项详情就地回答（POST questionRunId 的 decision），不必跳 Run 页。
+		questions := &jsoncompat.Array{}
+		for i := range viewRun.PendingQuestions {
+			if viewRun.PendingQuestions[i].Status == team.QuestionStatusOpen {
+				questions.Items = append(questions.Items, goalObject(viewRun.PendingQuestions[i]))
+			}
+		}
+		if len(questions.Items) > 0 {
+			result.Set("pendingQuestions", questions)
+			result.Set("questionRunId", latestRun.ID)
+		}
 		businessStatus := "open"
 		switch {
 		case !scheduled && outcome.Closed:
@@ -471,6 +483,8 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 		case !scheduled && clarification:
 			businessStatus = "waiting"
 		case viewRun.Status == team.RunWaitingInput || viewRun.Status == team.RunPaused || viewRun.Status == team.RunOutcomeUnknown || viewRun.Status == team.RunFailed:
+			businessStatus = "waiting"
+		case len(questions.Items) > 0:
 			businessStatus = "waiting"
 		case !team.RunTerminal(viewRun.Status):
 			businessStatus = "in_progress"

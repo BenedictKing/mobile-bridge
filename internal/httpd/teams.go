@@ -3117,6 +3117,36 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 			action.Set("reason", reason)
 		}
 	}
+	// 执行中的成员请求（提问、输入、未被 Jev 放行的权限卡）等的是用户，必须
+	// 优先说清，而不是显示「等待成员完成当前任务」。
+	switch run.Status {
+	case team.RunCreated, team.RunPlanning, team.RunDispatching, team.RunCollecting:
+		for i := range run.PendingQuestions {
+			question := &run.PendingQuestions[i]
+			if question.Status != team.QuestionStatusOpen {
+				continue
+			}
+			label := "回答成员提出的问题"
+			if question.Kind == team.QuestionKindPermission {
+				label = "确认成员的权限请求"
+			}
+			memberID := ""
+			for j := range run.Tasks {
+				if run.Tasks[j].ID == question.TaskID {
+					memberID = run.Tasks[j].MemberID
+					break
+				}
+			}
+			if memberID != "" {
+				label += " · " + teamMemberLabel(teamRow, memberID)
+			}
+			action.Set("kind", "answer")
+			action.Set("label", label)
+			action.Set("actor", "user")
+			action.Set("questionId", question.QuestionID)
+			return action
+		}
+	}
 	switch run.Status {
 	case team.RunWaitingInput:
 		return goalObject(team.RunWaitingAction(run)).(*jsoncompat.Object)

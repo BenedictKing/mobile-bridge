@@ -207,6 +207,9 @@ function teamWorkflowMemberLabel(member,task){
   return name+' · '+agent;
 }
 
+// 下一步里需要用户动手的类型（回答请求、核查、继续、验证、配置、确认结果、
+// 修订）：聊天回音给「去处理」直达 Run 详情，等待用户的事不能只有文字。
+const TEAM_USER_ACTION_KINDS=new Set(['answer','inspect','resume','recheck','verify','configure','review_goal','verify_goal','revise']);
 class TeamChatController{
   constructor({root,request,openRun,onChange,onCompactLead,onResetLead}){
     Object.assign(this,{root,request,openRun,onChange,onCompactLead,onResetLead});
@@ -474,7 +477,7 @@ class TeamChatController{
         chip.title=next.reason;
         row.append(this.node('small',next.reason,'team-workflow-next-reason'));
       }
-      if(next.kind==='answer'||next.kind==='inspect'||next.kind==='resume'){
+      if(TEAM_USER_ACTION_KINDS.has(next.kind)){
         const go=this.button(t_safe('去处理'),()=>this.openRun&&this.openRun(team.id,run.id));
         go.className='team-workflow-next-go';
         row.append(go);

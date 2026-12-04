@@ -290,6 +290,9 @@ type runState struct {
 	taskCwds map[string]string
 	// dispatchedAt 是任务派发时刻（任务超时起算；恢复收养后从收养时刻起算）。
 	dispatchedAt map[string]time.Time
+	// questionSeen 是普通权限卡首次观察时刻（questionID → 时刻，mu 保护），
+	// 供登记宽限期判定（questions.go permissionReady）。
+	questionSeen map[string]time.Time
 	// gateLaunched 标记验证闸门 goroutine 在飞（§6.4.1，mu 保护）：RunReducing
 	// 分支据此避免重复启动闸门；settleVerifyGateLocked 收尾（含记账失败）
 	// 复位，resume 复验经 fold 拦截重新启动。
@@ -2343,10 +2346,9 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 			}
 			switch turnStatus(turn) {
 			case "inProgress":
-				// 成员主动提问观察（§5.4，阶段三）：本任务 turn 进行中时兼读
-				// 快照顶层 requests，AskUserQuestion 提问卡与输入卡登记为
-				// pendingQuestions（任务保持 running，普通权限卡不登记——
-				// questions.go 的边界声明）。
+				// 成员请求观察（§5.4）：本任务 turn 进行中时兼读快照顶层
+				// requests，提问卡、输入卡与未被 Jev 放行的权限卡登记为
+				// pendingQuestions（任务保持 running），会话侧已消失的撤回。
 				s.observeQuestions(state, dispatch, snapshot)
 				return false, session, observed
 			case "completed":

@@ -11,8 +11,10 @@ package team
 // 送达成员会话（适配器工具结果），只允许消费一次；Task 取消/Run 终止/会话卡
 // 过期撤回未解决问题。
 //
-// 边界声明（v1 取舍，差异写入 CHANGELOG）：普通权限卡不登记（维持既有超时
-// 路径）；§9「问题等待必须暂停」的完整 waiting_input 语义归阶段四。本文件的
+// 普通权限卡（工具调用、计划审批）同样登记为 kind=permission：Jev 放行的卡
+// 不登记，Jev 评估未放行或挂起超过宽限期的卡登记，确保凡需用户确认的请求都
+// 在团队界面有入口；会话侧卡片消失（成员会话直接处理）时撤回。§9「问题等待
+// 必须暂停」的完整 waiting_input 语义归阶段四。本文件的
 // 落账全部走 runner.go 的 commitRun 单批（§3.1 原则 1：任务/问题/run 事实
 // 原子落账，绝不两段提交）。
 
@@ -40,8 +42,14 @@ const maxOpenQuestionsPerTask = 3
 // 载荷，完整答案在会话侧，事件只留审计摘要）。
 const (
 	questionSummaryRunes = 240
+	questionDetailRunes  = 4000
 	answerHeadRunes      = 200
 )
+
+// permissionQuestionGrace 是普通权限卡的登记宽限期：Jev 通常几秒内放行或给出
+// 评估标注（标注后立即登记）；超过宽限期仍无人处理（Jev 未启用、评估失败或
+// 一直重试）时兜底登记，保证需要用户确认的请求在团队界面有入口。
+const permissionQuestionGrace = 10 * time.Second
 
 // 撤回原因（question_withdrawn payload.reason）：task_terminal 任务终态
 // （取消/停靠/完成/失败等）；run_finished Run 终局/取消；stale 会话侧问题卡
@@ -128,33 +136,48 @@ func countOpenQuestions(run *Run, taskID string) int {
 	return count
 }
 
-// questionEntry 从快照 requests 条目提取问题形态（纯函数）：仅 AskUserQuestion
+// questionEntry 从快照 requests 条目提取问题形态（纯函数）：AskUserQuestion
 // 提问卡（method=acp/requestPermission 且 params.question==true，acpview
-// view.go AddPermission 的标记）与输入卡（method=acp/requestInput，acpruntime
-// pendingKinds 的 input 口径）登记；普通权限卡返回空 kind（边界声明：维持既有
-// 超时路径，§9 完整暂停语义归阶段四）。返回 (kind, summary, options)。
-func questionEntry(entry *jsoncompat.Object) (kind, summary string, options []QuestionOption) {
+// view.go AddPermission 的标记）、输入卡（method=acp/requestInput）与普通
+// 权限卡（工具调用、计划审批，kind=permission，登记时机由 permissionReady
+// 门控）。返回 (kind, summary, detail, options)。
+func questionEntry(entry *jsoncompat.Object) (kind, summary, detail string, options []QuestionOption) {
 	if entry == nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	method, _ := entry.MustGet("method").(string)
 	params, _ := entry.MustGet("params").(*jsoncompat.Object)
 	if params == nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	switch method {
 	case "acp/requestPermission":
-		if question, _ := params.MustGet("question").(bool); !question {
-			return "", "", nil
-		}
 		text, _ := params.MustGet("text").(string)
 		title, _ := params.MustGet("title").(string)
-		return QuestionKindQuestion, firstNonEmpty(strings.TrimSpace(text), title), questionOptions(params)
+		if question, _ := params.MustGet("question").(bool); question {
+			return QuestionKindQuestion, firstNonEmpty(strings.TrimSpace(text), title), "", questionOptions(params)
+		}
+		command, _ := params.MustGet("command").(string)
+		plan, _ := params.MustGet("planContent").(string)
+		detail = firstNonEmpty(strings.TrimSpace(plan), strings.TrimSpace(text), strings.TrimSpace(command))
+		return QuestionKindPermission, firstNonEmpty(strings.TrimSpace(title), strings.TrimSpace(command), "成员请求权限"), detail, questionOptions(params)
 	case "acp/requestInput":
 		message, _ := params.MustGet("message").(string)
-		return QuestionKindInput, strings.TrimSpace(message), nil
+		return QuestionKindInput, strings.TrimSpace(message), "", nil
 	}
-	return "", "", nil
+	return "", "", "", nil
+}
+
+// permissionReady 报告普通权限卡是否该登记（纯函数）：Jev 已给出评估且不在
+// 重试中（即评估过但未放行）立即登记；否则等挂起超过宽限期——Jev 放行的卡
+// 在宽限期内就会消失，不在团队界面闪现。
+func permissionReady(entry *jsoncompat.Object, firstSeen, now time.Time) bool {
+	if assessment, _ := entry.MustGet("assessment").(*jsoncompat.Object); assessment != nil {
+		if retrying, _ := assessment.MustGet("retrying").(bool); !retrying {
+			return true
+		}
+	}
+	return now.Sub(firstSeen) >= permissionQuestionGrace
 }
 
 // questionOptions 提取提问卡的答案选项（acpview 把 permission options 映射为
@@ -183,39 +206,80 @@ func questionOptions(params *jsoncompat.Object) []QuestionOption {
 
 // observeQuestions 是 watcher 的问题观察点（pollTask 在 matchTurn 命中且 turn
 // inProgress 时调用——成员单活动任务保证 requests 归属本任务；不持 state.mu）：
-// 对快照顶层的未见条目逐个登记。快照先查（廉价内存克隆），已登记（任何状态）
-// 的 ID 不重复登记——首个登记生效，会话侧同 ID 新卡由 Respond 过期路径自愈。
+// 对快照顶层的未见条目逐个登记（普通权限卡经 permissionReady 门控）；已登记
+// 但会话侧卡片已消失（用户在成员会话直接处理、Jev 晚一步放行）的开放问题
+// 撤回（reason=stale），避免团队界面残留无法处理的确认入口。
 func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snapshot *jsoncompat.Object) {
 	requests, _ := snapshot.MustGet("requests").(*jsoncompat.Array)
-	if requests == nil {
-		return
+	live := map[string]bool{}
+	now := time.Now()
+	if requests != nil {
+		for _, item := range requests.Items {
+			entry, ok := item.(*jsoncompat.Object)
+			if !ok {
+				continue
+			}
+			requestID, _ := entry.MustGet("id").(string)
+			if requestID == "" {
+				continue
+			}
+			kind, summary, detail, options := questionEntry(entry)
+			if kind == "" {
+				continue
+			}
+			questionID := QuestionIDOf(dispatch.taskID, requestID)
+			live[questionID] = true
+			run := s.store.Run(state.runID)
+			if run == nil || terminalRun(run.Status) {
+				return
+			}
+			if findQuestionIn(run, questionID) != nil {
+				continue
+			}
+			task := findTaskIn(run, dispatch.taskID)
+			if task == nil || terminalTask(task.Status) {
+				return
+			}
+			if kind == QuestionKindPermission && !permissionReady(entry, state.questionFirstSeen(questionID, now), now) {
+				continue
+			}
+			s.registerQuestion(state, state.runID, dispatch.taskID, questionID, kind, summary, detail, options)
+		}
 	}
-	for _, item := range requests.Items {
-		entry, ok := item.(*jsoncompat.Object)
-		if !ok {
-			continue
+	state.forgetQuestionsSeen(live)
+	if run := s.store.Run(state.runID); run != nil {
+		for i := range run.PendingQuestions {
+			question := &run.PendingQuestions[i]
+			if question.TaskID == dispatch.taskID && question.Status == QuestionStatusOpen && !live[question.QuestionID] {
+				s.withdrawQuestionStale(state.runID, question.QuestionID)
+			}
 		}
-		requestID, _ := entry.MustGet("id").(string)
-		if requestID == "" {
-			continue
+	}
+}
+
+// questionFirstSeen 返回权限卡首次被观察到的时刻（宽限期起点，进程内记账；
+// 重启后从收养时刻重新起算，最多推迟一个宽限期）。
+func (state *runState) questionFirstSeen(questionID string, now time.Time) time.Time {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.questionSeen == nil {
+		state.questionSeen = map[string]time.Time{}
+	}
+	if seen, ok := state.questionSeen[questionID]; ok {
+		return seen
+	}
+	state.questionSeen[questionID] = now
+	return now
+}
+
+// forgetQuestionsSeen 清理会话侧已消失卡片的宽限期记账。
+func (state *runState) forgetQuestionsSeen(live map[string]bool) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for questionID := range state.questionSeen {
+		if !live[questionID] {
+			delete(state.questionSeen, questionID)
 		}
-		kind, summary, options := questionEntry(entry)
-		if kind == "" {
-			continue // 普通权限卡：不登记（边界声明）。
-		}
-		questionID := QuestionIDOf(dispatch.taskID, requestID)
-		run := s.store.Run(state.runID)
-		if run == nil || terminalRun(run.Status) {
-			return
-		}
-		if findQuestionIn(run, questionID) != nil {
-			continue
-		}
-		task := findTaskIn(run, dispatch.taskID)
-		if task == nil || terminalTask(task.Status) {
-			return
-		}
-		s.registerQuestion(state, state.runID, dispatch.taskID, questionID, kind, summary, options)
 	}
 }
 
@@ -223,7 +287,7 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 // （幂等键预扫描防重）+ 快照 append（Status=open、Version=登记时 Run 快照版本）。
 // 同 Task 未决达 maxOpenQuestionsPerTask 不登记、留日志；任务保持 running、Run
 // 不强制 waiting_input（独立分支继续）。
-func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, kind, summary string, options []QuestionOption) {
+func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, kind, summary, detail string, options []QuestionOption) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	recorded := s.recordedActionKeys(runID)
@@ -247,6 +311,7 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, k
 			Version:    fresh.Version,
 			Kind:       kind,
 			Summary:    truncateRunes(strings.TrimSpace(summary), questionSummaryRunes),
+			Detail:     truncateRunes(strings.TrimSpace(detail), questionDetailRunes),
 			Options:    options,
 			Status:     QuestionStatusOpen,
 			OpenedAt:   time.Now(),
@@ -262,6 +327,9 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, k
 			"version":    json.Number(strconv.FormatUint(question.Version, 10)),
 			"kind":       kind,
 			"summary":    question.Summary,
+		}
+		if question.Detail != "" {
+			payload["detail"] = question.Detail
 		}
 		if len(options) > 0 {
 			items := make([]any, 0, len(options))

@@ -78,6 +78,23 @@ test('finished goals offer a one-click confirmation; supplements still go throug
   assert.equal(renderTeamGoalReview(feedbackOutcome({status:'satisfied'}),{submit:async()=>({})}).querySelectorAll('button').length,0);
   assert.equal(renderTeamGoalReview(feedbackOutcome()).querySelectorAll('button').length,0,'read-only without submit');
 });
+test('permission requests show what is being approved and answer with the chosen option',()=>{
+  const {renderTeamQuestionCard,teamDecisionBody,teamRunGroup}=require('../web/team.js');
+  const sent=[];
+  const question={questionId:'t1:r1',taskId:'t1',version:4,kind:'permission',summary:'Bash',detail:'make deploy',status:'open',
+    options:[{id:'allow',label:'允许'},{id:'reject',label:'拒绝'}]};
+  const card=renderTeamQuestionCard(question,{state:{busy:false,error:'',draft:''},decide:response=>sent.push(response),rerender(){}});
+  assert.match(text(card),/Needs your confirmation/);
+  assert.match(text(card),/make deploy/);
+  const buttons=card.querySelectorAll('button');
+  assert.deepEqual(buttons.map(button=>button.textContent),['允许','拒绝','Cancel']);
+  buttons[0].onclick();
+  assert.deepEqual(sent,[{optionId:'allow'}]);
+  const body=teamDecisionBody(question,{optionId:'allow'});
+  assert.equal(body.questionId,'t1:r1');assert.equal(body.version,4);assert.match(body.decisionId,/^[0-9a-f-]{36}$/);
+  assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'answer'}}),'attention');
+  assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'await'}}),'active');
+});
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
   assert.equal(renderTeamGoalReview(feedbackOutcome({executionStatus:'cancelled',result:null})).hidden,true);

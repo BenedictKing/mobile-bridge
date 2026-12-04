@@ -138,23 +138,32 @@ func openQuestionOf(taskID, requestID string, version uint64) PendingQuestion {
 func questionCard(requestID, questionText string) func(*acpview.View) {
 	return func(view *acpview.View) {
 		view.BeginTurn("任务派发全文")
-		toolCall := jsoncompat.NewObject()
-		toolCall.Set("title", "AskUserQuestion")
-		content := jsoncompat.NewObject()
-		content.Set("text", questionText)
-		toolCall.Set("content", content)
-		options := &jsoncompat.Array{}
-		for _, pair := range [][2]string{{"opt-1", "选项一"}, {"opt-2", "选项二"}} {
-			option := jsoncompat.NewObject()
-			option.Set("optionId", pair[0])
-			option.Set("name", pair[1])
-			options.Items = append(options.Items, option)
-		}
-		params := jsoncompat.NewObject()
-		params.Set("toolCall", toolCall)
-		params.Set("options", options)
-		view.AddPermission(requestID, params)
+		addQuestionCard(view, requestID, questionText)
 	}
+}
+
+// questionCardOnly 只挂提问卡、不另起回合（叠加在既有进行中回合上）。
+func questionCardOnly(requestID, questionText string) func(*acpview.View) {
+	return func(view *acpview.View) { addQuestionCard(view, requestID, questionText) }
+}
+
+func addQuestionCard(view *acpview.View, requestID, questionText string) {
+	toolCall := jsoncompat.NewObject()
+	toolCall.Set("title", "AskUserQuestion")
+	content := jsoncompat.NewObject()
+	content.Set("text", questionText)
+	toolCall.Set("content", content)
+	options := &jsoncompat.Array{}
+	for _, pair := range [][2]string{{"opt-1", "选项一"}, {"opt-2", "选项二"}} {
+		option := jsoncompat.NewObject()
+		option.Set("optionId", pair[0])
+		option.Set("name", pair[1])
+		options.Items = append(options.Items, option)
+	}
+	params := jsoncompat.NewObject()
+	params.Set("toolCall", toolCall)
+	params.Set("options", options)
+	view.AddPermission(requestID, params)
 }
 
 // inputCard 构造 elicitation 输入卡（View.AddInput 的同款参数形态；schema 用
@@ -174,17 +183,31 @@ func inputCard(requestID, message string) func(*acpview.View) {
 	}
 }
 
-// plainPermissionCard 构造普通权限卡（title 非 AskUserQuestion：不登记）。
-func plainPermissionCard(requestID string) func(*acpview.View) {
+// plainPermissionCard 构造普通权限卡（title 非 AskUserQuestion）；assessed 为
+// true 时附带 Jev 未放行的评估标注（runtime annotateRequest 的同款形态）。
+func plainPermissionCard(requestID string, assessed bool) func(*acpview.View) {
 	return func(view *acpview.View) {
 		view.BeginTurn("任务派发全文")
 		toolCall := jsoncompat.NewObject()
 		toolCall.Set("title", "权限请求")
 		toolCall.Set("rawInput", "rm -rf /tmp/x")
+		options := &jsoncompat.Array{}
+		for _, pair := range [][2]string{{"allow", "允许"}, {"reject", "拒绝"}} {
+			option := jsoncompat.NewObject()
+			option.Set("optionId", pair[0])
+			option.Set("name", pair[1])
+			options.Items = append(options.Items, option)
+		}
 		params := jsoncompat.NewObject()
 		params.Set("toolCall", toolCall)
-		params.Set("options", &jsoncompat.Array{})
+		params.Set("options", options)
 		view.AddPermission(requestID, params)
+		if assessed {
+			assessment := jsoncompat.NewObject()
+			assessment.Set("source", "jev")
+			assessment.Set("approved", false)
+			view.AnnotateRequest(requestID, assessment, "")
+		}
 	}
 }
 
@@ -274,8 +297,9 @@ func TestObserveQuestionsRegistersQuestionCard(t *testing.T) {
 	}
 }
 
-// TestObserveQuestionsKinds 边界：输入卡按 kind=input 登记；普通权限卡不登记
-// （§9 完整暂停语义归阶段四的边界声明）。
+// TestObserveQuestionsKinds 输入卡按 kind=input 登记；普通权限卡按
+// kind=permission 登记，但只在 Jev 评估未放行或挂起超过宽限期后——Jev 秒批的
+// 卡不在团队界面闪现；会话侧卡片消失后撤回。
 func TestObserveQuestionsKinds(t *testing.T) {
 	h := newQuestionsHarness(t)
 	run := questionRunFixture()
@@ -292,13 +316,37 @@ func TestObserveQuestionsKinds(t *testing.T) {
 		t.Fatalf("输入卡摘要应取 message: %+v", fresh.PendingQuestions[0])
 	}
 
-	h.service.observeQuestions(state, dispatch,
-		questionSnapshot(plainPermissionCard("req-10")))
-	if fresh = h.store.Run("run-q"); len(fresh.PendingQuestions) != 1 {
-		t.Fatalf("普通权限卡不得登记: %+v", fresh.PendingQuestions)
+	// 宽限期内、无 Jev 结论：不登记；输入卡已消失 → 撤回。
+	h.service.observeQuestions(state, dispatch, questionSnapshot(plainPermissionCard("req-10", false)))
+	fresh = h.store.Run("run-q")
+	if findQuestionIn(fresh, "dev1:req-10") != nil {
+		t.Fatalf("宽限期内的权限卡不得登记: %+v", fresh.PendingQuestions)
 	}
-	if len(h.eventsOf(t, EventQuestionOpened)) != 1 {
-		t.Fatal("普通权限卡不得产生登记事件")
+	if question := findQuestionIn(fresh, "dev1:req-9"); question == nil || question.Status != QuestionStatusWithdrawn {
+		t.Fatalf("会话侧已消失的输入卡应撤回: %+v", fresh.PendingQuestions)
+	}
+
+	// 超过宽限期：兜底登记，带选项与命令详情。
+	state.mu.Lock()
+	state.questionSeen["dev1:req-10"] = time.Now().Add(-permissionQuestionGrace - time.Second)
+	state.mu.Unlock()
+	h.service.observeQuestions(state, dispatch, questionSnapshot(plainPermissionCard("req-10", false)))
+	question := findQuestionIn(h.store.Run("run-q"), "dev1:req-10")
+	if question == nil || question.Kind != QuestionKindPermission || question.Status != QuestionStatusOpen ||
+		len(question.Options) != 2 || question.Detail == "" {
+		t.Fatalf("超过宽限期的权限卡应登记为 permission: %+v", question)
+	}
+
+	// Jev 评估未放行：首次观察即登记。
+	h.service.observeQuestions(state, dispatch, questionSnapshot(plainPermissionCard("req-11", true)))
+	if question := findQuestionIn(h.store.Run("run-q"), "dev1:req-11"); question == nil || question.Kind != QuestionKindPermission {
+		t.Fatalf("Jev 未放行的权限卡应立即登记: %+v", h.store.Run("run-q").PendingQuestions)
+	}
+	if question := findQuestionIn(h.store.Run("run-q"), "dev1:req-10"); question.Status != QuestionStatusWithdrawn {
+		t.Fatalf("卡片消失后应撤回: %+v", question)
+	}
+	if len(h.eventsOf(t, EventQuestionOpened)) != 3 {
+		t.Fatalf("应有三次登记事件: %d", len(h.eventsOf(t, EventQuestionOpened)))
 	}
 }
 
@@ -314,8 +362,8 @@ func TestRegisterQuestionCapAtThree(t *testing.T) {
 	}
 	state := h.saveQuestionRun(t, run)
 	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
-	h.service.observeQuestions(state, dispatch,
-		questionSnapshot(questionCard("req-4", "第四个问题？")))
+	h.service.observeQuestions(state, dispatch, questionSnapshot(questionCard("req-1", "一？"),
+		questionCardOnly("req-2", "二？"), questionCardOnly("req-3", "三？"), questionCardOnly("req-4", "第四个问题？")))
 	if fresh := h.store.Run("run-q"); len(fresh.PendingQuestions) != 3 {
 		t.Fatalf("达上限后不得登记第四个: %+v", fresh.PendingQuestions)
 	}
@@ -328,8 +376,8 @@ func TestRegisterQuestionCapAtThree(t *testing.T) {
 	if err := h.store.SaveRun(fresh); err != nil { // memStore 乐观版本：fresh.Version 已同步。
 		t.Fatalf("快照更新失败: %v", err)
 	}
-	h.service.observeQuestions(state, dispatch,
-		questionSnapshot(questionCard("req-4", "第四个问题？")))
+	h.service.observeQuestions(state, dispatch, questionSnapshot(questionCard("req-2", "二？"),
+		questionCardOnly("req-3", "三？"), questionCardOnly("req-4", "第四个问题？")))
 	if fresh = h.store.Run("run-q"); countOpenQuestions(fresh, "dev1") != 3 ||
 		findQuestionIn(fresh, "dev1:req-4") == nil {
 		t.Fatalf("answered 释放额度后 req-4 应可登记: %+v", fresh.PendingQuestions)

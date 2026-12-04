@@ -1042,7 +1042,8 @@ func TestRunTimeoutExemptionStackingClosesViaAnswer(t *testing.T) {
 	h.completeSubmission("s-lead", subA, textA, "分析完成。")
 	subB, textB := h.waitForSubmission(t, "s-dev", "任务 b")
 	h.queue.setStatus("s-dev", subB, SubStatusAccepted, "")
-	h.resolver.setSession("s-dev", newFakeSession("s-dev", "/tmp/dev", turnInProgress(textB)))
+	// b 的会话挂着 req-1 提问卡：开放问题对应的会话卡仍在（否则会按消失撤回）。
+	h.resolver.setSession("s-dev", newFakeSession("s-dev", "/tmp/dev", turnInProgress(textB), questionCardOnly("req-1", "问题？")))
 	subC, textC := h.waitForSubmission(t, "s-rev", "任务 c")
 	h.queue.setStatus("s-rev", subC, SubStatusAccepted, "")
 	h.resolver.setSession("s-rev", newFakeSession("s-rev", "/tmp/rev", turnInProgress(textC)))

@@ -542,6 +542,7 @@ class TeamCanvasController{
   }
   associationLabel(input,issueIDs){
     const runHint=teamCanvasInputRunID(input,issueIDs)?' · '+this.t('查看 Run'):'';
+    if(input.queueStatus==='waiting_input')return this.t('等待你处理')+runHint;
     if(input.associationStatus==='clarification')return this.t('需要澄清')+(issueIDs.length?' · '+issueIDs.length+' '+this.t('个事项'):runHint);
     if(issueIDs.length)return this.t('已关联')+' · '+issueIDs.length+' '+this.t('个事项');
     const labels={pending:'正在关联',clarification:'需要澄清',ignored:'无需建项',failed:'关联失败',unclassified:'历史输入未归类'};
@@ -580,6 +581,16 @@ class TeamCanvasController{
       card.append(attachments);
     }
     if(input.associationReason)button.append(this.node('span',input.associationReason,'team-canvas-message-reason'));
+    if(input.queueStatus==='waiting_input'&&input.waitingReason)button.append(this.node('span',input.waitingReason,'team-canvas-message-reason'));
+    // 等用户回应的消息（需要澄清、路由停靠）：给回复入口，补充内容由主控归集。
+    if(input.associationStatus==='clarification'||input.queueStatus==='waiting_input'){
+      const reply=this.button(this.t('回复'),'plain team-canvas-reply-input',event=>{
+        event.stopPropagation();
+        this.prefillComposer(this.t('关于消息')+' #'+String(input.sequence||index).padStart(2,'0')+this.t('的补充：'));
+      });
+      reply.addEventListener('pointerdown',event=>event.stopPropagation());
+      card.append(reply);
+    }
     button.setAttribute('aria-label','#'+index+' · '+(input.text||this.t('附件消息'))+' · '+relation);
     card.addEventListener('click',event=>{
       if(event.target.closest('[data-image-preview]'))return;
@@ -737,17 +748,29 @@ class TeamCanvasController{
     ].filter(Boolean)));
     if(this.detailRun){this.syncLivePanel(issue);if(this.livePanel)body.append(this.liveRoot);}else this.livePanel?.close();
     this.livePanel?.restoreFocus(focus);
+    const teamID=this.current.id,issueID=issue.id;
+    const runPath=runID=>'/api/teams/'+encodeURIComponent(teamID)+'/runs/'+encodeURIComponent(runID);
+    if(issue.pendingQuestions?.length&&issue.questionRunId&&typeof renderTeamQuestionCard==='function'){
+      // 等你处理的成员请求：就地回答，不必跳 Run 页。
+      const section=this.node('section',undefined,'team-canvas-detail-section team-canvas-questions');
+      section.append(this.node('h3',this.t('需要你确认')));
+      for(const question of issue.pendingQuestions){
+        const state=this.questionState(question);
+        section.append(renderTeamQuestionCard(question,{state,rerender:()=>this.renderDetail(this.detailIssue||issue,true),
+          decide:async response=>{
+            if(state.busy)return;
+            state.busy=true;state.error='';this.renderDetail(this.detailIssue||issue,true);
+            try{await this.request(runPath(issue.questionRunId)+'/decision',{method:'POST',body:teamDecisionBody(question,response)});}
+            catch(error){state.error=error.message;}
+            state.busy=false;await this.reloadDetailIssue(teamID,issueID);
+          }}));
+      }
+      body.append(section);
+    }
     if(issue.outcome&&issue.reviewRunId&&typeof renderTeamGoalReview==='function'){
-      const teamID=this.current.id,issueID=issue.id;
       body.append(renderTeamGoalReview(issue.outcome,{runVersion:issue.reviewRunVersion,
-        submit:payload=>this.request('/api/teams/'+encodeURIComponent(teamID)+'/runs/'+encodeURIComponent(issue.reviewRunId)+'/goal-review',{method:'POST',body:payload}),
-        updated:async()=>{
-          if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
-          try{const fresh=await this.request('/api/teams/'+encodeURIComponent(teamID)+'/issues/'+encodeURIComponent(issueID));
-            if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
-            this.detailIssue=fresh;this.renderDetail(fresh,true);await this.refresh(true);
-          }catch(error){document.getElementById('team-canvas-detail-error').textContent=error.message;}
-        },
+        submit:payload=>this.request(runPath(issue.reviewRunId)+'/goal-review',{method:'POST',body:payload}),
+        updated:()=>this.reloadDetailIssue(teamID,issueID),
         feedback:()=>this.askIssueFeedback(issue)}));
     }
     body.append(this.detailSection('最近回音',[
@@ -838,11 +861,29 @@ class TeamCanvasController{
     const section=this.node('section',undefined,'team-canvas-detail-section');section.append(this.node('h3',this.t(title)));
     for(const row of rows)section.append(this.node('p',row));return section;
   }
+  // 成员请求卡的本地态（busy/error/draft），按 questionId 保留，详情重绘不丢草稿。
+  questionState(question){
+    this.questionStates=this.questionStates||new Map();
+    const key=String(question.questionId||'');
+    if(!this.questionStates.has(key))this.questionStates.set(key,{busy:false,error:'',draft:''});
+    return this.questionStates.get(key);
+  }
+  // 事项详情内的操作（确认结果、回答请求）完成后补读事项与画布。
+  async reloadDetailIssue(teamID,issueID){
+    if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
+    try{const fresh=await this.request('/api/teams/'+encodeURIComponent(teamID)+'/issues/'+encodeURIComponent(issueID));
+      if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
+      this.detailIssue=fresh;this.renderDetail(fresh,true);await this.refresh(true);
+    }catch(error){document.getElementById('team-canvas-detail-error').textContent=error.message;}
+  }
   // 「还有问题」：关闭详情并把团队聊天输入框预填事项标题，补充需求由主控归集到原事项。
   askIssueFeedback(issue){
     this.closeDetail();
+    this.prefillComposer(this.t('关于事项')+'「'+(issue.title||this.shortID(issue.id))+'」'+this.t('还有问题：'));
+  }
+  // 把团队聊天输入框预填前缀并聚焦（保留用户已输入的内容）。
+  prefillComposer(prefix){
     const input=document.getElementById('message');if(!input)return;
-    const prefix=this.t('关于事项')+'「'+(issue.title||this.shortID(issue.id))+'」'+this.t('还有问题：');
     if(!input.value.startsWith(prefix))input.value=prefix+input.value;
     input.dispatchEvent(new Event('input',{bubbles:true}));
     input.focus();input.setSelectionRange(input.value.length,input.value.length);
