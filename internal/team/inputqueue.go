@@ -60,9 +60,13 @@ const (
 	EventWorkItemsProposed       = "work_items_proposed"
 	EventIssueProposalApplied    = "issue_proposal_applied"
 	EventIssueAssociationFailed  = "issue_association_failed"
-	EventIssueDeleted            = "issue_deleted"
-	EventInputDeleted            = "input_deleted"
-	EventInputTeamPurged         = "input_team_purged"
+	// EventIssueAssociationRetried：用户对归类失败的输入发起重新归类（失败 → 待归类）。
+	EventIssueAssociationRetried = "issue_association_retried"
+	// EventIssueClarificationResolved：用户确认需要澄清的输入已在后续消息中澄清。
+	EventIssueClarificationResolved = "issue_clarification_resolved"
+	EventIssueDeleted               = "issue_deleted"
+	EventInputDeleted               = "input_deleted"
+	EventInputTeamPurged            = "input_team_purged"
 )
 
 // 输入账本错误（HTTP 层按类型映射状态码）。
@@ -133,32 +137,35 @@ type WorkItem struct {
 
 // TeamInput 是一条已受理的团队输入（§3.1 最小字段）。
 type TeamInput struct {
-	PlanningVersion        int              `json:"planningVersion,omitempty"`
-	ID                     string           `json:"id"`
-	TeamID                 string           `json:"teamId"`
-	Sequence               uint64           `json:"sequence"` // 每 Team 的接受序号（FIFO 依据）
-	Revision               int              `json:"revision"`
-	Text                   string           `json:"text"`
-	Intent                 string           `json:"intent,omitempty"`
-	AttachmentIDs          []string         `json:"attachmentIds,omitempty"`
-	ContentHash            string           `json:"contentHash"`
-	AcceptedAt             time.Time        `json:"acceptedAt"`
-	QueueStatus            string           `json:"queueStatus"`
-	RouteStatus            string           `json:"routeStatus"`
-	TargetRunID            string           `json:"targetRunId,omitempty"`
-	TargetTaskID           string           `json:"targetTaskId,omitempty"`
-	SourceTaskID           string           `json:"sourceTaskId,omitempty"`
-	ParentRunID            string           `json:"parentRunId,omitempty"`
-	Priority               bool             `json:"priority,omitempty"`
-	PolicyDigest           string           `json:"policyDigest,omitempty"`
-	Version                uint64           `json:"version"` // 乐观版本：接受=1，每次状态变更 +1
-	RunIDs                 []string         `json:"runIds,omitempty"`
-	WorkItemIDs            []string         `json:"workItemIds,omitempty"`
-	WorkItems              []WorkItem       `json:"workItems,omitempty"`
-	AssociationStatus      string           `json:"associationStatus,omitempty"`
-	IssueRouting           bool             `json:"issueRouting,omitempty"`
-	AssociationReason      string           `json:"associationReason,omitempty"`
-	AssociationProposalID  string           `json:"associationProposalId,omitempty"`
+	PlanningVersion       int        `json:"planningVersion,omitempty"`
+	ID                    string     `json:"id"`
+	TeamID                string     `json:"teamId"`
+	Sequence              uint64     `json:"sequence"` // 每 Team 的接受序号（FIFO 依据）
+	Revision              int        `json:"revision"`
+	Text                  string     `json:"text"`
+	Intent                string     `json:"intent,omitempty"`
+	AttachmentIDs         []string   `json:"attachmentIds,omitempty"`
+	ContentHash           string     `json:"contentHash"`
+	AcceptedAt            time.Time  `json:"acceptedAt"`
+	QueueStatus           string     `json:"queueStatus"`
+	RouteStatus           string     `json:"routeStatus"`
+	TargetRunID           string     `json:"targetRunId,omitempty"`
+	TargetTaskID          string     `json:"targetTaskId,omitempty"`
+	SourceTaskID          string     `json:"sourceTaskId,omitempty"`
+	ParentRunID           string     `json:"parentRunId,omitempty"`
+	Priority              bool       `json:"priority,omitempty"`
+	PolicyDigest          string     `json:"policyDigest,omitempty"`
+	Version               uint64     `json:"version"` // 乐观版本：接受=1，每次状态变更 +1
+	RunIDs                []string   `json:"runIds,omitempty"`
+	WorkItemIDs           []string   `json:"workItemIds,omitempty"`
+	WorkItems             []WorkItem `json:"workItems,omitempty"`
+	AssociationStatus     string     `json:"associationStatus,omitempty"`
+	IssueRouting          bool       `json:"issueRouting,omitempty"`
+	AssociationReason     string     `json:"associationReason,omitempty"`
+	AssociationProposalID string     `json:"associationProposalId,omitempty"`
+	// AssociationAttempt 是用户发起重新归类的次数：区分每次归类失败的幂等键，并决定
+	// 本次归类任务的 Run 标识（ClassificationRunID）。
+	AssociationAttempt     int              `json:"associationAttempt,omitempty"`
 	IssueLinks             []IssueInputLink `json:"issueLinks,omitempty"`
 	Historical             bool             `json:"historical,omitempty"`
 	HistoricalSourceRunID  string           `json:"historicalSourceRunId,omitempty"`
@@ -1347,6 +1354,8 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 		l.applyIssueProposalEvent(event)
 	case EventIssueAssociationFailed:
 		l.applyIssueAssociationFailedEvent(event)
+	case EventIssueAssociationRetried, EventIssueClarificationResolved:
+		l.applyIssueAssociationUserEvent(event)
 	case EventGoalReviewed, EventIssueClosed:
 		l.applyIssueGoalEvent(event)
 	case EventIssueDeleted:

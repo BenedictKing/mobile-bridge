@@ -596,6 +596,18 @@ class TeamCanvasController{
       });
       reply.addEventListener('pointerdown',event=>event.stopPropagation());
       card.append(reply);
+      // 已在后续消息里澄清：原消息不再停在「需要澄清」。
+      if(input.associationStatus==='clarification'){
+        const resolved=this.button(this.t('标记已澄清'),'plain team-canvas-resolve-input',event=>{event.stopPropagation();this.inputAction(input,'resolve-clarification');});
+        resolved.addEventListener('pointerdown',event=>event.stopPropagation());
+        card.append(resolved);
+      }
+    }
+    // 归类失败：重新交给主控归类（原先失败后只能删除或修改原文）。
+    if(input.associationStatus==='failed'&&!choosing){
+      const retry=this.button(this.t('重新归类'),'plain team-canvas-retry-input',event=>{event.stopPropagation();this.inputAction(input,'retry-classification');});
+      retry.addEventListener('pointerdown',event=>event.stopPropagation());
+      card.append(retry);
     }
     button.setAttribute('aria-label','#'+index+' · '+(input.text||this.t('附件消息'))+' · '+relation);
     card.addEventListener('click',event=>{

@@ -370,11 +370,13 @@ func (s *Service) createRun(team *Team, runID, goal, mode, collect string, verif
 	return s.createRunWithOptions(team, runID, goal, mode, collect, verifyCommand, raw, autoPlan, scheduledFrom, parentRunID, attachments, false)
 }
 
-func (s *Service) CreateIssueClassificationRun(team *Team, inputID, text string) (*Run, error) {
-	if team == nil || inputID == "" || strings.TrimSpace(text) == "" {
+// CreateIssueClassificationRun 创建只做 Issue 归类的 Run；runID 由 ClassificationRunID
+// 按输入标识与重新归类次数派生（首次即输入标识）。
+func (s *Service) CreateIssueClassificationRun(team *Team, runID, text string) (*Run, error) {
+	if team == nil || runID == "" || strings.TrimSpace(text) == "" {
 		return nil, errors.New("历史输入归类任务缺少团队、输入标识或原文")
 	}
-	return s.createRunWithOptions(team, inputID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", nil, true)
+	return s.createRunWithOptions(team, runID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", nil, true)
 }
 
 func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool, scheduledFrom, parentRunID string, attachments []string, issueClassificationOnly bool) (*Run, error) {

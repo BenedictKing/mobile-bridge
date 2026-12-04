@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -788,5 +789,42 @@ func TestTeamInputRetargetEndpoint(t *testing.T) {
 	env.server.Teams.RoutePendingInputs(teamID)
 	if input := env.server.TeamInputs.Get(teamID, inputID); input.QueueStatus != team.InputRouted || input.TargetRunID != "run-b" {
 		t.Fatalf("应追加到选择的 Run: %+v", input)
+	}
+}
+
+// 归类失败的消息可经 retry-classification 重新交给主控：回到待归类，并以新的归类
+// Run 标识创建归类专用 Run（旧归类 Run 保留为历史）。
+func TestTeamInputRetryClassificationCreatesFreshClassifier(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	t.Cleanup(func() {
+		for _, run := range env.store.RunsByTeam(teamID) {
+			_, _ = env.server.Teams.Cancel(run.ID)
+		}
+	})
+	const inputID = "7aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	input, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID, inputID, "整理一下需求", nil, "policy", 64, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, _, err := env.server.TeamInputs.FailIssueAssociation(teamID, input.ID, "主控未提交提案")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","version":` + strconv.FormatUint(failed.Version, 10) + `}`
+	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+inputID+"/retry-classification", body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("重新归类应成功: %d %s", response.Code, response.Body.String())
+	}
+	row := env.server.TeamInputs.Get(teamID, inputID)
+	if row.AssociationStatus != team.IssueAssociationPending || row.AssociationAttempt != 1 {
+		t.Fatalf("应回到待归类并记录次数: %+v", row)
+	}
+	classifier := env.store.Run(team.ClassificationRunID(inputID, 1))
+	if classifier == nil || !classifier.IsIssueClassificationOnly() {
+		t.Fatalf("应创建新的归类专用 Run: %+v", classifier)
+	}
+	if again := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+inputID+"/retry-classification", `{"id":"9aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","version":`+strconv.FormatUint(row.Version, 10)+`}`); again.Code != http.StatusConflict {
+		t.Fatalf("待归类的消息不能再次重新归类: %d", again.Code)
 	}
 }

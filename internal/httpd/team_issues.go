@@ -106,7 +106,7 @@ func (h *handler) handleTeamIssueBackfill(teamID string) {
 			failed++
 			continue
 		}
-		if classifier := h.server.TeamStore.Run(input.ID); classifier != nil {
+		if classifier := h.server.TeamStore.Run(team.ClassificationRunID(input.ID, input.AssociationAttempt)); classifier != nil {
 			if classifier.IsIssueClassificationOnly() && !team.RunTerminal(classifier.Status) &&
 				classifier.Status != team.RunWaitingInput && classifier.Status != team.RunPaused {
 				pending++
@@ -130,7 +130,7 @@ func (h *handler) handleTeamIssueBackfill(teamID string) {
 			}
 			continue
 		}
-		if _, err := h.server.Teams.CreateIssueClassificationRun(teamRow, input.ID, input.Text); err != nil {
+		if _, err := h.server.Teams.CreateIssueClassificationRun(teamRow, team.ClassificationRunID(input.ID, input.AssociationAttempt), input.Text); err != nil {
 			failed++
 			_, _, _ = h.server.TeamInputs.FailIssueAssociation(teamID, input.ID, err.Error())
 			log.Printf("team %s 历史输入 %s 归类任务创建失败: %v", teamID, input.ID, err)

@@ -624,6 +624,33 @@ func (h *handler) handleTeamInputRetarget(teamID, inputID string) {
 	})
 }
 
+// handleTeamInputRetryClassification 是 POST .../inputs/:inputId/retry-classification：
+// 归类失败的消息回到待归类，并以新的归类 Run 重新交给主控归类（旧归类 Run 保留为历史）。
+// 建任务失败时如实记回失败，界面仍可再次重试。
+func (h *handler) handleTeamInputRetryClassification(teamID, inputID string) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		input, duplicate, err := ledger.RetryIssueAssociation(teamID, inputID, opID, version)
+		if err != nil || duplicate || h.server.Teams == nil {
+			return input, duplicate, err
+		}
+		runID := team.ClassificationRunID(input.ID, input.AssociationAttempt)
+		if _, createErr := h.server.Teams.CreateIssueClassificationRun(h.server.TeamStore.Team(teamID), runID, input.Text); createErr != nil {
+			if failed, _, failErr := ledger.FailIssueAssociation(teamID, inputID, "重新归类任务创建失败："+createErr.Error()); failErr == nil && failed != nil {
+				input = failed
+			}
+		}
+		return input, false, nil
+	})
+}
+
+// handleTeamInputResolveClarification 是 POST .../inputs/:inputId/resolve-clarification：
+// 用户已在后续消息中澄清，原消息不再停在「需要澄清」。
+func (h *handler) handleTeamInputResolveClarification(teamID, inputID string) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		return ledger.ResolveIssueClarification(teamID, inputID, opID, version)
+	})
+}
+
 // handleTeamInputRevokeRoute 撤销未落成的路由意图，允许人工确认后重新规划。
 func (h *handler) handleTeamInputRevokeRoute(teamID, inputID string) {
 	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {

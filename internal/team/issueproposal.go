@@ -589,6 +589,10 @@ func (l *InputLedger) FailIssueAssociation(teamID, inputID, reason string) (*Tea
 		"teamId": teamID, "inputId": inputID, "revision": jsoncompat.Num(input.Revision), "reason": reason,
 	})
 	event.IdempotencyKey = fmt.Sprintf("team:%s:input:%s:issue-failed:%d", teamID, inputID, input.Revision)
+	if input.AssociationAttempt > 0 {
+		// 重新归类后的再次失败是新事实，不能被首次失败的幂等键吞掉。
+		event.IdempotencyKey += fmt.Sprintf(":retry-%d", input.AssociationAttempt)
+	}
 	if err := l.commitLocked(event, func() { l.applyIssueAssociationFailedEvent(event) }); err != nil {
 		return nil, false, err
 	}
@@ -609,6 +613,93 @@ func (l *InputLedger) applyIssueAssociationFailedEvent(event *Event) {
 	input.UpdatedAt = event.CreatedAt
 }
 
+// classificationRetrySeparator 分隔归类任务 Run 标识中的输入标识与重试序号（输入标识是 UUID，不含此字符）。
+const classificationRetrySeparator = "~retry-"
+
+// ClassificationRunID 返回输入第 attempt 次归类任务的 Run 标识：首次沿用输入标识，
+// 重新归类追加序号（旧归类 Run 保留为历史，不复用）。
+func ClassificationRunID(inputID string, attempt int) string {
+	if attempt <= 0 {
+		return inputID
+	}
+	return fmt.Sprintf("%s%s%d", inputID, classificationRetrySeparator, attempt)
+}
+
+// classificationInputID 从归类任务的 Run 标识还原输入标识。
+func classificationInputID(runID string) string {
+	if index := strings.Index(runID, classificationRetrySeparator); index > 0 {
+		return runID[:index]
+	}
+	return runID
+}
+
+// RetryIssueAssociation 让归类失败的输入回到待归类（用户操作，opID 幂等、乐观版本）。
+// 调用方随后以 ClassificationRunID(inputID, 新 attempt) 创建归类任务。
+func (l *InputLedger) RetryIssueAssociation(teamID, inputID, opID string, expectedVersion uint64) (*TeamInput, bool, error) {
+	return l.issueAssociationUserOp(teamID, inputID, opID, expectedVersion, EventIssueAssociationRetried, IssueAssociationFailed, "只有归类失败的消息可以重新归类")
+}
+
+// ResolveIssueClarification 把需要澄清的输入标记为已在后续消息中澄清（用户操作）。
+func (l *InputLedger) ResolveIssueClarification(teamID, inputID, opID string, expectedVersion uint64) (*TeamInput, bool, error) {
+	return l.issueAssociationUserOp(teamID, inputID, opID, expectedVersion, EventIssueClarificationResolved, IssueAssociationClarification, "只有需要澄清的消息可以标记已澄清")
+}
+
+func (l *InputLedger) issueAssociationUserOp(teamID, inputID, opID string, expectedVersion uint64, eventType, wantStatus, invalid string) (*TeamInput, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if input, duplicate, err := l.replayOpLocked(teamID, inputID, opID); duplicate || err != nil {
+		return input, duplicate, err
+	}
+	input := l.inputs[inputID]
+	if input == nil || input.TeamID != teamID {
+		return nil, false, ErrNotFound
+	}
+	if !input.IssueRouting || input.AssociationStatus != wantStatus {
+		return nil, false, fmt.Errorf("%w：%s", ErrInputNotQueued, invalid)
+	}
+	if input.Version != expectedVersion {
+		return nil, false, ErrVersionConflict
+	}
+	payload := map[string]any{"teamId": teamID, "inputId": inputID, "opId": opID, "revision": jsoncompat.Num(input.Revision)}
+	if eventType == EventIssueAssociationRetried {
+		payload["attempt"] = jsoncompat.Num(input.AssociationAttempt + 1)
+	}
+	event := newEvent("", eventType, "api", payload)
+	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":" + eventType + ":" + opID
+	if err := l.commitLocked(event, func() { l.applyInputEvent(event) }); err != nil {
+		return nil, false, err
+	}
+	return l.inputs[inputID].Clone(), false, nil
+}
+
+func (l *InputLedger) applyIssueAssociationUserEvent(event *Event) {
+	inputID := payloadString(event.Payload, "inputId")
+	if opID := payloadString(event.Payload, "opId"); opID != "" {
+		l.ops[opID] = inputID
+	}
+	input := l.inputs[inputID]
+	if input == nil || input.TeamID != payloadString(event.Payload, "teamId") || input.Revision != payloadInt(event.Payload, "revision") {
+		return
+	}
+	switch event.Type {
+	case EventIssueAssociationRetried:
+		attempt := payloadInt(event.Payload, "attempt")
+		if input.AssociationStatus != IssueAssociationFailed || attempt <= input.AssociationAttempt {
+			return
+		}
+		input.AssociationStatus, input.AssociationReason, input.AssociationAttempt = IssueAssociationPending, "", attempt
+	case EventIssueClarificationResolved:
+		if input.AssociationStatus != IssueAssociationClarification {
+			return
+		}
+		input.AssociationStatus, input.AssociationReason = IssueAssociationIgnored, "用户已在后续消息中澄清"
+	default:
+		return
+	}
+	input.Version++
+	input.UpdatedAt = event.CreatedAt
+}
+
 func issueInputIDForLeadTask(run *Run, task *Task) string {
 	if run == nil || task == nil || (task.ExecutionContext == ExecutionContextLeadRun && !task.IssueClassificationOnly) {
 		return ""
@@ -619,6 +710,9 @@ func issueInputIDForLeadTask(run *Run, task *Task) string {
 	}
 	switch {
 	case id == "lead":
+		if run.IsIssueClassificationOnly() {
+			return classificationInputID(run.ID)
+		}
 		return run.ID
 	case strings.HasPrefix(id, "input-"):
 		return strings.TrimPrefix(id, "input-")

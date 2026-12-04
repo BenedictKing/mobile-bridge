@@ -182,6 +182,10 @@ func (h *handler) handleTeams(method string) {
 			h.handleTeamInputRetarget(teamID, segments[2])
 		case "propose":
 			h.handleTeamInputPropose(teamID, segments[2])
+		case "retry-classification":
+			h.handleTeamInputRetryClassification(teamID, segments[2])
+		case "resolve-clarification":
+			h.handleTeamInputResolveClarification(teamID, segments[2])
 		default:
 			h.fail(http.StatusNotFound, errorBody("页面不存在"))
 		}
