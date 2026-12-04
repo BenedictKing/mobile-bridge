@@ -2098,10 +2098,14 @@ func (s *Service) adoptWorkspaceWatchers(state *runState, candidates []isolatedA
 // 任务终态把全终态快照折成 RunStopped，堵死 Resume），写锁释放移到单批之后。
 // 停靠任务在用户恢复 worktree/基线后可经 resume 继续，绝不自动创建新
 // worktree、不自动重派。
+// workspaceLostStopReason 是工作区丢失停靠任务的 StopReason（waiting.go 据此给出
+// 「恢复工作区或创建修订 Run」的下一步）。
+const workspaceLostStopReason = "工作区丢失或基线变更，任务已停靠"
+
 func (s *Service) stopTaskWorkspaceLost(state *runState, runID, taskID, workspaceID, reason string) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	const stopReason = "工作区丢失或基线变更，任务已停靠"
+	stopReason := workspaceLostStopReason
 	applied := false
 	err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
 		if terminalRun(fresh.Status) {

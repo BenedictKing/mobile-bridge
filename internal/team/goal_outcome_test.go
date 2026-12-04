@@ -432,6 +432,9 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		{Run{StopReason: "verify_failed: exit 1"}, "verification_failed", "verify"},
 		{Run{PendingQuestions: []PendingQuestion{{Status: QuestionStatusOpen}}}, "question", "answer"},
 		{Run{}, "blocked", "inspect"},
+		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeMemberDisabled}}}, "member_disabled", "configure"},
+		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeWorkspaceUnresolvable}}}, "workspace_unresolvable", "inspect"},
+		{Run{Tasks: []Task{{Status: TaskStopped, StopReason: workspaceLostStopReason}}}, "workspace_lost", "revise"},
 	}
 	for _, scenario := range cases {
 		action := RunWaitingAction(&scenario.run)

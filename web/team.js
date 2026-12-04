@@ -27,7 +27,7 @@ const TEAM_COLLABORATION_PATTERN_LABELS={
    quota/auth/not_configured 类停靠落 run waiting_input，处理后 resume 重派。 */
 // 停滞归因（run_stalled payload.reasonCode，notify.go DiagnoseStall）：说明卡在哪、该谁处理。
 const TEAM_STALL_REASON_LABELS={verify_gate:'验证闸门迟迟未结束',question:'成员问题待回答',lead_running:'负责人回合未结束',member_running:'成员任务长时间未回报',queued:'已派发，会话尚未开始执行',ready_blocked:'任务就绪但未能派发',no_progress:'没有可推进的任务'};
-const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足',auth:'成员认证失败',not_configured:'成员未配置',context_overflow:'上下文超限',transient:'临时错误'};
+const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足',auth:'成员认证失败',not_configured:'成员未配置',context_overflow:'上下文超限',transient:'临时错误',member_disabled:'成员已下线',workspace_unresolvable:'执行环境未就绪'};
 // 停靠类 outcome（runner.go blockedStopReason）：Run/任务的 stopReason 是服务端中文整句。中文界面
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
@@ -2271,9 +2271,27 @@ class TeamRunScreen{
     if(stopReason.startsWith('verify_failed'))return t('继续会重新运行验证命令。');
     const parts=[];
     if(tasks.some(task=>task.status==='stopped'&&TEAM_BLOCKED_OUTCOMES.has(task.outcome)))parts.push(t('处理账号或配置后，继续会重新派发停靠的任务。'));
+    if(tasks.some(task=>task.status==='stopped'&&task.outcome==='member_disabled'))parts.push(t('成员已下线：先让成员重新上线，继续才会重新派发。'));
+    if(tasks.some(task=>task.status==='stopped'&&task.outcome==='workspace_unresolvable'))parts.push(t('执行环境未就绪：按任务里的原因处理后再继续。'));
+    if(tasks.some(task=>task.status==='stopped'&&task.stopReason==='工作区丢失或基线变更，任务已停靠'))parts.push(t('工作区已丢失：继续不会重建工作区，依赖它的任务会终止；请先恢复工作区，或创建修订 Run 重新执行。'));
     if(tasks.some(task=>task.status==='outcome_unknown'))parts.push(t('结果未知任务已核查，不再重发；继续可继续的分支。'));
     if(tasks.some(task=>task.status==='failed'))parts.push(t('失败的任务不会重试，依赖它的分支会终止。'));
     return parts.join(' ')||t('继续会派发剩余可运行的任务。');
+  }
+  // 停靠任务引用、且当前处于下线状态的成员（去重）。
+  disabledBlockingMembers(){
+    const ids=new Set((this.detail?.tasks||[]).filter(task=>task.status==='stopped'&&task.outcome==='member_disabled').map(task=>task.memberId));
+    return (this.team?.members||[]).filter(member=>ids.has(member.id)&&member.enabled===false);
+  }
+  async enableMember(member){
+    if(this.actionBusy||!this.team)return;
+    this.actionBusy=true;this.actionError='';this.actionNotice=BridgeI18n.t('正在处理…');this.render();
+    const generation=this.generation;
+    try{
+      this.team=await this.request('/api/teams/'+encodeURIComponent(this.teamId)+'/members/'+encodeURIComponent(member.id),{method:'PATCH',body:{enabled:true,version:this.team.version}});
+      if(generation===this.generation)this.actionNotice=BridgeI18n.t('成员已重新上线，点击继续重新派发。');
+    }catch(error){if(generation===this.generation){this.actionNotice='';this.actionError=error.message;}}
+    finally{this.actionBusy=false;this.render();}
   }
   renderActions(){
     const t=BridgeI18n.t;
@@ -2287,6 +2305,10 @@ class TeamRunScreen{
     if(status==='waiting_input'){
       const hint=this.resumeHint();
       if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
+      // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
+      for(const member of this.disabledBlockingMembers()){
+        box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+      }
       // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
       const verifyFailed=stopReason.startsWith('verify_failed');
       const resume=this.button(verifyFailed?t('重新验证'):t('继续'),async()=>{

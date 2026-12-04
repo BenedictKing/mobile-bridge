@@ -667,7 +667,7 @@ class TeamSettingsDialog{
       const roleLabels=[member.id===team.leadId?t_safe('主控'):t_safe('成员')];
       if(member.id===reviewerID)roleLabels.push(t_safe('评审'));
       if(member.role==='advisor')roleLabels.push(t_safe('只读顾问'));
-      info.append(this.node('span',roleLabels.join(' · ')+(member.available===false?' · '+t_safe('不可用'):''),'team-member-role'));
+      info.append(this.node('span',roleLabels.join(' · ')+(member.available===false?' · '+t_safe('不可用'):'')+(member.enabled===false?' · '+t_safe('已下线'):''),'team-member-role'));
       // 能力标签：胶囊内 × 只改草稿，「保存标签」统一落库，
       // 避免误触立即改写主控看到的成员目录。
       const draftTags=()=>this.draftTags.has(member.id)?this.draftTags.get(member.id):(member.tags||[]).slice();
@@ -740,6 +740,8 @@ class TeamSettingsDialog{
         advisorLabel.append(advisor,this.node('span',t_safe('只读顾问（只出方案，不改文件）')));info.append(advisorLabel);
       }
       row.append(info);
+      // 下线成员的任务会停靠等待处理：给出重新上线入口。
+      if(member.enabled===false){const online=this.button(t_safe('重新上线'),()=>this.setMemberEnabled(member.id,true));online.disabled=this.busy;row.append(online);}
       if(member.id!==team.leadId){const remove=this.button(t_safe('移除'),()=>this.removeMember(member.id));remove.disabled=this.busy;remove.className='team-member-remove';row.append(remove);}
       memberSection.append(row);
     }
@@ -770,6 +772,9 @@ class TeamSettingsDialog{
     const current=teamReviewerMemberID(this.team);
     if(memberID===current)return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id),{method:'PATCH',body:{reviewerId:memberID,version:this.team.version}}));
+  }
+  async setMemberEnabled(memberID,enabled){
+    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{enabled,version:this.team.version}}));
   }
   async changeRole(memberID,role){
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member||member.role===role)return;

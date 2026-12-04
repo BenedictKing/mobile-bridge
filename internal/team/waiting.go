@@ -46,6 +46,15 @@ func RunWaitingAction(run *Run) WaitingAction {
 			return set("configure", "处理成员额度后继续", "quota")
 		case "not_configured":
 			return set("configure", "配置成员后继续", "configuration")
+		case OutcomeMemberDisabled:
+			return set("configure", "在团队设置让成员重新上线后继续", "member_disabled")
+		case OutcomeWorkspaceUnresolvable:
+			return set("inspect", "处理执行环境问题后继续", "workspace_unresolvable")
+		}
+		if task.StopReason == workspaceLostStopReason {
+			// 继续不会重建丢失的工作区（绝不自动新建 worktree），依赖它的任务会被
+			// 终止；需先恢复工作区，或创建修订 Run 重新执行。
+			return set("revise", "恢复工作区或创建修订 Run", "workspace_lost")
 		}
 	}
 	return action

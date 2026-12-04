@@ -112,6 +112,22 @@ test('parked inputs let the user pick the target run or cancel',()=>{
   buttons[1].onclick();buttons[2].onclick();
   assert.deepEqual(picked,['run-b']);assert.equal(cancelled,1);
 });
+test('a park caused by an offline member offers to bring the member back online',async()=>{
+  const {TeamRunScreen}=require('../web/team.js');
+  const calls=[];
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async(path,options)=>{calls.push({path,options});return{id:'t1',version:8,members:[{id:'dev',name:'Claude',enabled:true}]};}});
+  screen.render=()=>{};screen.teamId='t1';screen.runId='r1';
+  screen.team={id:'t1',version:7,policy:{},members:[{id:'dev',name:'Claude',enabled:false}]};
+  screen.detail={id:'r1',status:'waiting_input',tasks:[{id:'impl',memberId:'dev',status:'stopped',outcome:'member_disabled'}]};
+  const actions=screen.renderActions();
+  assert.match(text(actions),/The member is offline/);
+  const online=actions.children.find(node=>node.textContent==='Bring member back online · Claude');
+  assert.ok(online);
+  await online.onclick();
+  assert.equal(calls[0].path,'/api/teams/t1/members/dev');
+  assert.deepEqual(calls[0].options,{method:'PATCH',body:{enabled:true,version:7}});
+  assert.equal(screen.team.version,8);
+});
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
   assert.equal(renderTeamGoalReview(feedbackOutcome({executionStatus:'cancelled',result:null})).hidden,true);
