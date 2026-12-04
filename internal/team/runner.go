@@ -303,6 +303,9 @@ type runState struct {
 	// 随锚点记录，供 run_stalled payload 追溯最近成功。
 	lastSuccessAt       time.Time
 	lastCompletedTaskID string
+	// dispatchBlock 是最近一轮派发段的阻塞归因（mu 保护，不落盘）：有可派发的
+	// 就绪任务却一个都没派出、且本 Run 无在途任务时说明原因，供「下一步」展示。
+	dispatchBlock DispatchBlock
 	// stalled 标记本段停滞已报过 stall（§6.3 只通知不停止：每段至多一条
 	// run_stalled；任务 completed 后重置，新一段可再报）。
 	stalled bool
@@ -1317,6 +1320,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		return false
 	}
 	if run.Status != RunDispatching {
+		state.dispatchBlock = DispatchBlock{}
 		return true // waiting_input 驻留/推进失败的中间态：本轮不派发。
 	}
 	team := s.store.Team(run.TeamID)
@@ -1391,6 +1395,11 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	if !selfActive && policy.MaxActiveRuns > 0 && activeRuns >= policy.MaxActiveRuns {
 		// 活跃 Run 准入已满：本轮不选任务（等待片节奏重试；在飞收尾后
 		// 槽位自然释放——轮转只跳过没有就绪任务的 Run，不抢占已派发任务）。
+		state.dispatchBlock = DispatchBlock{}
+		if len(releasedPlannedTasks(run)) > 0 {
+			state.dispatchBlock = DispatchBlock{Code: DispatchBlockActiveRuns,
+				Reason: fmt.Sprintf("团队同时活跃的 Run 已达上限 %d 个，其他 Run 的任务收尾后自动派发（可在团队设置调整活跃 Run 上限）", policy.MaxActiveRuns)}
+		}
 		s.mu.Unlock()
 		return true
 	}
@@ -1412,6 +1421,10 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		}
 	}
 	selected := ReadyTasks(selectionRun, policy, inFlight, memberBusy, cwdByTask, s.locks)
+	state.dispatchBlock = DispatchBlock{}
+	if len(selected) == 0 && !selfActive {
+		state.dispatchBlock = diagnoseDispatchBlock(selectionRun, team, policy, inFlight, memberBusy, cwdByTask, s.locks)
+	}
 	// 预算余量封顶（§9）：闸门判定用的是已落账计数，本批选择还要扣掉
 	// 派发窗口在途（pendingDispatch，尚未落账的记账窗口）——否则同批
 	// ReadyTasks 一次放行 N 个会越过阈值。余量外的任务保持 planned，
@@ -2290,6 +2303,9 @@ func (s *Service) watchTask(state *runState, dispatch *taskDispatch, policy Team
 // taskTimeoutExpired 检查任务是否超时（§5.4 超时豁免的判定入口）：超时线已过
 // 且该任务仍有 open 问题时，把 dispatchedAt 重臂为当前时刻并返回 false——
 // 用户未回答不烧任务时钟（开放问题期间任务超时停算）；无开放问题照常超时。
+// 豁免以成员会话可达为前提：会话失联时问题无人能答、回答也送不到，继续豁免会
+// 让任务、Run 永不超时且写锁不释放。此时撤回问题并把任务记为结果未知（turn 可能
+// 仍在成员侧，不判失败；Run 停靠由用户核查）。Resolve 是慢 I/O，在 state.mu 外执行；
 // 重臂写入与读取都在 state.mu 内（dispatchedAt 是 mu 保护的 map）。
 func (s *Service) taskTimeoutExpired(state *runState, dispatch *taskDispatch, taskTimeout time.Duration) bool {
 	state.mu.Lock()
@@ -2298,14 +2314,24 @@ func (s *Service) taskTimeoutExpired(state *runState, dispatch *taskDispatch, ta
 		state.mu.Unlock()
 		return false
 	}
-	if hasOpenQuestion(s.store.Run(state.runID), dispatch.taskID) {
-		state.dispatchedAt[dispatch.taskID] = time.Now()
-		state.mu.Unlock()
+	open := hasOpenQuestion(s.store.Run(state.runID), dispatch.taskID)
+	state.mu.Unlock()
+	if !open {
+		return true
+	}
+	if _, session, _ := s.resolver.Resolve(dispatch.sessionID); session == nil {
+		// 落终态后 watcher 下一轮 pollTask 读到终态即退出。
+		s.settleUnknown(state, state.runID, dispatch.taskID, questionSessionLostReason)
 		return false
 	}
+	state.mu.Lock()
+	state.dispatchedAt[dispatch.taskID] = time.Now()
 	state.mu.Unlock()
-	return true
+	return false
 }
+
+// questionSessionLostReason 是提问期间成员会话失联、问题撤回时的任务结果未知原因。
+const questionSessionLostReason = "成员会话在提问期间失联，问题已撤回：请打开原会话核查这一回合的结果"
 
 // pollTask 观察一轮并尽可能把任务落终态。不持 state.mu（Resolve/Snapshot 是
 // 慢 I/O）；落账走 settle 包装（内部短暂持锁）。返回 (settled, 供等待用的

@@ -788,6 +788,7 @@ func (h *handler) handleRunList(teamID string) {
 			continue
 		}
 		summary := teamRunSummary(teamRow, run, h.server.TeamFeeds.Peek(run.ID))
+		summary.Set("nextAction", h.withDispatchBlock(summary.MustGet("nextAction").(*jsoncompat.Object), run))
 		h.decorateRunGoals(run, summary, false)
 		rows.Items = append(rows.Items, summary)
 	}
@@ -2876,7 +2877,7 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 		detail.Set("currentOwner", owner)
 	}
 	detail.Set("lastUpdate", teamRunLastUpdate(teamRow, run, h.server.TeamFeeds.Peek(run.ID)))
-	detail.Set("nextAction", teamRunNextAction(teamRow, run))
+	detail.Set("nextAction", h.withDispatchBlock(teamRunNextAction(teamRow, run), run))
 	// 执行线程投影（阶段一执行线程契约）：threads 随 Run 快照直出，状态按
 	// Run 终态派生（线程随 Run 创建与关闭，关闭态不落盘——重建与运行期
 	// 天然一致）；任务的 executionThreadId 已随 Task 投影携带。
@@ -3244,6 +3245,28 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 	action.Set("kind", "advance")
 	action.Set("label", "编排推进中")
 	return action
+}
+
+// withDispatchBlock 把运行期派发阻塞归因写进「下一步」：有就绪任务却派不出去时
+// （活跃 Run 准入、并发、成员占用、写锁、工作目录解析不到），不再只显示「编排推进中」。
+// 需要用户处理的（工作目录、配置非法）给 configure，其余是自动恢复的等待。
+func (h *handler) withDispatchBlock(next *jsoncompat.Object, run *team.Run) *jsoncompat.Object {
+	if next == nil || h.server.Teams == nil || next.MustGet("kind") != "advance" {
+		return next
+	}
+	block := h.server.Teams.DispatchBlock(run.ID)
+	if block.Code == "" {
+		return next
+	}
+	kind, actor := "await", "system"
+	if block.Code == team.DispatchBlockCwdUnresolved || block.Code == team.DispatchBlockInvalidPolicy {
+		kind, actor = "configure", "user"
+	}
+	next.Set("kind", kind)
+	next.Set("label", block.Reason)
+	next.Set("reasonCode", block.Code)
+	next.Set("actor", actor)
+	return next
 }
 
 // teamActionsAwaitingApproval 统计自动派发关闭时等待用户批准的 Lead 动作。

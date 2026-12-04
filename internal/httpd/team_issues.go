@@ -392,6 +392,7 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 	attribution := team.TaskAttribution{Known: true}
 	for index, run := range linkedRuns {
 		summary := teamRunSummary(teamRow, run, h.server.TeamFeeds.Peek(run.ID))
+		summary.Set("nextAction", h.withDispatchBlock(summary.MustGet("nextAction").(*jsoncompat.Object), run))
 		h.decorateRunGoals(run, summary, false)
 		if includeDelivery {
 			summary.Set("delivery", teamDeliveryEvidence(teamRow, run))
@@ -492,6 +493,9 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 			result.Set("lastUpdate", update)
 		}
 		if next, exists := latest.Get("nextAction"); exists {
+			if object, ok := next.(*jsoncompat.Object); ok {
+				next = h.withDispatchBlock(object, latestRun)
+			}
 			result.Set("nextAction", next)
 		}
 		if !scheduled && viewRun.Status == team.RunCompleted {

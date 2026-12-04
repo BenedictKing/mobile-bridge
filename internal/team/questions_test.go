@@ -728,6 +728,34 @@ func TestTaskTimeoutExpiredRearmsWithOpenQuestion(t *testing.T) {
 	}
 }
 
+// TestTaskTimeoutWithOpenQuestionAndLostSession 开放问题的豁免以会话可达为前提：
+// 超时线已过且成员会话失联时撤回问题、任务记结果未知、Run 停靠，不再无限挂起。
+func TestTaskTimeoutWithOpenQuestionAndLostSession(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	run.PendingQuestions = []PendingQuestion{openQuestionOf("dev1", "req-1", 1)}
+	state := h.saveQuestionRun(t, run)
+	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
+	h.resolver.setUnopenable("s-dev", errFake("会话进程已退出"))
+	state.mu.Lock()
+	state.dispatchedAt["dev1"] = time.Now().Add(-2 * time.Hour)
+	state.mu.Unlock()
+	if h.service.taskTimeoutExpired(state, dispatch, time.Nanosecond) {
+		t.Fatal("会话失联走结果未知收口，不按普通超时判失败")
+	}
+	fresh := h.store.Run("run-q")
+	task := findTaskIn(fresh, "dev1")
+	if task.Status != TaskOutcomeUnknown || task.StopReason != questionSessionLostReason {
+		t.Fatalf("任务应记结果未知并说明会话失联: %+v", task)
+	}
+	if fresh.PendingQuestions[0].Status == QuestionStatusOpen {
+		t.Fatal("失联会话上的问题应撤回")
+	}
+	if fresh.Status != RunWaitingInput {
+		t.Fatalf("Run 应停靠等用户核查: %s", fresh.Status)
+	}
+}
+
 // TestExpireRunSkipsOpenQuestionTasks run 超时豁免：批量 failed 跳过有 open
 // 问题的任务（保持非终态、run 维持非终态驻留不 fold）；答案落定后下一轮超时
 // 路径按剩余事实收口。
