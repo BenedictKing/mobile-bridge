@@ -19,6 +19,24 @@ const (
 
 var ErrTaskUpdateConflict = errors.New("任务更新与当前状态冲突")
 
+// EventTaskDependsRewired：中断更新取代原任务后，下游任务的依赖从原任务改为更新任务。
+const EventTaskDependsRewired = "task_depends_rewired"
+
+// teamTaskStatusText 是任务终态的中文说明（更新拒绝原因用）。
+func teamTaskStatusText(status string) string {
+	switch status {
+	case TaskFailed:
+		return "失败"
+	case TaskStopped:
+		return "停止"
+	case TaskCancelled:
+		return "取消"
+	case TaskOutcomeUnknown:
+		return "结果未知"
+	}
+	return status
+}
+
 // TaskUpdateResult 区分更新已受理、重放和停止结果未知；accepted 不代表成员
 // 已完成，交付与完成仍由任务的 dispatching/completed 事实表达。
 type TaskUpdateResult struct {
@@ -120,6 +138,12 @@ func (s *Service) UpdateTask(teamID, runID, targetTaskID, opID, strategy, text s
 		}
 		if limit := policyOf(team).MaxTasksPerRun; limit > 0 && len(fresh.Tasks) >= limit {
 			decisionErr = fmt.Errorf("%w: 当前 Run 已达 %d 个任务上限", ErrTaskUpdateConflict, limit)
+			return nil, false
+		}
+		// 排队更新依赖原任务完成：原任务已失败/停止/取消/结果未知时，更新会被立刻
+		// 级联终止却仍返回 accepted。直接拒绝并说明出口。
+		if strategy == "enqueue" && terminalTask(target.Status) && target.Status != TaskCompleted {
+			decisionErr = fmt.Errorf("%w: 原任务已%s，排队更新会立即被终止：请改用中断更新（interrupt）或创建修订 Run", ErrTaskUpdateConflict, teamTaskStatusText(target.Status))
 			return nil, false
 		}
 		update = &Task{
@@ -233,6 +257,11 @@ func (s *Service) parkUnknownTaskUpdate(runID, updateID, reason string) error {
 	state := s.stateFor(runID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	return s.parkUnknownTaskUpdateLocked(runID, updateID, reason)
+}
+
+// parkUnknownTaskUpdateLocked 是 parkUnknownTaskUpdate 的持锁主体（调用方持有 state.mu）。
+func (s *Service) parkUnknownTaskUpdateLocked(runID, updateID, reason string) error {
 	return s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
 		update := findTaskIn(fresh, updateID)
 		if update == nil || update.UpdateStatus != TaskUpdateInterruptPending {
@@ -276,6 +305,23 @@ func (s *Service) activateInterruptedTaskUpdate(state *runState, team *Team, run
 		update.Status = TaskPlanned
 		update.UpdateStatus = TaskUpdateAccepted
 		update.StopReason = ""
+		// 中断更新取代原任务：原任务已被停止，更新若仍依赖它会被立即级联终止。
+		// 更新继承原任务的依赖；下游原本等原任务的任务改为等更新（同批落账可重建）。
+		update.DependsOn = append([]string(nil), target.DependsOn...)
+		for i := range fresh.Tasks {
+			downstream := &fresh.Tasks[i]
+			if downstream.ID == update.ID || terminalTask(downstream.Status) || !containsString(downstream.DependsOn, target.ID) {
+				continue
+			}
+			for j, dep := range downstream.DependsOn {
+				if dep == target.ID {
+					downstream.DependsOn[j] = update.ID
+				}
+			}
+			events = append(events, newEvent(runID, EventTaskDependsRewired, "user", map[string]any{
+				"taskId": downstream.ID, "dependsOn": append([]string(nil), downstream.DependsOn...), "replacedTaskId": target.ID,
+			}))
+		}
 		if fresh.Status == RunWaitingInput || fresh.Status == RunPaused {
 			fresh.Status = RunDispatching
 			fresh.StopReason = ""

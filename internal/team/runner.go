@@ -4184,6 +4184,18 @@ func (s *Service) RecoverRun(runID string) error {
 		if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeGoalLoopParentLocked(state, fresh, child) {
 			return nil
 		}
+		// 中断更新的意图在结果确认前遇到重启：停止是否生效无法确认，记为结果未知并停靠，
+		// 不自动重发（原先无人收口，重建时还会被静默落成 stopped）。
+		for _, task := range fresh.Tasks {
+			if task.UpdateStatus == TaskUpdateInterruptPending {
+				if err := s.parkUnknownTaskUpdateLocked(runID, task.ID, "中断更新在结果确认前网关重启，未自动重发：请核查原任务后继续或取消"); err != nil {
+					log.Printf("team run %s 中断更新 %s 停靠失败: %v", runID, task.ID, err)
+				}
+			}
+		}
+		if fresh = s.store.Run(runID); fresh == nil || terminalRun(fresh.Status) {
+			return nil
+		}
 		if fresh.Status == RunWaitingInput || fresh.Status == RunPaused {
 			parked = true
 			return nil // 驻留等待 resume：不启动调度循环（deadline 不重臂）。

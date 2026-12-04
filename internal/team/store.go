@@ -705,6 +705,10 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			run.Status = RunStopped
 		case EventRunOutcomeUnknown:
 			run.Status = RunOutcomeUnknown
+		case EventTaskDependsRewired:
+			if task := findTaskIn(run, payloadString(event.Payload, "taskId")); task != nil {
+				task.DependsOn = payloadStrings(event.Payload, "dependsOn")
+			}
 		case EventReviewStale:
 			// 审查过期事实（阶段 5）：已绑定版本的审查裁决被后续写入取代；
 			// 重建恢复 ReviewVerdictStale（交付投影据此展示「已过期」）。

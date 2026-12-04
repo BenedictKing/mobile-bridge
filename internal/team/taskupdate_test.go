@@ -198,3 +198,74 @@ func TestTaskUpdateConcurrentReplayIsIdempotent(t *testing.T) {
 		t.Fatalf("并发重放应只有一次落成: accepted=%d tasks=%d", accepted, len(h.store.Run(run.ID).Tasks))
 	}
 }
+
+// 原任务已失败时排队更新会立即被级联终止：直接拒绝并说明出口，不再返回 accepted。
+func TestTaskUpdateEnqueueRejectsFailedTarget(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := taskUpdateRunFixture(TaskFailed)
+	run.Tasks = append(run.Tasks, Task{ID: "other", MemberID: "rev", Prompt: "并行", Status: TaskRunning, WriteLock: TaskWriteLockNone})
+	saveTaskUpdateRun(t, h, run)
+	if _, err := h.service.UpdateTask(h.team.ID, run.ID, "target", uuid.NewString(), "enqueue", "补充", run.Version); !errors.Is(err, ErrTaskUpdateConflict) {
+		t.Fatalf("原任务失败时排队更新应被拒绝: %v", err)
+	}
+	if got := len(h.store.Run(run.ID).Tasks); got != 2 {
+		t.Fatalf("拒绝时不得新建任务: %d", got)
+	}
+}
+
+// 中断更新取代原任务：更新继承原任务的依赖，下游改为等待更新，而不是随原任务停止被级联终止。
+func TestTaskUpdateInterruptRewiresDependencies(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := taskUpdateRunFixture(TaskRunning)
+	run.Tasks[0].DependsOn = []string{"design"}
+	run.Tasks = append([]Task{{ID: "design", MemberID: "lead", Status: TaskCompleted, Result: "设计"}}, run.Tasks...)
+	run.Tasks = append(run.Tasks, Task{ID: "review", MemberID: "rev", Prompt: "审查", Status: TaskPlanned, DependsOn: []string{"target"}, WriteLock: TaskWriteLockNone})
+	run.Tasks[1].SubmissionID = uuid.NewString()
+	saveTaskUpdateRun(t, h, run)
+	if _, _, err := h.queue.Enqueue("s-dev", run.Tasks[1].SubmissionID, "原任务"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.service.UpdateTask(h.team.ID, run.ID, "target", uuid.NewString(), "interrupt", "改方向", run.Version)
+	if err != nil || result.Status != TaskUpdateAccepted {
+		t.Fatalf("中断更新应受理: %+v %v", result, err)
+	}
+	fresh := h.store.Run(run.ID)
+	update := findTaskIn(fresh, result.Task.ID)
+	if len(update.DependsOn) != 1 || update.DependsOn[0] != "design" {
+		t.Fatalf("更新应继承原任务依赖，而不是依赖已停止的原任务: %v", update.DependsOn)
+	}
+	if review := findTaskIn(fresh, "review"); len(review.DependsOn) != 1 || review.DependsOn[0] != update.ID {
+		t.Fatalf("下游应改为等待更新: %v", review.DependsOn)
+	}
+	events, err := h.journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := &Run{ID: run.ID, TeamID: h.team.ID, Tasks: []Task{{ID: "review", DependsOn: []string{"target"}}}}
+	for _, event := range events {
+		if event.Type == EventTaskDependsRewired {
+			applyJournalEventToRun(rebuilt, event)
+		}
+	}
+	if rebuilt.Tasks[0].DependsOn[0] != update.ID {
+		t.Fatalf("依赖改写应可从 journal 重建: %v", rebuilt.Tasks[0].DependsOn)
+	}
+}
+
+// 中断意图在确认前遇到重启：恢复时记为结果未知并停靠，不自动重发也不静默丢失。
+func TestRecoverRunParksPendingInterruptUpdate(t *testing.T) {
+	h := newActionsExecHarness(t)
+	run := taskUpdateRunFixture(TaskRunning)
+	opID := uuid.NewString()
+	run.Tasks = append(run.Tasks, Task{ID: "update-" + opID, MemberID: "dev", Prompt: "更新",
+		Status: TaskUpdatePending, DependsOn: []string{"target"}, UpdateID: opID,
+		UpdateOf: "target", UpdateStrategy: "interrupt", UpdateStatus: TaskUpdateInterruptPending})
+	saveTaskUpdateRun(t, h, run)
+	if err := h.service.RecoverRun(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh := h.store.Run(run.ID)
+	if update := findTaskIn(fresh, "update-"+opID); update.UpdateStatus != TaskUpdateOutcomeUnknown || fresh.Status != RunWaitingInput {
+		t.Fatalf("重启遗留的中断意图应停靠为结果未知: %+v / %s", update, fresh.Status)
+	}
+}
