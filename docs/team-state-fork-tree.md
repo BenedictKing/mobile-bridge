@@ -332,7 +332,7 @@
 ### P1：界面引导和后端行为不一致，用户不知道下一步
 | # | 问题 | 证据 |
 |---|---|---|
-| 9 | goal_loop 到上限：「继续」按钮照常显示，点了 409；要去聊天发消息这条路发现不了（本次 `2fcf031b` 就是这种情况） | `runner.go:3940`，`waiting.go:14`，`team.js:2321`（已核） |
+| 9 | ~~goal_loop 到上限：「继续」按钮照常显示，点了 409；要去聊天发消息这条路发现不了~~ **已修 `4394a89c`**：下一步按原因给出指引，到上限时隐藏「继续」 | `runner.go:3940`，`waiting.go` |
 | 10 | workspace_unresolvable：界面提示「处理后继续」，点了 Run 直接 stopped | `aimd.go:172-178`，`reducer.go:593`（已核） |
 | 11 | 自动派发关闭 + 有规划：每轮都停靠，永远评估不到；waiting_input 时批准提议也没有反馈 | `goal_feedback.go:100`，`runner.go:696,833` |
 | 12 | 结果未知：核查对主控任务、对从没派发过的任务都是空操作；Run 结束后核查入口消失 | `recheck.go:15-57` |
@@ -348,7 +348,7 @@
 - 20 死状态和死字段：Run 的 `planning` / `collecting`、`InputFailed`、`writePolicy`、`autoApplyChanges`、TargetTaskID 分支、`/propose`；update_pending 前端完全没有接入。
 - 21 failed 没有任何重试入口；分诊只看第一个失败任务；修复任务（actfix / revfix）也计入 maxTasksPerRun。
 - 22 定时失败、跳过、自动停用都只写日志；通知不覆盖 paused / reducing / outcome_unknown / Swarm blocked。
-- 23 机器前缀外泄：`goal_loop:`、`verify_failed（…）`、`budget_exhausted（…）` 原样显示在界面上。
+- 23 机器前缀外泄：`verify_failed（…）`、`budget_exhausted（…）` 原样显示在界面上（`goal_loop:` 已在 `4394a89c` 去掉）。
 - 24 网关重启后，路由的 15s 定时轮询不会自动启动；journal 损坏时网关直接 Fatal，没有修复入口。
 - 25 worktree 改动没有 apply 路径，直接点「清理」就丢了；成员换绑会话没有界面入口；「移除成员」没有二次确认。
 
