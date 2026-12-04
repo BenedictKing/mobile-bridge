@@ -237,3 +237,25 @@ func TestSwarmHTTPPolicyDefaultAndRunSnapshot(t *testing.T) {
 		_, _ = env.server.Teams.Cancel(id)
 	}
 }
+
+// 修订 Run 继承 Swarm 链（预算累计）但不继承已过期的墙钟期限：否则修订一创建就过期、无法推进。
+func TestSwarmAmendRunGetsFreshDeadline(t *testing.T) {
+	env, teamRow, parent, _ := swarmHTTPFixture(t, true)
+	parent.Status = team.RunCompleted
+	parent.Swarm.Deadline = time.Now().Add(-time.Hour)
+	if err := env.store.SaveRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	child, err := env.server.Teams.CreateConversationAmendRun(teamRow, parent.ID, uuid.NewString(), "继续修", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = env.server.Teams.Cancel(child.ID) })
+	fresh := env.store.Run(child.ID)
+	if fresh.Swarm == nil || fresh.Swarm.ChainID != parent.Swarm.ChainID {
+		t.Fatalf("修订 Run 应继承 Swarm 链: %+v", fresh.Swarm)
+	}
+	if !fresh.Swarm.Deadline.After(time.Now()) {
+		t.Fatalf("修订 Run 的期限应重新起算: %v", fresh.Swarm.Deadline)
+	}
+}

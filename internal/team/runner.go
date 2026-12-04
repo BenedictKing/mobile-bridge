@@ -527,8 +527,10 @@ func (s *Service) accountCreatedRun(run *Run, events []*Event) error {
 		}
 		run.Swarm.Deadline = time.Now().Add(time.Duration(deadline) * time.Second)
 		if parent := s.store.Run(run.ParentRunID); parent != nil && parent.Swarm != nil {
+			// 评测与修复预算按修订链累计（ChainID 继承，防拆 Run 绕过上限）；墙钟期限
+			// 不继承：父链期限已过时修订 Run 一创建就过期、什么都不能执行，而修订本身
+			// 就是用户继续推进的显式决定，按本 Run 重新起算。
 			run.Swarm.ChainID = parent.Swarm.ChainID
-			run.Swarm.Deadline = parent.Swarm.Deadline
 		}
 		events = append(events, swarmEvent(run, "runner"))
 		for _, event := range events {

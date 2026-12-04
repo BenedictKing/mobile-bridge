@@ -4,6 +4,8 @@
 const TEAM_SWARM_EN={
   '目标契约与评测':'Goal contract and evaluations','原始要求':'Original requirement',
   '契约待定义':'Contract not defined','契约待接受':'Contract awaiting acceptance','契约已冻结':'Contract frozen',
+  '评测状态：':'Evaluation status: ','这次检查是否执行过无法确认，不能原样复验；确认需要时，用上方「运行候选检查」重新发起一次新检查。':'It cannot be confirmed whether this check ran, so it cannot be rechecked as is; if needed, start a new check with Evaluate candidate above.','契约待确认':'Contract awaiting confirmation','检查受阻':'Checks blocked','评测中':'Evaluating',
+  '需要修复':'Repair needed','评测预算已用完':'Evaluation budget exhausted',
   '当前版本不支持此契约，请更新客户端。':'Update the client to use this contract version.',
   '还没有评测证据。':'No evaluation evidence yet.','还没有候选产物。':'No candidate artifacts yet.',
   '补充人工确认条件（每行一项）':'Additional human criteria (one per line)',
@@ -47,7 +49,7 @@ const TEAM_SWARM_EN={
   '契约尚未冻结，不能运行候选检查。':'Freeze the contract before evaluating candidates.',
   '等待处理':'Needs attention','待验证':'Needs verification','结果待确认':'Result needs confirmation',
   '非独立审查':'Non-independent review','同类 Agent 审查':'Same-agent review','审查':'Review','检查对象尚未就绪。':'The evaluation subject is not ready.',
-  'outcome_unknown':'Result needs reconciliation',
+  'outcome_unknown':'Result needs reconciliation','结果待核查':'Result needs reconciliation',
   '查看候选差异':'View candidate diff','正在读取差异…':'Loading diff…','读取差异失败，可重试。':'Could not load the diff. Try again.',
   '重试读取差异':'Retry loading diff','此候选没有文件差异。':'This candidate has no file changes.',
   '差异已截断，仅供查看，不能据此完整应用。':'The diff is truncated. It is for inspection and cannot be used to apply the complete candidate.',
@@ -103,6 +105,7 @@ const TEAM_SWARM_STATUS={
   stale:'已过期',fresh:'有效',unknown:'未知',met:'满足',unmet:'不满足',
   proposed:'契约待接受',awaiting_contract:'契约待定义',accepted:'契约已冻结',
   waiting_input:'等待处理',pending_verification:'待验证',pending_confirmation:'结果待确认',
+  awaiting_confirmation:'契约待确认',outcome_unknown:'结果待核查',blocked:'检查受阻',evaluating:'评测中',repair_needed:'需要修复',budget_exhausted:'评测预算已用完',
 };
 
 class TeamSwarmPanel{
@@ -212,6 +215,8 @@ class TeamSwarmPanel{
     if(this.swarm.schemaVersion&&this.swarm.schemaVersion!==1){this.root.append(this.node('p',this.text('当前版本不支持此契约，请更新客户端。'),'error'),actions,this.error,this.notice);this.sync();return this.root;}
     const original=this.details('original','原始要求');original.append(this.node('p',this.run.goal||''));this.root.append(original);
     this.root.append(this.node('p',this.text(this.contract?'契约已冻结':this.proposal?'契约待接受':'契约待定义'),'muted'));
+    // 评测流程状态（检查受阻、评测预算已用完等）：原先界面不展示，用户只看到 Run「执行中」。
+    if(this.swarm.status)this.root.append(this.node('p',this.text('评测状态：')+this.status(this.swarm.status),'muted team-swarm-status'));
     if(this.swarm.reason)this.root.append(this.node('p',this.swarm.reason,'team-stop-reason'));
     if(this.blocked)this.root.append(this.node('p',this.text('暂停或取消期间不能发起新检查。'),'muted'));
     const proposal=this.proposal;
@@ -329,6 +334,8 @@ class TeamSwarmPanel{
       if((record.isolation||artifact?.isolation)==='local_snapshot')details.append(this.node('p',this.text('本地快照检查，不等同于操作系统沙箱。'),'muted'));
       row.append(details);
       const active=['requested','pending','running','started'].includes(record.status);
+      // 结果待核查的检查不能原样重跑（可能已执行过，服务端拒绝）：说明出口，改用「运行候选检查」重新发起。
+      if(record.status==='outcome_unknown'){row.append(this.node('p',this.text('这次检查是否执行过无法确认，不能原样复验；确认需要时，用上方「运行候选检查」重新发起一次新检查。'),'muted'));box.append(row);continue;}
       const actions=this.node('div',undefined,'team-run-actions');actions.append(this.button('复验此检查',()=>this.act('evals/'+encodeURIComponent(record.id)+'/recheck',{},'正在检查…'),this.blocked||active||!record.id));row.append(actions);box.append(row);
     }
     return box;
