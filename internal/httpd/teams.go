@@ -3209,8 +3209,10 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 		setReason()
 		return action
 	case team.RunFailed:
-		action.Set("kind", "inspect")
-		action.Set("label", "查看失败原因")
+		// 失败的 Run 不会自动重试；出口是修订 Run（已完成且内容未变的任务复用结果，
+		// 只重跑失败与未执行的部分），下一步直接说明，而不是只让用户「查看」。
+		action.Set("kind", "revise")
+		action.Set("label", "查看失败原因后创建修订 Run 重跑（已完成的任务复用结果）")
 		setReason()
 		return action
 	case team.RunOutcomeUnknown:

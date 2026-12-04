@@ -2324,7 +2324,7 @@ class TeamRunScreen{
     if(tasks.some(task=>task.status==='stopped'&&task.outcome==='workspace_unresolvable'))parts.push(t('执行环境未就绪：按任务里的原因处理后再继续。'));
     if(tasks.some(task=>task.status==='stopped'&&task.stopReason==='工作区丢失或基线变更，任务已停靠'))parts.push(t('工作区已丢失：继续不会重建工作区，依赖它的任务会终止；请先恢复工作区，或创建修订 Run 重新执行。'));
     if(tasks.some(task=>task.status==='outcome_unknown'))parts.push(t('结果未知任务已核查，不再重发；继续可继续的分支。'));
-    if(tasks.some(task=>task.status==='failed'))parts.push(t('失败的任务不会重试，依赖它的分支会终止。'));
+    if(tasks.some(task=>task.status==='failed'))parts.push(t('失败的任务不会重试，依赖它的分支会终止；需要重跑时创建修订 Run，已完成的任务直接复用结果。'));
     return parts.join(' ')||t('继续会派发剩余可运行的任务。');
   }
   // 停靠任务引用、且当前处于下线状态的成员（去重）。
@@ -2403,6 +2403,7 @@ class TeamRunScreen{
     }
     // 修订 Run（§10.2 amend）：从当前 Run detail 预填三段流对话框，任何状态
     // 都可派生修订（典型时点是终态看完结果后决定下一步）。
+    if(status==='failed')box.append(this.node('span',t('失败的任务不会自动重试：创建修订 Run 会复用已完成任务的结果，只重跑失败与未执行的部分。'),'muted team-resume-hint'));
     box.append(this.button(t('创建修订 Run'),()=>this.openAmend()));
     if(this.actionNotice)box.append(this.node('span',this.actionNotice,'team-notice'));
     if(this.actionError)box.append(this.node('span',this.actionError,'error'));

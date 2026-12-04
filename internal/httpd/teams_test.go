@@ -4246,3 +4246,16 @@ func TestTeamRunNextActionPrefersUserDecisions(t *testing.T) {
 		t.Fatalf("已批准的提议不再等用户: %v", kind)
 	}
 }
+
+// 失败的 Run 不会自动重试：下一步直接指向修订 Run，原因用中文说明（不露机器前缀）。
+func TestTeamRunNextActionFailedPointsToRevision(t *testing.T) {
+	run := &team.Run{Status: team.RunFailed, StopReason: "任务 impl 失败"}
+	next := teamRunNextAction(&team.Team{}, run)
+	if next.MustGet("kind") != "revise" || next.MustGet("reason") != "任务 impl 失败" {
+		t.Fatalf("失败 Run 的下一步应指向修订: %v", next)
+	}
+	waiting := &team.Run{Status: team.RunWaitingInput, StopReason: "verify_failed（退出码 2）"}
+	if reason := teamRunNextAction(&team.Team{}, waiting).MustGet("reason"); reason != "验证未通过（退出码 2）" {
+		t.Fatalf("下一步原因应翻译机器前缀: %v", reason)
+	}
+}
