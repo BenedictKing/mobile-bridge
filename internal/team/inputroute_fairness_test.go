@@ -231,7 +231,7 @@ func TestQueueDispatchBudgetParksRouting(t *testing.T) {
 	if input.QueueStatus != InputWaitingInput || !strings.Contains(input.WaitingReason, "队列预算已用完") {
 		t.Fatalf("超预算应停靠并说明原因: %+v", input)
 	}
-	if !strings.Contains(input.WaitingReason, "queueDispatchBudget") {
+	if !strings.Contains(input.WaitingReason, "24 小时队列派发上限") {
 		t.Fatalf("停靠原因应给出调整入口: %s", input.WaitingReason)
 	}
 	// 调高预算后重泵恢复。

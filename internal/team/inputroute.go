@@ -106,7 +106,7 @@ func (s *Service) queueBudgetState(team *Team) (bool, string) {
 	if !oldest.IsZero() {
 		reset = "额度重置约 " + oldest.Add(queueDispatchWindow).Format("15:04")
 	}
-	return true, fmt.Sprintf("团队队列预算已用完（24 小时滚动上限 %d 次派发，当前 %d 次）：%s，或调整 queueDispatchBudget", budget, count, reset)
+	return true, fmt.Sprintf("团队队列预算已用完（24 小时滚动上限 %d 次派发，当前 %d 次）：%s，或在团队管理的「策略」里调整 24 小时队列派发上限", budget, count, reset)
 }
 
 // routeOneInput 推进单条输入：意图 → 创建/追加 → 确认。返回是否在本轮

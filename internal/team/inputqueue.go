@@ -77,7 +77,7 @@ var (
 	// cancelled 等），排队态操作（编辑/优先/取消）被拒绝（409）。
 	ErrInputNotQueued = errors.New("输入已进入路由或已取消，排队操作不可用")
 	// ErrQueueFull 表示待路由输入达到 MaxPendingInputs 上限（429）。
-	ErrQueueFull = errors.New("待处理输入已达上限，请等待路由或调整团队容量")
+	ErrQueueFull = errors.New("待处理输入已达上限，请等待路由，或在团队管理的「策略」里调整排队消息上限")
 )
 
 // DefaultMaxPendingInputs 是每 Team 待路由输入的默认上限（§3.2：独立于

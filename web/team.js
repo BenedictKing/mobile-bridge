@@ -32,6 +32,15 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
 const TEAM_STOP_REASON_PREFIXES={verify_failed:'验证未通过',budget_exhausted:'预算已用完'};
+/* 团队策略中可就地修改的数值项（服务端 teamPolicyIntFields 同口径的下限）。 */
+const TEAM_POLICY_FIELDS=[
+  {key:'budgetUnits',min:0,label:'预算',note:'按任务派发次数计量；0 表示只统计、不因预算暂停。'},
+  {key:'maxParallelTasks',min:1,label:'最大并行任务',note:'团队同时执行的任务数上限。'},
+  {key:'maxTasksPerRun',min:1,label:'单个 Run 任务上限',note:'达到上限后自动续做停止，需在团队聊天发送补充需求启动修订 Run。'},
+  {key:'maxActiveRuns',min:0,label:'同时活跃 Run 上限',note:'超出时新 Run 的任务排队等待；0 表示不限。'},
+  {key:'queueDispatchBudget',min:0,label:'24 小时队列派发上限',note:'用完后新消息停靠到额度重置；0 表示不限。'},
+  {key:'maxPendingInputs',min:0,label:'排队消息上限',note:'超出时拒绝新消息；0 表示不限。'},
+];
 function teamRunStopReasonText(run){
   // goal_loop: 前缀只供服务端识别续做语义（goal_feedback.go GoalLoopStopPrefix），不展示。
   const t=BridgeI18n.t,reason=String(run&&run.stopReason||'').replace(/^goal_loop: /,'');
@@ -1228,9 +1237,13 @@ class TeamsPanel{
     management.append(manageLabel);
     const manageActions=this.node('div',undefined,'team-actions team-management-actions');
     manageActions.append(runsBtn);
-    manageActions.append(this.button(t('预算'),()=>{
+    manageActions.append(this.button(t('策略'),()=>{
       if(this.policyEdit===team.id)this.policyEdit=null;
-      else{this.policyEdit=team.id;this.policyBudgetValue=typeof budget==='number'?String(budget):'0';}
+      else{
+        this.policyEdit=team.id;
+        this.policyDraft={autoDispatch:policy.autoDispatch===true};
+        for(const field of TEAM_POLICY_FIELDS)this.policyDraft[field.key]=String(policy[field.key]??field.min);
+      }
       this.render();
     }));
     manageActions.append(this.button(this.scheduleOpen.has(team.id)?t('收起定时'):t('定时运行'),()=>{
@@ -1277,32 +1290,48 @@ class TeamsPanel{
     }
     return box;
   }
-  /* ---- 预算策略编辑（§11.7）----
-     内联一行数字输入（照重命名的就地编辑惯例）：0=只统计（Run 不因预算停靠，
-     仍计数展示）；保存 PATCH {policy:{budgetUnits},version}——版本冲突等错误
-     经 send() 落面板顶部 this.error，与重命名先例一致。 */
+  /* ---- 团队策略编辑（§11.7）----
+     预算、并发、单 Run 任务上限、活跃 Run 上限、队列派发预算、排队消息上限与自动派发
+     都可就地修改（原先只有预算可改，界面提示却让用户「调整」其余几项）。保存只提交
+     有变化的字段：PATCH {policy:{...},version}，校验与版本冲突的中文错误由服务端透出。 */
   renderPolicyEdit(team){
     const t=BridgeI18n.t;
-    const box=this.node('div',undefined,'team-policy-edit');
-    const input=document.createElement('input');
-    input.type='number';input.min='0';input.step='1';
-    input.value=this.policyBudgetValue;
-    input.oninput=()=>{this.policyBudgetValue=input.value;};
-    const save=this.button(t('保存预算'),async()=>{
-      const value=Number(this.policyBudgetValue);
-      if(!Number.isInteger(value)||value<0){
-        this.notice='';this.error=t('预算需为不小于 0 的整数（0=只统计）。');
-        this.render();
-        return;
+    const policy=team.policy||{},draft=this.policyDraft||{};
+    const wrap=this.node('div',undefined,'team-policy-edit-wrap');
+    for(const field of TEAM_POLICY_FIELDS){
+      const row=this.node('label',undefined,'team-policy-edit');
+      const input=document.createElement('input');
+      input.type='number';input.min=String(field.min);input.step='1';
+      input.value=draft[field.key]??'';
+      input.oninput=()=>{draft[field.key]=input.value;};
+      row.append(this.node('span',t(field.label)),input);
+      wrap.append(row,this.node('p',t(field.note),'muted team-budget-note'));
+    }
+    const auto=this.node('label',undefined,'team-policy-edit');
+    const autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.checked=draft.autoDispatch===true;
+    autoInput.onchange=()=>{draft.autoDispatch=autoInput.checked;};
+    auto.append(autoInput,this.node('span',t('自动派发（关闭时主控提议的派发需逐条批准）')));
+    wrap.append(auto);
+    const save=this.button(t('保存策略'),async()=>{
+      const changes={};
+      for(const field of TEAM_POLICY_FIELDS){
+        const value=Number(draft[field.key]);
+        if(!Number.isInteger(value)||value<field.min){
+          this.notice='';this.error=t(field.label)+t('需为不小于 ')+field.min+t(' 的整数。');
+          this.render();
+          return;
+        }
+        if(value!==policy[field.key])changes[field.key]=value;
       }
-      const result=await this.send('PATCH','/api/teams/'+encodeURIComponent(team.id),{policy:{budgetUnits:value},version:team.version});
-      if(result){this.policyEdit=null;await this.notify(t('预算策略已保存。'));}
+      if(draft.autoDispatch!==(policy.autoDispatch===true))changes.autoDispatch=draft.autoDispatch===true;
+      if(!Object.keys(changes).length){this.policyEdit=null;this.render();return;}
+      const result=await this.send('PATCH','/api/teams/'+encodeURIComponent(team.id),{policy:changes,version:team.version});
+      if(result){this.policyEdit=null;await this.notify(t('团队策略已保存。'));}
     });
     const cancel=this.button(t('取消'),()=>{this.policyEdit=null;this.render();});
-    box.append(input,save,cancel);
-    const note=this.node('p',t('按任务派发次数计量；0 表示只统计、不因预算暂停。'),'muted team-budget-note');
-    const wrap=this.node('div',undefined,'team-policy-edit-wrap');
-    wrap.append(box,note);
+    const actions=this.node('div',undefined,'team-policy-edit');
+    actions.append(save,cancel);
+    wrap.append(actions);
     return wrap;
   }
   /* ---- 定时运行（§12 阶段四工作项 1 的配置入口）----

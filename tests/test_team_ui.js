@@ -172,6 +172,22 @@ test('unknown results offer recheck only when a task can be rechecked; machine p
   assert.equal(teamRunStopReasonText({stopReason:'verify_failed（退出码 7）'}),BridgeI18n.t('验证未通过')+'（退出码 7）');
   assert.ok(teamRunStopReasonText({stopReason:'budget_exhausted（已派发 3 / 上限 3）'}).startsWith(BridgeI18n.t('预算已用完')));
 });
+test('team policy editor exposes every adjustable limit and saves only changed fields',async()=>{
+  const panel=new TeamsPanel({root:new FakeNode('div'),request:async()=>({})});
+  const sent=[];panel.send=async(method,path,body)=>{sent.push({method,path,body});return{};};panel.notify=async()=>{};panel.render=()=>{};
+  const team={id:'t1',version:3,policy:{budgetUnits:0,maxParallelTasks:3,maxTasksPerRun:12,maxActiveRuns:2,queueDispatchBudget:48,maxPendingInputs:64,autoDispatch:true}};
+  panel.policyEdit='t1';panel.policyDraft={autoDispatch:true};
+  for(const key of ['budgetUnits','maxParallelTasks','maxTasksPerRun','maxActiveRuns','queueDispatchBudget','maxPendingInputs'])panel.policyDraft[key]=String(team.policy[key]);
+  const editor=panel.renderPolicyEdit(team);
+  assert.equal(editor.querySelectorAll('input').length,7,'六个数值项加自动派发开关');
+  panel.policyDraft.maxTasksPerRun='20';panel.policyDraft.autoDispatch=false;
+  const save=editor.querySelectorAll('button').find(button=>button.textContent===BridgeI18n.t('保存策略'));
+  await save.onclick();
+  assert.deepEqual(sent,[{method:'PATCH',path:'/api/teams/t1',body:{policy:{maxTasksPerRun:20,autoDispatch:false},version:3}}]);
+  panel.policyDraft.maxParallelTasks='0';
+  await save.onclick();
+  assert.equal(sent.length,1,'低于下限不提交');
+});
 test('requests that need the member chat are shown with a way to open it',()=>{
   const {renderTeamQuestionCard}=require('../web/team.js');
   const opened=[];

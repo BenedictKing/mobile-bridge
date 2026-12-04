@@ -1400,7 +1400,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		state.dispatchBlock = DispatchBlock{}
 		if len(releasedPlannedTasks(run)) > 0 {
 			state.dispatchBlock = DispatchBlock{Code: DispatchBlockActiveRuns,
-				Reason: fmt.Sprintf("团队同时活跃的 Run 已达上限 %d 个，其他 Run 的任务收尾后自动派发（可在团队设置调整活跃 Run 上限）", policy.MaxActiveRuns)}
+				Reason: fmt.Sprintf("团队同时活跃的 Run 已达上限 %d 个，其他 Run 的任务收尾后自动派发（可在团队管理的「策略」里调整同时活跃 Run 上限）", policy.MaxActiveRuns)}
 		}
 		s.mu.Unlock()
 		return true
