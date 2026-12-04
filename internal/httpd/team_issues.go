@@ -468,8 +468,12 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 		// 事项详情就地回答（POST questionRunId 的 decision），不必跳 Run 页。
 		questions := &jsoncompat.Array{}
 		for i := range viewRun.PendingQuestions {
-			if viewRun.PendingQuestions[i].Status == team.QuestionStatusOpen {
-				questions.Items = append(questions.Items, goalObject(viewRun.PendingQuestions[i]))
+			if question := viewRun.PendingQuestions[i]; question.Status == team.QuestionStatusOpen {
+				entry := goalObject(question).(*jsoncompat.Object)
+				if sessionID := team.QuestionSessionID(teamRow, latestRun, question.TaskID); sessionID != "" {
+					entry.Set("sessionId", sessionID)
+				}
+				questions.Items = append(questions.Items, entry)
 			}
 		}
 		if len(questions.Items) > 0 {

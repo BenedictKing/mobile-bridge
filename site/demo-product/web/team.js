@@ -200,12 +200,12 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
    state={busy,error,draft} 由调用方持有（帧重渲染不丢草稿与错误）；decide
    提交 decision 报文 response：选项类 {optionId}/{cancel:true}，输入类
    {action,content}。open 用 .approval 琥珀卡（需要你处理），已解决退成灰卡。 */
-function renderTeamQuestionCard(question,{state,decide,rerender}){
+function renderTeamQuestionCard(question,{state,decide,rerender,openSession}){
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const button=text=>{const n=node('button',text);n.type='button';return n;};
   const status=question.status||'open',open=status==='open';
   const card=node('section',undefined,open?'approval':'task-card');
-  if(open)card.append(node('h3',t(question.kind==='permission'?'需要你确认':'成员提问')));
+  if(open)card.append(node('h3',t(question.kind==='permission'?'需要你确认':question.kind==='session'?'需要到成员会话处理':'成员提问')));
   else{
     // 「问题已撤回」不复用聊天队列的「已撤回」键（那里指排队消息撤回）。
     const head=node('div',undefined,'task-head');
@@ -224,6 +224,13 @@ function renderTeamQuestionCard(question,{state,decide,rerender}){
   if(typeof question.version==='number')bits.push(t('版本：')+question.version);
   if(bits.length)card.append(node('p',bits.join(' · '),open?'muted':'task-meta'));
   if(!open)return card;
+  // 结构化表单类请求（Codex 补充输入、MCP 表单、计划实施等）只能在成员会话里
+  // 填写：展示并引导，打开成员会话由调用方提供（openSession）。
+  if(question.kind==='session'){
+    card.append(node('p',t('这个请求需要在成员会话里填写，处理后这里会自动消失。'),'muted'));
+    if(openSession){const go=button(t('打开成员会话'));go.className='secondary';go.onclick=()=>openSession(question);card.append(go);}
+    return card;
+  }
   const options=Array.isArray(question.options)?question.options:[];
   const actionsBox=node('div',undefined,'actions');
   if(options.length){
@@ -2595,7 +2602,13 @@ class TeamRunScreen{
   renderQuestionCard(question){
     const open=(question.status||'open')==='open';
     return renderTeamQuestionCard(question,{state:open?this.questionEntry(question):null,
-      decide:response=>this.submitDecision(question,response),rerender:()=>this.render()});
+      decide:response=>this.submitDecision(question,response),rerender:()=>this.render(),
+      openSession:()=>{
+        const task=this.findTask(question.taskId),member=task&&this.teamMember(task.memberId);
+        const sessionId=task&&teamTaskSessionId(task,this.detail,member);
+        if(!sessionId)return;
+        this.close();this.openChat&&this.openChat(sessionId,{teamId:this.teamId,runId:this.runId,taskId:task.id});
+      }});
   }
   submitDecision(question,response){
     const state=this.questionEntry(question);

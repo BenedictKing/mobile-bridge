@@ -3161,8 +3161,11 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 				continue
 			}
 			label := "回答成员提出的问题"
-			if question.Kind == team.QuestionKindPermission {
+			switch question.Kind {
+			case team.QuestionKindPermission:
 				label = "确认成员的权限请求"
+			case team.QuestionKindSession:
+				label = "到成员会话处理请求"
 			}
 			memberID := ""
 			for j := range run.Tasks {

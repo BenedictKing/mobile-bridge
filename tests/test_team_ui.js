@@ -128,6 +128,16 @@ test('a park caused by an offline member offers to bring the member back online'
   assert.deepEqual(calls[0].options,{method:'PATCH',body:{enabled:true,version:7}});
   assert.equal(screen.team.version,8);
 });
+test('requests that need the member chat are shown with a way to open it',()=>{
+  const {renderTeamQuestionCard}=require('../web/team.js');
+  const opened=[];
+  const question={questionId:'t1:8',taskId:'t1',kind:'session',summary:'Codex 需要补充输入',status:'open'};
+  const card=renderTeamQuestionCard(question,{state:{busy:false,error:'',draft:''},decide(){throw new Error('must not answer');},rerender(){},openSession:q=>opened.push(q.questionId)});
+  assert.match(text(card),/Handle in the member chat/);
+  const buttons=card.querySelectorAll('button');
+  assert.deepEqual(buttons.map(button=>button.textContent),['Open member chat']);
+  buttons[0].onclick();assert.deepEqual(opened,['t1:8']);
+});
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
   assert.equal(renderTeamGoalReview(feedbackOutcome({executionStatus:'cancelled',result:null})).hidden,true);

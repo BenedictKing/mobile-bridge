@@ -927,3 +927,76 @@ func TestRegisterQuestionConcurrentWithCancel(t *testing.T) {
 		}
 	}
 }
+
+// Codex 成员的请求：命令/文件/权限审批按 permission 登记（选项取
+// availableDecisions，回答翻译为 {decision}）；结构化表单与不支持的请求按
+// session 登记，只引导到成员会话。
+func TestCodexRequestsBecomeTeamQuestions(t *testing.T) {
+	entry := func(method string, supported bool, params map[string]any) *jsoncompat.Object {
+		object := jsoncompat.NewObject()
+		object.Set("id", jsoncompat.Num(7))
+		object.Set("method", method)
+		object.Set("supported", supported)
+		p := jsoncompat.NewObject()
+		for key, value := range params {
+			p.Set(key, value)
+		}
+		object.Set("params", p)
+		return object
+	}
+	decisions := &jsoncompat.Array{Items: []any{"accept", "acceptForSession", "decline"}}
+	command := questionEntry(entry(codexCommandApproval, true, map[string]any{
+		"command": "make deploy", "cwd": "/repo", "reason": "部署到预发", "availableDecisions": decisions}))
+	if command.kind != QuestionKindPermission || command.summary != "部署到预发" || !strings.Contains(command.detail, "make deploy") ||
+		!strings.Contains(command.detail, "/repo") || command.method != codexCommandApproval || len(command.options) != 3 ||
+		command.options[1].ID != "acceptForSession" {
+		t.Fatalf("命令审批应登记为带选项的 permission: %+v", command)
+	}
+	if file := questionEntry(entry(codexFileApproval, true, map[string]any{})); file.kind != QuestionKindPermission || len(file.options) != 3 {
+		t.Fatalf("文件审批缺省选项应为允许、拒绝、取消: %+v", file)
+	}
+	if unsupported := questionEntry(entry(codexCommandApproval, false, map[string]any{"message": "请在桌面 App 处理此请求"})); unsupported.kind != QuestionKindSession {
+		t.Fatalf("不支持的审批应引导到会话: %+v", unsupported)
+	}
+	if input := questionEntry(entry("item/tool/requestUserInput", true, map[string]any{})); input.kind != QuestionKindSession {
+		t.Fatalf("结构化输入应按 session 登记: %+v", input)
+	}
+	answer := jsoncompat.NewObject()
+	answer.Set("optionId", "acceptForSession")
+	if got := codexDecisionResponse(codexCommandApproval, answer); got.MustGet("decision") != "acceptForSession" {
+		t.Fatalf("Codex 回答应翻译为 decision: %v", got)
+	}
+	cancel := jsoncompat.NewObject()
+	cancel.Set("cancel", true)
+	if got := codexDecisionResponse(codexPermissionsApproval, cancel); got.MustGet("decision") != "decline" {
+		t.Fatalf("权限审批没有取消，应按拒绝回应: %v", got)
+	}
+	if got := codexDecisionResponse("acp/requestPermission", answer); got != answer {
+		t.Fatal("ACP 回答应原样透传")
+	}
+}
+
+// Codex 审批经团队界面回答：投递给成员会话的是 {decision}；session 类请求
+// 不能在团队界面回答。
+func TestAnswerCodexApprovalSendsDecision(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	approval := openQuestionOf("dev1", "7", 1)
+	approval.Kind, approval.Method = QuestionKindPermission, codexCommandApproval
+	form := openQuestionOf("dev1", "8", 1)
+	form.Kind, form.Method = QuestionKindSession, "item/tool/requestUserInput"
+	run.PendingQuestions = []PendingQuestion{approval, form}
+	h.saveQuestionRun(t, run)
+	if _, _, err := h.service.AnswerQuestion("run-q", "dev1:7", approval.Version, uuid.NewString(), optionResponse("accept")); err != nil {
+		t.Fatalf("Codex 审批回答失败: %v", err)
+	}
+	if call := h.respond.calls[0]; call.requestID != "7" || payloadString(jsonObjectToMap(call.response), "decision") != "accept" {
+		t.Fatalf("应投递 {decision:accept}: %+v", call)
+	}
+	if _, _, err := h.service.AnswerQuestion("run-q", "dev1:8", form.Version, uuid.NewString(), optionResponse("x")); !errors.Is(err, ErrQuestionInvalidResponse) {
+		t.Fatalf("session 类请求不得在团队界面回答: %v", err)
+	}
+	if h.respond.count() != 1 {
+		t.Fatalf("session 类请求不得投递: %d", h.respond.count())
+	}
+}

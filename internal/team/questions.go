@@ -136,36 +136,130 @@ func countOpenQuestions(run *Run, taskID string) int {
 	return count
 }
 
-// questionEntry 从快照 requests 条目提取问题形态（纯函数）：AskUserQuestion
-// 提问卡（method=acp/requestPermission 且 params.question==true，acpview
-// view.go AddPermission 的标记）、输入卡（method=acp/requestInput）与普通
-// 权限卡（工具调用、计划审批，kind=permission，登记时机由 permissionReady
-// 门控）。返回 (kind, summary, detail, options)。
-func questionEntry(entry *jsoncompat.Object) (kind, summary, detail string, options []QuestionOption) {
+// questionEntry 从快照 requests 条目提取问题形态（纯函数）：ACP 的提问卡
+// （acp/requestPermission 且 params.question==true）、输入卡（acp/requestInput）
+// 与普通权限卡（工具调用、计划审批，kind=permission，登记时机由 permissionReady
+// 门控）；Codex 的命令/文件/权限审批同样按 permission 登记（选项取
+// availableDecisions），其余 Codex 结构化请求按 session 登记，引导到成员会话。
+func questionEntry(entry *jsoncompat.Object) memberRequest {
 	if entry == nil {
-		return "", "", "", nil
+		return memberRequest{}
 	}
 	method, _ := entry.MustGet("method").(string)
 	params, _ := entry.MustGet("params").(*jsoncompat.Object)
 	if params == nil {
-		return "", "", "", nil
+		return memberRequest{}
 	}
+	text := func(key string) string { value, _ := params.MustGet(key).(string); return strings.TrimSpace(value) }
+	request := memberRequest{method: method}
 	switch method {
 	case "acp/requestPermission":
-		text, _ := params.MustGet("text").(string)
-		title, _ := params.MustGet("title").(string)
 		if question, _ := params.MustGet("question").(bool); question {
-			return QuestionKindQuestion, firstNonEmpty(strings.TrimSpace(text), title), "", questionOptions(params)
+			request.kind, request.summary, request.options = QuestionKindQuestion, firstNonEmpty(text("text"), text("title")), questionOptions(params)
+			return request
 		}
-		command, _ := params.MustGet("command").(string)
-		plan, _ := params.MustGet("planContent").(string)
-		detail = firstNonEmpty(strings.TrimSpace(plan), strings.TrimSpace(text), strings.TrimSpace(command))
-		return QuestionKindPermission, firstNonEmpty(strings.TrimSpace(title), strings.TrimSpace(command), "成员请求权限"), detail, questionOptions(params)
+		request.kind, request.options = QuestionKindPermission, questionOptions(params)
+		request.summary = firstNonEmpty(text("title"), text("command"), "成员请求权限")
+		request.detail = firstNonEmpty(text("planContent"), text("text"), text("command"))
 	case "acp/requestInput":
-		message, _ := params.MustGet("message").(string)
-		return QuestionKindInput, strings.TrimSpace(message), "", nil
+		request.kind, request.summary = QuestionKindInput, text("message")
+	case codexCommandApproval, codexFileApproval, codexPermissionsApproval:
+		if supported, _ := entry.MustGet("supported").(bool); !supported {
+			request.kind, request.summary = QuestionKindSession, firstNonEmpty(text("message"), "请在成员会话处理此请求")
+			return request
+		}
+		request.kind, request.options = QuestionKindPermission, codexDecisionOptions(method, params)
+		switch method {
+		case codexCommandApproval:
+			request.summary = firstNonEmpty(text("reason"), "允许运行此命令？")
+			request.detail = strings.TrimSpace(jsoncompat.PyStr(params.MustGet("command")))
+			if cwd := text("cwd"); cwd != "" {
+				request.detail += "\n工作目录：" + cwd
+			}
+		case codexFileApproval:
+			request.summary = firstNonEmpty(text("reason"), "允许修改文件？")
+			request.detail = string(jsoncompat.EncodeCompact(params.MustGet("changes")))
+		default:
+			request.summary = firstNonEmpty(text("reason"), "允许本轮权限？")
+			request.detail = string(jsoncompat.EncodeCompact(params.MustGet("permissions")))
+		}
+	default:
+		if strings.HasPrefix(method, "item/") || strings.HasPrefix(method, "tool/") ||
+			strings.HasPrefix(method, "mcpServer/") || strings.HasPrefix(method, "bridge/") {
+			request.kind = QuestionKindSession
+			request.summary = firstNonEmpty(text("message"), text("planContent"), "成员请求你在会话里处理："+method)
+		}
 	}
-	return "", "", "", nil
+	return request
+}
+
+// QuestionSessionID 返回问题来源任务实际运行的成员会话（执行线程会话优先，
+// 回落成员原会话），供界面「打开成员会话」直达；解析不到返回空串。
+func QuestionSessionID(team *Team, run *Run, taskID string) string {
+	task := findTaskIn(run, taskID)
+	if task == nil {
+		return ""
+	}
+	return taskProviderSessionID(run, task, memberOf(team, task.MemberID))
+}
+
+// memberRequest 是会话请求卡提取出的问题形态（kind 为空表示不登记）。
+type memberRequest struct {
+	kind, summary, detail, method string
+	options                       []QuestionOption
+}
+
+// Codex 审批请求方法：回答报文是 {decision}，不是 ACP 的 {optionId}。
+const (
+	codexCommandApproval     = "item/commandExecution/requestApproval"
+	codexFileApproval        = "item/fileChange/requestApproval"
+	codexPermissionsApproval = "item/permissions/requestApproval"
+)
+
+// codexDecisionOptions 把 Codex 的 availableDecisions 映射为可点选项；未声明时
+// 与手机端一致：命令/文件审批给允许、拒绝、取消，权限审批给允许、拒绝。
+func codexDecisionOptions(method string, params *jsoncompat.Object) []QuestionOption {
+	labels := map[string]string{"accept": "本次允许", "acceptForSession": "本会话允许", "decline": "拒绝", "cancel": "取消"}
+	decisions := []string{"accept", "decline", "cancel"}
+	if method == codexPermissionsApproval {
+		decisions = []string{"accept", "decline"}
+	}
+	if list, _ := params.MustGet("availableDecisions").(*jsoncompat.Array); list != nil {
+		decisions = decisions[:0:0]
+		for _, item := range list.Items {
+			if decision, _ := item.(string); labels[decision] != "" {
+				decisions = append(decisions, decision)
+			}
+		}
+	}
+	options := make([]QuestionOption, 0, len(decisions))
+	for _, decision := range decisions {
+		options = append(options, QuestionOption{ID: decision, Label: labels[decision]})
+	}
+	return options
+}
+
+// codexDecisionResponse 把团队界面的通用回答（{optionId} 或 {cancel:true}）翻译
+// 为 Codex 审批报文 {decision}；非 Codex 审批原样返回。
+func codexDecisionResponse(method string, response *jsoncompat.Object) *jsoncompat.Object {
+	switch method {
+	case codexCommandApproval, codexFileApproval, codexPermissionsApproval:
+	default:
+		return response
+	}
+	decision, _ := response.MustGet("optionId").(string)
+	if cancel, _ := response.MustGet("cancel").(bool); cancel {
+		decision = "cancel"
+		if method == codexPermissionsApproval {
+			decision = "decline"
+		}
+	}
+	if decision == "" {
+		return response
+	}
+	translated := jsoncompat.NewObject()
+	translated.Set("decision", decision)
+	return translated
 }
 
 // permissionReady 报告普通权限卡是否该登记（纯函数）：Jev 已给出评估且不在
@@ -219,12 +313,13 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 			if !ok {
 				continue
 			}
-			requestID, _ := entry.MustGet("id").(string)
-			if requestID == "" {
+			// Codex 请求 ID 可能是数字：与桥接层 Respond 的匹配口径（PyStr）一致。
+			requestID := jsoncompat.PyStr(entry.MustGet("id"))
+			if requestID == "" || requestID == "None" {
 				continue
 			}
-			kind, summary, detail, options := questionEntry(entry)
-			if kind == "" {
+			request := questionEntry(entry)
+			if request.kind == "" {
 				continue
 			}
 			questionID := QuestionIDOf(dispatch.taskID, requestID)
@@ -240,10 +335,10 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 			if task == nil || terminalTask(task.Status) {
 				return
 			}
-			if kind == QuestionKindPermission && !permissionReady(entry, state.questionFirstSeen(questionID, now), now) {
+			if request.kind == QuestionKindPermission && !permissionReady(entry, state.questionFirstSeen(questionID, now), now) {
 				continue
 			}
-			s.registerQuestion(state, state.runID, dispatch.taskID, questionID, kind, summary, detail, options)
+			s.registerQuestion(state, state.runID, dispatch.taskID, questionID, request)
 		}
 	}
 	state.forgetQuestionsSeen(live)
@@ -287,7 +382,8 @@ func (state *runState) forgetQuestionsSeen(live map[string]bool) {
 // （幂等键预扫描防重）+ 快照 append（Status=open、Version=登记时 Run 快照版本）。
 // 同 Task 未决达 maxOpenQuestionsPerTask 不登记、留日志；任务保持 running、Run
 // 不强制 waiting_input（独立分支继续）。
-func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, kind, summary, detail string, options []QuestionOption) {
+func (s *Service) registerQuestion(state *runState, runID, taskID, questionID string, request memberRequest) {
+	kind, summary, detail, options := request.kind, request.summary, request.detail, request.options
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	recorded := s.recordedActionKeys(runID)
@@ -312,6 +408,7 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, k
 			Kind:       kind,
 			Summary:    truncateRunes(strings.TrimSpace(summary), questionSummaryRunes),
 			Detail:     truncateRunes(strings.TrimSpace(detail), questionDetailRunes),
+			Method:     request.method,
 			Options:    options,
 			Status:     QuestionStatusOpen,
 			OpenedAt:   time.Now(),
@@ -330,6 +427,9 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID, k
 		}
 		if question.Detail != "" {
 			payload["detail"] = question.Detail
+		}
+		if question.Method != "" {
+			payload["method"] = question.Method
 		}
 		if len(options) > 0 {
 			items := make([]any, 0, len(options))
@@ -516,7 +616,10 @@ func (s *Service) AnswerQuestion(runID, questionID string, version uint64, decis
 	if session == nil {
 		return nil, false, fmt.Errorf("成员会话不可达，回答未送达（问题保持待回答）: %w", resolveErr)
 	}
-	if err := s.respondAgent(session, RequestIDOf(questionID), response); err != nil {
+	if question.Kind == QuestionKindSession {
+		return nil, false, fmt.Errorf("%w: 该请求需要在成员会话里处理", ErrQuestionInvalidResponse)
+	}
+	if err := s.respondAgent(session, RequestIDOf(questionID), codexDecisionResponse(question.Method, response)); err != nil {
 		expired, invalid := classifyRespondError(err)
 		switch {
 		case expired:

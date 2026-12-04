@@ -772,6 +772,9 @@ class TeamCanvasController{
       for(const question of issue.pendingQuestions){
         const state=this.questionState(question);
         section.append(renderTeamQuestionCard(question,{state,rerender:()=>this.renderDetail(this.detailIssue||issue,true),
+          openSession:question.sessionId&&this.openSession?()=>{
+            this.closeDetail();this.openSession(question.sessionId,{teamId:teamID,runId:issue.questionRunId,taskId:question.taskId});
+          }:undefined,
           decide:async response=>{
             if(state.busy)return;
             state.busy=true;state.error='';this.renderDetail(this.detailIssue||issue,true);

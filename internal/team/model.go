@@ -611,6 +611,9 @@ const (
 	// QuestionKindPermission 是普通权限卡（工具调用、计划审批）：Jev 已评估但
 	// 未放行，或挂起超过宽限期仍无人处理时登记，让用户在团队界面确认。
 	QuestionKindPermission = "permission"
+	// QuestionKindSession 是只能在成员会话里处理的请求（Codex 补充输入、MCP
+	// 表单、计划实施等结构化表单）：团队界面展示并引导到成员会话，不就地回答。
+	QuestionKindSession = "session"
 )
 
 // PendingQuestion 状态取值（§5.4）：open 已登记待回答；answered 已按
@@ -643,7 +646,10 @@ type PendingQuestion struct {
 	Kind       string `json:"kind"`
 	Summary    string `json:"summary"`
 	// Detail 是确认所需的有界上下文（权限卡的命令或待审批的计划正文）。
-	Detail   string           `json:"detail,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Method 是会话侧请求方法；Codex 审批据此把 {optionId} 回答翻译为
+	// {decision}（codexDecisionResponse）。
+	Method   string           `json:"method,omitempty"`
 	Options  []QuestionOption `json:"options,omitempty"`
 	Status   string           `json:"status"`
 	OpenedAt time.Time        `json:"openedAt"`
@@ -1005,6 +1011,9 @@ func (q *PendingQuestion) jsonObject() *jsoncompat.Object {
 	object.Set("summary", q.Summary)
 	if q.Detail != "" {
 		object.Set("detail", q.Detail)
+	}
+	if q.Method != "" {
+		object.Set("method", q.Method)
 	}
 	if len(q.Options) > 0 {
 		options := &jsoncompat.Array{}

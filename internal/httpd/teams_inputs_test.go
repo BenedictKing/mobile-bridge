@@ -722,6 +722,7 @@ func TestTeamIssueProjectionSurfacesPendingRequests(t *testing.T) {
 				QuestionID string `json:"questionId"`
 				Kind       string `json:"kind"`
 				Detail     string `json:"detail"`
+				SessionID  string `json:"sessionId"`
 			} `json:"pendingQuestions"`
 			NextAction struct {
 				Kind string `json:"kind"`
@@ -736,6 +737,7 @@ func TestTeamIssueProjectionSurfacesPendingRequests(t *testing.T) {
 		case "乙事项":
 			if issue.Status != "waiting" || issue.QuestionRunID != runID || len(issue.PendingQuestions) != 1 ||
 				issue.PendingQuestions[0].Kind != team.QuestionKindPermission || issue.PendingQuestions[0].Detail != "make deploy" ||
+				issue.PendingQuestions[0].SessionID == "" ||
 				issue.NextAction.Kind != "answer" {
 				t.Fatalf("乙事项应直出待确认请求: %+v", issue)
 			}

@@ -738,6 +738,7 @@ func applyJournalEventToRun(run *Run, event *Event) {
 					Kind:       payloadString(event.Payload, "kind"),
 					Summary:    payloadString(event.Payload, "summary"),
 					Detail:     payloadString(event.Payload, "detail"),
+					Method:     payloadString(event.Payload, "method"),
 					Options:    payloadQuestionOptions(event.Payload),
 					Status:     QuestionStatusOpen,
 					OpenedAt:   event.CreatedAt,
