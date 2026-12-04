@@ -122,7 +122,7 @@
 - **planned / ready**
   - 依赖未完成 → 原地等待；依赖终止 → stopped「依赖分支已终止」
   - 成员忙、并发满、AIMD 冷却、写锁被占 → 本轮跳过
-  - exclusive 写锁且成员 cwd 解析不到 → **永远不派发、不报错**，只在 stall 归因里写 `ready_blocked`，直到 Run 超时（7200s）⚠
+  - exclusive 写锁且成员 cwd 解析不到 → 不派发，直到 Run 超时（7200s）；~~不报错~~ 下一步已说明原因 ✓ `d64773a1`
   - 派发时出现确定性错误（成员不存在、内容超长、worktree 绑定失败）→ failed；成员下线 → stopped（可以重新上线）
 - **dispatching**
   - 出现 turn → running；队列显示 failed → 按失败分类处理；被移出队列 → stopped
@@ -326,7 +326,7 @@
 | 4 | ~~自动派发关闭 + 无规划 → 提议当轮作废、Run 判为 completed，一个什么都没执行的 Run 可以被「确认符合要求」~~ **已修 `4c00a2f5`**：停靠等批准或拒绝，决定后自动续跑 | `actions.go:1738-1761`，`goal_outcome.go:431-440` | 已核（刻意设计带来的副作用） |
 | 5 | ~~Swarm 没通过的 Run，超时后被收尾为 completed，并发出完成通知~~ **已修 `4c00a2f5`**：超时停靠说明原因；resume 也不再直接收尾 | `runner.go:2588-2590` | 已核 |
 | 6 | ~~在验证闸门窗口里暂停再继续 → 退出码非 0 也会被收尾成 completed~~ **已修 `4c00a2f5`**：未通过的结果不在闸门态时清掉重验；verify_failed 停靠后追加任务的同类路径一并覆盖 | `runner.go:3971`，`verify.go:362`，`runner.go:1494` | 已核（时序推导） |
-| 7 | 有未回答问题时成员会话失联 → 任务和 Run 都不会超时，写锁也不释放，波及同一 cwd 的其他 Run | `runner.go:2288,2532`，`questions.go:617` | 3 个代理交叉印证 |
+| 7 | ~~有未回答问题时成员会话失联 → 任务和 Run 都不会超时，写锁也不释放，波及同一 cwd 的其他 Run~~ **已修 `d64773a1`**：任务超时线到达且会话不可达时撤回问题、记结果未知并释放写锁（taskTimeoutSecs≤0 时仍无兜底） | `runner.go:2288,2532`，`questions.go:617` | 3 个代理交叉印证 |
 | 8 | `teams.json` 条目解析失败 → 团队静默消失，下次保存还会覆盖原文件 | `store.go:94-108,141-160` | 代理 |
 
 ### P1：界面引导和后端行为不一致，用户不知道下一步
@@ -339,7 +339,7 @@
 | 13 | ~~结果卡：非 completed 状态下原因文案自相矛盾；failed / stopped 不能关闭追踪~~ **已修 `f21be8cd`**；「只能确认符合」是刻意设计（`f90112dc`：问题回团队聊天补充），保留 | `goal_outcome.go:400,505`，`team.js:143,177` |
 | 14 | ~~审查结论过期（stale）后没有重新审查的路径~~ **已修 `f21be8cd`**（部分）：主控 complete 被拒时附具体原因并要求重新派发审查，结果卡显示原因；无规划 Run 结束后仍需在聊天发起修订 | `runner.go:2797-2825` |
 | 15 | Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口 | `issueproposal.go:234`，`team-canvas.js:592` |
-| 16 | maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned | `runner.go:1391,803`，`scheduler.go:221` |
+| 16 | ~~maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned~~ **已修 `d64773a1`**（可见性）：下一步说明阻塞原因，工作目录解析不到给 configure；仍不自动失败 | `runner.go:1391,803`，`scheduler.go:221` |
 | 17 | 因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动 | `conversation.go:94-97` |
 | 18 | ~~队列面板把可以取消、可以选择归属的停靠消息误报成「排队操作不可用」~~ **已修 `80aabd5c`** | `team-chat.js:352-360` |
 
