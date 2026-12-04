@@ -738,7 +738,17 @@ class TeamCanvasController{
     if(this.detailRun){this.syncLivePanel(issue);if(this.livePanel)body.append(this.liveRoot);}else this.livePanel?.close();
     this.livePanel?.restoreFocus(focus);
     if(issue.outcome&&issue.reviewRunId&&typeof renderTeamGoalReview==='function'){
-      body.append(renderTeamGoalReview(issue.outcome));
+      const teamID=this.current.id,issueID=issue.id;
+      body.append(renderTeamGoalReview(issue.outcome,{runVersion:issue.reviewRunVersion,
+        submit:payload=>this.request('/api/teams/'+encodeURIComponent(teamID)+'/runs/'+encodeURIComponent(issue.reviewRunId)+'/goal-review',{method:'POST',body:payload}),
+        updated:async()=>{
+          if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
+          try{const fresh=await this.request('/api/teams/'+encodeURIComponent(teamID)+'/issues/'+encodeURIComponent(issueID));
+            if(this.current?.id!==teamID||this.detailIssue?.id!==issueID)return;
+            this.detailIssue=fresh;this.renderDetail(fresh,true);await this.refresh(true);
+          }catch(error){document.getElementById('team-canvas-detail-error').textContent=error.message;}
+        },
+        feedback:()=>this.askIssueFeedback(issue)}));
     }
     body.append(this.detailSection('最近回音',[
       issue.lastUpdate?.summary||this.t('暂无最近回音'),
@@ -827,6 +837,15 @@ class TeamCanvasController{
   detailSection(title,rows){
     const section=this.node('section',undefined,'team-canvas-detail-section');section.append(this.node('h3',this.t(title)));
     for(const row of rows)section.append(this.node('p',row));return section;
+  }
+  // 「还有问题」：关闭详情并把团队聊天输入框预填事项标题，补充需求由主控归集到原事项。
+  askIssueFeedback(issue){
+    this.closeDetail();
+    const input=document.getElementById('message');if(!input)return;
+    const prefix=this.t('关于事项')+'「'+(issue.title||this.shortID(issue.id))+'」'+this.t('还有问题：');
+    if(!input.value.startsWith(prefix))input.value=prefix+input.value;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.focus();input.setSelectionRange(input.value.length,input.value.length);
   }
   closeDetail(){
     if(!this.detail)return;

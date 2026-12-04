@@ -115,3 +115,44 @@ func TestIssueGoalEvidenceIgnoresOtherIssueBranches(t *testing.T) {
 		t.Fatalf("回退到共享输出时应显式标注: %+v", outShared.Result)
 	}
 }
+
+// 共享 Run 中事项 A 的任务已全部完成、事项 B 仍在执行：A 的视角应视为本轮
+// 已结束并可核对结果，B 保持执行中；Run 本身的状态不受影响。
+func TestRunForIssueSettlesFinishedIssueInSharedRun(t *testing.T) {
+	teamRow := reviewTestTeam()
+	issueA, issueB := &Issue{ID: "issue-a", TeamID: teamRow.ID}, &Issue{ID: "issue-b", TeamID: teamRow.ID}
+	input := &TeamInput{ID: "input", TeamID: teamRow.ID, Revision: 1, RunIDs: []string{"run"}, IssueLinks: []IssueInputLink{
+		{IssueID: issueA.ID, InputID: "input", Revision: 1, SourceStart: 0, SourceEnd: 4},
+		{IssueID: issueB.ID, InputID: "input", Revision: 1, SourceStart: 4, SourceEnd: 8},
+	}, WorkItems: []WorkItem{
+		{ID: "item-a", RunID: "run", SourceRevision: 1, SourceStart: 0, SourceEnd: 4, TaskIDs: []string{"impl-a"}},
+		{ID: "item-b", RunID: "run", SourceRevision: 1, SourceStart: 4, SourceEnd: 8, TaskIDs: []string{"impl-b"}},
+	}}
+	run := &Run{ID: "run", TeamID: teamRow.ID, Status: RunDispatching, Tasks: []Task{
+		{ID: "control", MemberID: "lead", ExecutionContext: ExecutionContextLeadControl, Status: TaskRunning},
+		{ID: "impl-a", MemberID: "dev", Status: TaskCompleted, Result: "事项 A 结果"},
+		{ID: "impl-b", MemberID: "dev", Status: TaskRunning},
+	}}
+	inputs := []*TeamInput{input}
+	scopedA, _ := RunForIssue(issueA, run, inputs)
+	if scopedA.Status != RunCompleted || run.Status != RunDispatching {
+		t.Fatalf("事项 A 应视为本轮已结束且不改动原 Run: scoped=%s run=%s", scopedA.Status, run.Status)
+	}
+	scopeA := NewGoalScope(issueA.ID, "事项 A")
+	if out := EvaluateIssueGoal(issueA, run, inputs, teamRow, scopeA, nil); !out.CanConfirm || out.Status != "pending_confirmation" {
+		t.Fatalf("事项 A 应可确认结果: %+v", out)
+	}
+	if scopedB, _ := RunForIssue(issueB, run, inputs); scopedB.Status != RunDispatching {
+		t.Fatalf("事项 B 仍在执行: %s", scopedB.Status)
+	}
+
+	run.PendingQuestions = []PendingQuestion{{TaskID: "impl-a", Status: QuestionStatusOpen}}
+	if scoped, _ := RunForIssue(issueA, run, inputs); scoped.Status != RunDispatching {
+		t.Fatalf("事项 A 有开放问题时不能视为结束: %s", scoped.Status)
+	}
+	run.PendingQuestions = nil
+	run.Status = RunReducing
+	if scoped, _ := RunForIssue(issueA, run, inputs); scoped.Status != RunReducing {
+		t.Fatalf("验证闸门由 Run 级统一决定: %s", scoped.Status)
+	}
+}

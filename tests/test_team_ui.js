@@ -52,20 +52,31 @@ function find(node,cls){const rows=[];const visit=current=>{if(String(current.cl
 function text(node){return node.textContent+node.children.map(text).join('');}
 function feedbackOutcome(overrides={}){
   return{scope:{id:'run',hash:'scope'},evidenceHash:'evidence',executionStatus:'completed',status:'pending_confirmation',label:'结果待确认',reason:'查看结果',canConfirm:true,
-    result:{text:'回答已经给出'},contract:{revision:1,verify:{requirement:'auto',status:'not_configured'},review:{requirement:'auto',status:'not_configured'}},...overrides};
+    result:{text:'回答已经给出'},contract:{revision:1,criteria:[{id:'original',text:'原始要求',state:'unknown'}],verify:{requirement:'auto',status:'not_configured'},review:{requirement:'auto',status:'not_configured'}},...overrides};
 }
-test('goal results are read-only and send supplementary requirements through chat',()=>{
+test('finished goals offer a one-click confirmation; supplements still go through chat',async()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
   for(const scope of [{id:'run',hash:'scope'},{id:'issue-a',hash:'scope'}]){
     for(const executionStatus of ['completed','dispatching','waiting_input','failed','cancelled']){
-      const sent=[],drafts=new Map();
-      const panel=renderTeamGoalReview(feedbackOutcome({scope,executionStatus}),{drafts,submit:body=>sent.push(body)});
+      const sent=[];let feedback=0;
+      const panel=renderTeamGoalReview(feedbackOutcome({scope,executionStatus}),{runVersion:7,submit:async body=>{sent.push(body);return{};},feedback:()=>feedback++});
       assert.match(text(panel),/回答已经给出/);
       assert.match(text(panel),/Send additional requirements in team chat/);
-      for(const tag of ['textarea','select','button','fieldset'])assert.equal(panel.querySelectorAll(tag).length,0,tag+' form must be removed');
-      assert.equal(drafts.size,0);assert.equal(sent.length,0);
+      for(const tag of ['textarea','select','fieldset'])assert.equal(panel.querySelectorAll(tag).length,0,tag+' form must stay removed');
+      const buttons=panel.querySelectorAll('button');
+      if(executionStatus!=='completed'){assert.equal(buttons.length,0);continue;}
+      assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues']);
+      await buttons[0].listeners.click();
+      assert.equal(sent.length,1);
+      assert.deepEqual({...sent[0],id:undefined},{action:'assess',version:7,goalRevision:1,scopeId:scope.id,scopeHash:'scope',evidenceHash:'evidence',reason:'',states:{original:'met'},id:undefined});
+      assert.match(sent[0].id,/^[0-9a-f-]{36}$/);
+      buttons[1].listeners.click();assert.equal(feedback,1);
     }
   }
+  const blocked=renderTeamGoalReview(feedbackOutcome({canConfirm:false}),{submit:async()=>({})});
+  assert.equal(blocked.querySelectorAll('button')[0].disabled,true);
+  assert.equal(renderTeamGoalReview(feedbackOutcome({status:'satisfied'}),{submit:async()=>({})}).querySelectorAll('button').length,0);
+  assert.equal(renderTeamGoalReview(feedbackOutcome()).querySelectorAll('button').length,0,'read-only without submit');
 });
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');

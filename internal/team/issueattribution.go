@@ -192,5 +192,47 @@ func RunForIssue(issue *Issue, run *Run, inputs []*TeamInput) (*Run, TaskAttribu
 			scoped.PendingQuestions = append(scoped.PendingQuestions, *question.Clone())
 		}
 	}
+	if issueExecutionSettled(run, scoped, attribution) {
+		scoped.Status, scoped.StopReason = RunCompleted, ""
+	}
 	return scoped, attribution
+}
+
+// issueExecutionSettled 报告共享 Run 中本事项的执行是否已收尾：归属可判定、
+// 事项自有任务全部正常完成、共享任务无失败或待核查，且没有待决动作与开放
+// 问题。成立时事项视角按「本轮执行已结束」核对结果——其它事项分支仍在运行
+// 不应拖住本事项。验证闸门（reducing）与等待/终态由 Run 级状态统一决定。
+func issueExecutionSettled(run, scoped *Run, attribution TaskAttribution) bool {
+	switch run.Status {
+	case RunCreated, RunPlanning, RunDispatching, RunCollecting:
+	default:
+		return false
+	}
+	if !attribution.Known || len(attribution.TaskIDs) == 0 {
+		return false
+	}
+	owned := map[string]bool{}
+	for _, taskID := range attribution.TaskIDs {
+		owned[taskID] = true
+	}
+	for i := range scoped.Tasks {
+		task := &scoped.Tasks[i]
+		switch {
+		case owned[task.ID] && task.Status != TaskCompleted:
+			return false
+		case task.Status == TaskFailed || task.Status == TaskOutcomeUnknown || task.Status == TaskStopped:
+			return false
+		}
+	}
+	for _, action := range scoped.PendingActions {
+		if action.Status == ActionStatusProposed {
+			return false
+		}
+	}
+	for _, question := range scoped.PendingQuestions {
+		if question.Status == QuestionStatusOpen {
+			return false
+		}
+	}
+	return true
 }

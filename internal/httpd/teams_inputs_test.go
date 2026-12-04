@@ -428,11 +428,11 @@ func TestTeamIssueDeleteRejectsSharedActiveRun(t *testing.T) {
 	}
 }
 
-func TestTeamIssueProgressUsesAttributedTasks(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", true)
-	teamID, _ := env.createTeam(t)
-	input, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID,
-		"dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee07", "甲乙", nil, "policy", 64, true)
+// seedSharedIssueRun 建立「一条输入拆成甲、乙两个事项，路由到同一个 Run
+// （任务 item-a / item-b）」的夹具，返回 Run ID。
+func seedSharedIssueRun(t *testing.T, env *teamTestEnv, teamID, inputID, status string, tasks []team.Task) string {
+	t.Helper()
+	input, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID, inputID, "甲乙", nil, "policy", 64, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,13 +459,20 @@ func TestTeamIssueProgressUsesAttributedTasks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	run := &team.Run{ID: input.ID, TeamID: teamID, Goal: input.Text, Status: team.RunWaitingInput, Tasks: []team.Task{
-		{ID: "item-a", MemberID: "lead", Status: team.TaskCompleted, Result: "甲完成"},
-		{ID: "item-b", MemberID: "lead", Status: team.TaskPlanned},
-	}}
+	run := &team.Run{ID: input.ID, TeamID: teamID, Goal: input.Text, Status: status, Tasks: tasks}
 	if err = env.store.SaveRun(run); err != nil {
 		t.Fatal(err)
 	}
+	return run.ID
+}
+
+func TestTeamIssueProgressUsesAttributedTasks(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	seedSharedIssueRun(t, env, teamID, "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee07", team.RunWaitingInput, []team.Task{
+		{ID: "item-a", MemberID: "lead", Status: team.TaskCompleted, Result: "甲完成"},
+		{ID: "item-b", MemberID: "lead", Status: team.TaskPlanned},
+	})
 	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/issues", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("Issue list failed: %d %s", response.Code, response.Body.String())
@@ -481,13 +488,65 @@ func TestTeamIssueProgressUsesAttributedTasks(t *testing.T) {
 			} `json:"progress"`
 		} `json:"issues"`
 	}
-	if err = json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Issues) != 2 || !result.Issues[0].Progress.Known || !result.Issues[1].Progress.Known ||
 		result.Issues[0].Progress.Total != 1 || result.Issues[0].Progress.Completed != 1 ||
 		result.Issues[1].Progress.Total != 1 || result.Issues[1].Progress.Completed != 0 {
 		t.Fatalf("共享 Run 应分别计算事项进度: %+v", result.Issues)
+	}
+}
+
+// 共享 Run 中甲已完成、乙仍在执行：甲的卡片不能借用乙的负责人、回音与
+// 「等待完成当前任务」，且应进入结果核对；乙保持执行中并显示自己的负责人。
+func TestTeamIssueProjectionScopesSharedRun(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	seedSharedIssueRun(t, env, teamID, "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee08", team.RunDispatching, []team.Task{
+		{ID: "item-a", MemberID: "lead", Status: team.TaskCompleted, Result: "甲完成"},
+		{ID: "item-b", MemberID: "lead", Status: team.TaskRunning},
+	})
+	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/issues", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("Issue list failed: %d %s", response.Code, response.Body.String())
+	}
+	type owner struct {
+		TaskID string `json:"taskId"`
+	}
+	var result struct {
+		Issues []struct {
+			Title           string `json:"title"`
+			Status          string `json:"status"`
+			ExecutionStatus string `json:"executionStatus"`
+			CurrentOwner    *owner `json:"currentOwner"`
+			LastOwner       *owner `json:"lastOwner"`
+			NextAction      struct {
+				Kind string `json:"kind"`
+			} `json:"nextAction"`
+			Outcome struct {
+				CanConfirm bool `json:"canConfirm"`
+			} `json:"outcome"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Issues) != 2 {
+		t.Fatalf("应有两个事项: %s", response.Body.String())
+	}
+	byTitle := map[string]int{}
+	for i, issue := range result.Issues {
+		byTitle[issue.Title] = i
+	}
+	done, running := result.Issues[byTitle["甲事项"]], result.Issues[byTitle["乙事项"]]
+	if done.ExecutionStatus != team.RunCompleted || done.Status == "in_progress" || done.CurrentOwner != nil ||
+		done.LastOwner == nil || done.LastOwner.TaskID != "item-a" || done.NextAction.Kind != "review_goal" || !done.Outcome.CanConfirm {
+		t.Fatalf("已完成事项不应借用其它分支的执行事实: %+v", done)
+	}
+	if running.ExecutionStatus != team.RunDispatching || running.Status != "in_progress" ||
+		running.CurrentOwner == nil || running.CurrentOwner.TaskID != "item-b" || running.NextAction.Kind != "await" {
+		t.Fatalf("执行中事项应保留自己的负责人与下一步: %+v", running)
 	}
 }
 

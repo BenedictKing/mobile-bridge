@@ -131,8 +131,11 @@ function teamTaskSessionId(task,detail,member){
   return task.result?.sessionId||task.dispatchSessionId||thread?.providerSessionId||member?.sessionId||'';
 }
 
-// Run 与事项共用的只读结果投影；补充需求统一由聊天入口归集。
-function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus}={}){
+// Run 与事项共用的结果投影。传入 submit 时提供「确认符合要求」入口（走
+// goal-review assess，全部条件记为满足）；补充需求仍统一由聊天入口归集，
+// feedback 回调负责把用户带到团队聊天。
+const teamGoalOperationIDs=new Map(); // 请求签名 -> 操作 ID：失败重试沿用同一 ID，服务端按幂等处理
+function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,runVersion,submit,updated,feedback}={}){
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const box=node('section',undefined,'team-goal-review');
   const reviewable=!executionStatus||executionStatus==='completed';
@@ -156,6 +159,26 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus}=
   const labels={passed:'已通过',failed:'未通过',pending:'待执行',stale:'证据已过期',unknown:'未取得结论',not_configured:'未配置'};
   const checks=[['验证',outcome.contract?.verify],['审查',outcome.contract?.review]].filter(([,check])=>check&&(check.requirement==='required'||check.status!=='not_configured'));
   if(checks.length)box.append(node('p',checks.map(([label,check])=>t(label)+' · '+(check.requirement==='not_required'?t('本次不需要')+' · '+(check.reason||''):t(labels[check.status]||'未配置'))).join(' / '),'muted'));
+  if(submit&&reviewable&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
+    const actions=node('div',undefined,'team-run-actions team-goal-actions'),notice=node('p','','muted'),error=node('p','','error');
+    const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
+    confirm.addEventListener('click',async()=>{
+      if(confirm.disabled)return;
+      const payload={action:'assess',version:runVersion,goalRevision:outcome.contract.revision,scopeId:outcome.scope.id,scopeHash:outcome.scope.hash,
+        evidenceHash:outcome.evidenceHash,reason:'',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))};
+      const signature=JSON.stringify(payload);
+      if(!teamGoalOperationIDs.has(signature))teamGoalOperationIDs.set(signature,typeof uuid==='function'?uuid():crypto.randomUUID());
+      payload.id=teamGoalOperationIDs.get(signature);
+      confirm.disabled=true;error.textContent='';notice.textContent=t('正在处理…');
+      try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t('已确认结果符合要求');updated?.(result);}
+      catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));confirm.disabled=false;}
+    });
+    actions.append(confirm);
+    if(feedback){const more=node('button',t('还有问题'));more.type='button';more.addEventListener('click',feedback);actions.append(more);}
+    box.append(actions);
+    if(!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
+    box.append(notice,error);
+  }
   if(!outcome.closed)box.append(node('p',t('补充需求请在团队聊天中发送，AI 会归集到对应工作流。'),'muted'));
   return box;
 }
@@ -2016,7 +2039,11 @@ class TeamRunScreen{
     const body=this.node('div',undefined,'team-run-body');
     if(detail.swarm&&typeof TeamSwarmPanel!=='undefined')body.append(new TeamSwarmPanel({run:detail,teamId:this.teamId,request:this.request,drafts:this.swarmDrafts,onChange:()=>this.scheduleRefetch(0)}).render());
     for(const outcome of detail.goalOutcomes||[]){
-      body.append(renderTeamGoalReview(outcome,{executionStatus:detail.status}));
+      // 执行状态取 outcome 自带的视角（事项目标在共享 Run 中可先于整轮收尾）。
+      const generation=this.generation;
+      body.append(renderTeamGoalReview(outcome,{runVersion:detail.version,
+        submit:payload=>this.request(this.runUrl('goal-review'),{method:'POST',body:payload}),
+        updated:result=>{if(this.generation!==generation)return;this.detail=result;this.meta=null;this.render();}}));
     }
     if(this.stalled){
       // stall 顶部提示条（§6.3「20 分钟无成功只通知不停止」）：事件到达展示，

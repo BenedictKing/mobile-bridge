@@ -444,6 +444,18 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 	// 事项的解决状态取决于当前目标与最新一轮的有效判定，历史失败不永久拖住修订。
 	if len(linkedRuns) > 0 {
 		latestRun := linkedRuns[0]
+		// 事项视角：共享 Run 只看本事项的任务。执行状态、负责人、最近回音与
+		// 下一步都不能借用其它事项分支的事实；归属不可判定时退回 Run 整体。
+		viewRun, ownedRun := latestRun, latestRun
+		var owned map[string]bool
+		if !scheduled && attribution.Known {
+			viewRun, _ = team.RunForIssue(issue, latestRun, h.server.TeamInputs.ListAll(issue.TeamID))
+			owned = map[string]bool{}
+			for _, taskID := range attribution.TaskIDs {
+				owned[taskID] = true
+			}
+			ownedRun = issueOwnedRun(viewRun, owned)
+		}
 		var outcome team.GoalOutcome
 		if !scheduled {
 			outcome = h.goalOutcome(latestRun, h.issueGoalScope(issue))
@@ -451,26 +463,25 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 			result.Set("reviewRunId", latestRun.ID)
 			result.Set("reviewRunVersion", jsoncompat.Num(int(latestRun.Version)))
 		}
-		result.Set("executionStatus", latestRun.Status)
+		result.Set("executionStatus", viewRun.Status)
 		businessStatus := "open"
 		switch {
 		case !scheduled && outcome.Closed:
 			businessStatus = "closed"
 		case !scheduled && clarification:
 			businessStatus = "waiting"
-		case latestRun.Status == team.RunWaitingInput || latestRun.Status == team.RunPaused || latestRun.Status == team.RunOutcomeUnknown || latestRun.Status == team.RunFailed:
+		case viewRun.Status == team.RunWaitingInput || viewRun.Status == team.RunPaused || viewRun.Status == team.RunOutcomeUnknown || viewRun.Status == team.RunFailed:
 			businessStatus = "waiting"
-		case !team.RunTerminal(latestRun.Status):
+		case !team.RunTerminal(viewRun.Status):
 			businessStatus = "in_progress"
 		case !scheduled && outcome.Status == "satisfied":
 			businessStatus = "resolved"
-		case !scheduled && latestRun.Status == team.RunCompleted:
+		case !scheduled && viewRun.Status == team.RunCompleted:
 			businessStatus = "waiting"
 		}
 		result.Set("status", businessStatus)
-	}
-	if len(linkedRuns) > 0 {
-		latest := teamRunSummary(teamRow, linkedRuns[0], h.server.TeamFeeds.Peek(linkedRuns[0].ID))
+
+		latest := teamRunSummary(teamRow, ownedRun, issueScopedFeed(h.server.TeamFeeds.Peek(latestRun.ID), latestRun.ID, owned))
 		if owner, exists := latest.Get("currentOwner"); exists {
 			result.Set("currentOwner", owner)
 		} else if owner, exists := latest.Get("lastOwner"); exists {
@@ -482,9 +493,40 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 		if next, exists := latest.Get("nextAction"); exists {
 			result.Set("nextAction", next)
 		}
-		if !scheduled && linkedRuns[0].Status == team.RunCompleted {
-			result.Set("nextAction", goalNextAction(h.goalOutcome(linkedRuns[0], h.issueGoalScope(issue))))
+		if !scheduled && viewRun.Status == team.RunCompleted {
+			result.Set("nextAction", goalNextAction(outcome))
 		}
 	}
 	return result
+}
+
+// issueOwnedRun 只保留事项自有任务（不含主控回合等共享任务），用于负责人与
+// 下一步投影：共享的控制回合属于全部事项，不能让每张事项卡都显示「等待主控」。
+func issueOwnedRun(scoped *team.Run, owned map[string]bool) *team.Run {
+	view := *scoped
+	view.Tasks = nil
+	for i := range scoped.Tasks {
+		if owned[scoped.Tasks[i].ID] {
+			view.Tasks = append(view.Tasks, scoped.Tasks[i])
+		}
+	}
+	return &view
+}
+
+// issueScopedFeed 过滤出不带任务或属于事项自有任务的事件，供「最近回音」
+// 投影使用；owned 为 nil（归属不可判定）时原样返回整轮事件。
+func issueScopedFeed(feed *team.EventFeed, runID string, owned map[string]bool) *team.EventFeed {
+	if feed == nil || owned == nil {
+		return feed
+	}
+	var events []*team.Event
+	for _, event := range feed.Events() {
+		if event == nil {
+			continue
+		}
+		if taskID, _ := event.Payload["taskId"].(string); taskID == "" || owned[taskID] {
+			events = append(events, event)
+		}
+	}
+	return team.NewEventFeed(runID, events)
 }
