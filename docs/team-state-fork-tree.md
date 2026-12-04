@@ -321,7 +321,7 @@
 | # | 问题 | 证据 | 状态 |
 |---|---|---|---|
 | 1 | ~~建了修订 Run 以后，父 Run 永远停在 waiting_input~~ **已修 `1fd45a87`、`322608b4`**：对话修订接替时收尾父 Run，重启恢复补偿存量；显式「创建修订 Run」按契约仍不写父 Run | `amend.go:108`，`goal_review.go:241`，`httpd/teams.go:516`，`schedule.go:743` | 已核 |
-| 2 | 消息停靠时意图不清 → 目标 Run 结束后每一轮都失败，永久卡住，并且一直占着待处理名额；唯一出口 `revoke-route` 前端没有调用 | `inputroute.go:117,201-208`，`inputqueue.go:887` | 已核 |
+| 2 | ~~消息停靠时意图不清 → 目标 Run 结束后每一轮都失败，永久卡住~~ **已修 `80aabd5c`**：过时意图自动释放并在本轮重新决定，验证中不固定意图 | `inputroute.go:117,201-208`，`inputqueue.go:887` | 已核 |
 | 3 | 审查任务没声明 reviewOf → passed 也被降为 unknown → 目标永远确认不了 | `review.go:51-57`，`goal_outcome.go:335` | 已核 |
 | 4 | 自动派发关闭 + 无规划 → 提议当轮作废、Run 判为 completed，一个什么都没执行的 Run 可以被「确认符合要求」 | `actions.go:1738-1761`，`goal_outcome.go:431-440` | 已核（刻意设计带来的副作用） |
 | 5 | Swarm 没通过的 Run，超时后被收尾为 completed，并发出完成通知 | `runner.go:2588-2590` | 已核 |
@@ -341,7 +341,7 @@
 | 15 | Issue 归类 failed / clarification 是单向的，没有重试或「已澄清」出口 | `issueproposal.go:234`，`team-canvas.js:592` |
 | 16 | maxActiveRuns 满、exclusive 写锁解析不到 cwd → 任务静默停在 planned | `runner.go:1391,803`，`scheduler.go:221` |
 | 17 | 因预算或额度停靠的 Run 被聊天消息「假恢复」，状态来回抖动 | `conversation.go:94-97` |
-| 18 | 队列面板把可以取消、可以选择归属的停靠消息误报成「排队操作不可用」 | `team-chat.js:352-360` |
+| 18 | ~~队列面板把可以取消、可以选择归属的停靠消息误报成「排队操作不可用」~~ **已修 `80aabd5c`** | `team-chat.js:352-360` |
 
 ### P2：能力缺失、死代码、可观测性
 - 19 策略界面缺失：maxTasksPerRun、maxActiveRuns、queueDispatchBudget、maxPendingInputs 都只能走 API，提示文案却叫用户去「调整」。
