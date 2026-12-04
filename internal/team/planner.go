@@ -32,6 +32,14 @@ const (
 	TaskWriteLockNone      = "none"
 )
 
+// TakesWriteLock 报告任务派发时是否占用工作区写锁（调度、派发、收养同一
+// 口径）。主控回合只做关联与派发、不修改工作区（规格 §2.2），即使历史快照
+// 的写锁为空值（空值默认按独占解释）也不占锁——否则控制回合会与执行会话
+// 互相排队。
+func TakesWriteLock(task *Task) bool {
+	return task != nil && task.WriteLock != TaskWriteLockNone && task.ExecutionContext != ExecutionContextLeadControl
+}
+
 // promptHardLimit 是账本侧（internal/httpd/queue.go validateSubmissionInput）
 // 对合成后全文的字数硬上限；envelopeReserve 是 [Team context]/[Assigned task]
 // 信封与来源行的固定 rune 开销（§7.1）。创建期校验按 rune 计：

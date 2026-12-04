@@ -794,7 +794,7 @@ func (s *Service) resolveCandidateCwds(runID string) map[string]string {
 			cwdByTask[task.ID] = path
 			continue
 		}
-		if task.WriteLock == TaskWriteLockNone {
+		if !TakesWriteLock(task) {
 			continue
 		}
 		member := memberOf(team, task.MemberID)
@@ -1974,7 +1974,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 		// 隔离，留痕不登记（任务本就在途，无法撤回，但绝不因此放行同 cwd
 		// 的后续派发——派发侧缺 cwd 一律跳过）。取锁失败说明另一在途任务
 		// 已持同 cwd 锁（重启前就并发的既成事实），同样留痕跳过。
-		if task.WriteLock != TaskWriteLockNone {
+		if TakesWriteLock(task) {
 			if _, held := state.taskCwds[task.ID]; !held {
 				sessionID := taskProviderSessionID(run, task, member)
 				if cwd := s.resolver.Cwd(sessionID); cwd != "" {
@@ -2062,7 +2062,7 @@ func (s *Service) adoptWorkspaceWatchers(state *runState, candidates []isolatedA
 		// 一注册表）并启动 watcher（短暂持锁；任务可能已被并发落终态，
 		// watcher 对终态任务 no-op 退出）。
 		state.mu.Lock()
-		if candidate.task.WriteLock != TaskWriteLockNone {
+		if TakesWriteLock(&candidate.task) {
 			if _, held := state.taskCwds[candidate.task.ID]; !held {
 				if s.locks.Acquire(path, taskLockKey(state.runID, candidate.task.ID)) {
 					state.taskCwds[candidate.task.ID] = path

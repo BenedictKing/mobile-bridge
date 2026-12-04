@@ -3345,7 +3345,7 @@ func teamWriteLockHolder(run *team.Run) any {
 	}
 	for i := range run.Tasks {
 		task := &run.Tasks[i]
-		if task.WriteLock == team.TaskWriteLockNone {
+		if !team.TakesWriteLock(task) {
 			continue
 		}
 		switch task.Status {

@@ -96,6 +96,25 @@ func TestReadyTasksWriteLockExclusiveMutualExclusion(t *testing.T) {
 	}
 }
 
+// 主控回合（lead_control）不占写锁：历史快照里写锁为空值时也不能被同目录
+// 正在写的执行会话挡住（实测用户新输入因此排队 8 分半）。
+func TestReadyTasksLeadControlIgnoresWriteLock(t *testing.T) {
+	run := runWithTasks(taskWith("input-1", "lead", TaskPlanned))
+	run.Tasks[0].ExecutionContext = ExecutionContextLeadControl
+	run.Tasks[0].WriteLock = ""
+	locks := NewLockRegistry()
+	if !locks.Acquire("/repo", "run:lead-d1-0") {
+		t.Fatal("空注册表获取写锁应成功")
+	}
+	ready := ReadyTasks(run, DefaultPolicy(), 0, nil, nil, locks)
+	if !reflect.DeepEqual(ready, []string{"input-1"}) {
+		t.Fatalf("主控回合不应等待工作区写锁，实际 %v", ready)
+	}
+	if TakesWriteLock(&run.Tasks[0]) {
+		t.Fatal("主控回合派发时不应占写锁")
+	}
+}
+
 func TestReadyTasksRespectsParallelCap(t *testing.T) {
 	policy := DefaultPolicy() // MaxParallelTasks=3。
 	run := runWithTasks(

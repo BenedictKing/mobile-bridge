@@ -3119,6 +3119,21 @@ func phase3SampleEvents(runID string) []*team.Event {
 	}
 }
 
+// filterTeamDispatchRows 去掉增量页里的派发类事件：主控回合不占写锁、建 Run
+// 后即被异步派发，thread_bound/task_dispatching/task_running 可能插在注入事件
+// 之间，事件流用例只核对自己注入的事件。
+func filterTeamDispatchRows[T any](rows []T, typeOf func(T) string) []T {
+	kept := rows[:0]
+	for _, row := range rows {
+		switch typeOf(row) {
+		case team.EventThreadBound, team.EventTaskDispatching, team.EventTaskRunning:
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept
+}
+
 // TestTeamsPhase3EventStreamChanges 七类新事件经 changes 增量下发（Ingest
 // 无事件类型白名单）且 payload 有界（§10.3）。
 func TestTeamsPhase3EventStreamChanges(t *testing.T) {
@@ -3157,6 +3172,12 @@ func TestTeamsPhase3EventStreamChanges(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
+	page.Rows = filterTeamDispatchRows(page.Rows, func(row struct {
+		Type    string         `json:"type"`
+		Payload map[string]any `json:"payload"`
+	}) string {
+		return row.Type
+	})
 	wantTypes := []string{
 		team.EventInvalidActionBlock, team.EventActionProposed, team.EventActionRejected,
 		team.EventQuestionOpened, team.EventQuestionResolved, team.EventQuestionWithdrawn,
@@ -3935,6 +3956,12 @@ func TestTeamsStage4EventStreamChanges(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
+	page.Rows = filterTeamDispatchRows(page.Rows, func(row struct {
+		Type    string         `json:"type"`
+		Payload map[string]any `json:"payload"`
+	}) string {
+		return row.Type
+	})
 	wantTypes := []string{team.EventRunPaused, team.EventRunStalled, team.EventRunBudgetResumed}
 	if len(page.Rows) != len(wantTypes) {
 		t.Fatalf("增量页应携带全部三类新事件: %s", response.Body.String())

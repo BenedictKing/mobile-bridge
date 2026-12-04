@@ -216,7 +216,7 @@ func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string
 		if blocked || !released || busy[taskLeaseKey(&task)] {
 			continue
 		}
-		if task.WriteLock != TaskWriteLockNone {
+		if TakesWriteLock(&task) {
 			// exclusive（含历史数据里的空值，默认写策略为独占）。
 			cwd, resolved := cwdByTask[task.ID]
 			if !resolved {

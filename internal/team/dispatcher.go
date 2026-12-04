@@ -172,7 +172,7 @@ func (s *Service) submitTaskLocked(state *runState, team *Team, run *Run, taskID
 			return nil, bindErr
 		}
 		cwd = binding.path
-	} else if task.WriteLock != TaskWriteLockNone {
+	} else if TakesWriteLock(task) {
 		cwd = s.resolver.Cwd(member.SessionID)
 	}
 	dispatch, err := s.accountDispatchLocked(state, team, run, taskID, cwd, binding)
@@ -270,7 +270,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 	inputHash := InputHashFor(task, PolicyDigest(team.Policy), composed.hashContext)
 
 	// ③ 写锁：exclusive 任务先取 cwd 级写锁（§6.4 规则 1/2）；取不到暂缓。
-	if task.WriteLock != TaskWriteLockNone {
+	if TakesWriteLock(task) {
 		if !s.locks.Acquire(cwd, taskLockKey(run.ID, task.ID)) {
 			return nil, nil
 		}
