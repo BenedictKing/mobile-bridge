@@ -1690,6 +1690,7 @@ func (h *handler) projectListForAgent(limit int, agentKind string) *jsoncompat.O
 	// mirrors Python's registry.kinds() — every enabled agent plus codex.
 	result.Set("agents", h.server.agentRoster())
 	result.Set("codexCLISupported", codex.CLISupported() && h.server.Codex != nil)
+	result.Set("codexTeamMemberSupported", h.server.codexTeamMemberSupported())
 	return result
 }
 

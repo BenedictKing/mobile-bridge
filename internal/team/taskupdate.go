@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/google/uuid"
 )
 
@@ -185,39 +184,45 @@ func (s *Service) confirmTaskInterrupt(team *Team, runID, targetTaskID string) e
 		return errors.New("目标成员不存在，停止结果未知")
 	}
 	sessionID := taskProviderSessionID(run, target, member)
-	if sub, ok := s.queue.Submission(sessionID, target.SubmissionID); ok {
-		switch sub.Status {
-		case SubStatusCancelled, SubStatusFailed, SubStatusIgnored:
+	sub, ok := s.queue.Submission(sessionID, target.SubmissionID)
+	if ok && (sub.Status == SubStatusQueued || sub.NativeTurn && sub.Status == SubStatusUnknown) {
+		if err := s.queue.CancelSubmission(sessionID, target.SubmissionID); err == nil {
 			return nil
-		case SubStatusUnknown:
-			return errors.New("原任务派发结果未知，不能确认停止")
-		case SubStatusQueued:
-			if err := s.queue.CancelSubmission(sessionID, target.SubmissionID); err == nil {
-				return nil
-			}
 		}
-	} else {
+		sub, ok = s.queue.Submission(sessionID, target.SubmissionID)
+	}
+	if !ok {
 		return errors.New("无法读取原任务派发记录，停止结果未知")
+	}
+	switch sub.Status {
+	case SubStatusCancelled, SubStatusFailed, SubStatusIgnored:
+		return nil
+	case SubStatusUnknown:
+		return errors.New("原任务派发结果未知，不能确认停止")
 	}
 	_, session, err := s.resolver.Resolve(sessionID)
 	if err != nil || session == nil {
 		return errors.New("无法连接目标成员会话，停止结果未知")
 	}
-	return s.interruptAgentTurn(session, s.sentTextFor(run, target, policyOf(team)))
+	return s.interruptAgentTurn(session, s.sentTextFor(run, target, policyOf(team)), sub)
 }
 
-func (s *Service) interruptTurnAndConfirm(session *acpruntime.Session, sentText string) error {
-	turn := matchTurn(session.Snapshot(), sentText)
+func (s *Service) interruptTurnAndConfirm(session Session, sentText string, submission TeamSubmission) error {
+	turn := matchSubmissionTurn(session.Snapshot(), sentText, submission)
 	if turn == nil {
 		return errors.New("未找到原任务回合，停止结果未知")
 	}
 	if turnStatus(turn) != "inProgress" {
 		return nil
 	}
-	if err := session.CancelAndWait(10 * time.Second); err != nil {
+	turnID, _ := turn.MustGet("id").(string)
+	if turnID == "" {
+		return errors.New("原任务回合缺少标识，停止结果未知")
+	}
+	if err := session.CancelTurnWithin(turnID, 10*time.Second); err != nil {
 		return fmt.Errorf("停止原任务未确认: %w", err)
 	}
-	turn = matchTurn(session.Snapshot(), sentText)
+	turn = matchSubmissionTurn(session.Snapshot(), sentText, submission)
 	if turn == nil || turnStatus(turn) == "inProgress" {
 		return errors.New("停止请求后原任务仍在运行，结果未知")
 	}

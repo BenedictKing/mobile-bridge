@@ -172,9 +172,12 @@ type fakeTeamResolver struct {
 	session *acpruntime.Session
 }
 
-func (r *fakeTeamResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
+func (r *fakeTeamResolver) Resolve(threadID string) (bool, team.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.session == nil {
+		return r.manager != nil, nil, nil
+	}
 	return r.manager != nil, r.session, nil
 }
 
@@ -394,7 +397,7 @@ func TestTeamsValidation(t *testing.T) {
 	// 非 ACP 会话（解析不到归属）。
 	response = env.request(http.MethodPost, "/api/teams",
 		`{"name":"非 ACP","members":[{"id":"lead","sessionId":"codex-thread-001"}]}`)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "阶段一 Team 成员仅支持 ACP Agent 会话") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "成员会话不可用") {
 		t.Fatalf("非 ACP 会话应 400: %d %s", response.Code, response.Body.String())
 	}
 	// 策略取值校验：isolated_worktree / autoApplyChanges / 非法整数 /

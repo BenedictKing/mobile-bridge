@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/swarmeval"
 	"github.com/google/uuid"
@@ -114,14 +113,14 @@ type Service struct {
 	// 会话副作用）。独立成字段是测试注入点：acpruntime.Session 的 changed
 	// 通道未导出，进程外手工构造的 Session 调 Cancel 会 panic（signalLocked
 	// 关闭 nil 通道）；生产实现恒为 cancelTurnIfOurs。
-	cancelAgentTurn    func(session *acpruntime.Session, sentText string) bool
-	interruptAgentTurn func(session *acpruntime.Session, sentText string) error
+	cancelAgentTurn    func(session Session, sentText string, submission TeamSubmission) bool
+	interruptAgentTurn func(session Session, sentText string, submission TeamSubmission) error
 
 	// respondAgent 把问题答案投递到成员会话（§5.4 decision 的 Respond 步）。
 	// 独立成字段是测试注入点，与 cancelAgentTurn 同因：手工构造的 Session
 	// 成功回应会走 signalLocked 关闭 nil changed 通道而 panic；生产实现恒为
 	// session.Respond。
-	respondAgent func(session *acpruntime.Session, requestID string, response *jsoncompat.Object) error
+	respondAgent func(session Session, requestID string, response *jsoncompat.Object) error
 
 	// verifyTimeout 是验证闸门命令的执行超时（§6.4.1，默认 600s；测试直接
 	// 调小，避免用真实十分钟等超时路径）。
@@ -221,7 +220,7 @@ func NewService(store TeamStore, journal *Journal, queue QueueAdapter, resolver 
 	}
 	service.cancelAgentTurn = service.cancelTurnIfOurs
 	service.interruptAgentTurn = service.interruptTurnAndConfirm
-	service.respondAgent = func(session *acpruntime.Session, requestID string, response *jsoncompat.Object) error {
+	service.respondAgent = func(session Session, requestID string, response *jsoncompat.Object) error {
 		return session.Respond(requestID, response)
 	}
 	return service
@@ -2228,7 +2227,7 @@ func (s *Service) watchExited(state *runState, taskID string) {
 func (s *Service) watchTask(state *runState, dispatch *taskDispatch, policy TeamPolicy) {
 	slice := s.slice()
 	taskTimeout := time.Duration(policy.TaskTimeoutSecs) * time.Second
-	var session *acpruntime.Session
+	var session Session
 	for {
 		settled, live, observed := s.pollTask(state, dispatch, policy, session)
 		if settled {
@@ -2238,7 +2237,7 @@ func (s *Service) watchTask(state *runState, dispatch *taskDispatch, policy Team
 		// 等待一片：会话可读时等会话序号越过本轮观察点（turn 落定即醒），否则
 		// 定时。不能用「进入等待时才取通道」的 Wait：pollTask 读快照之后、这里
 		// 进入等待之前落定的 turn 会被漏掉，watcher 要等满一片（生产 25s）才发现。
-		if session != nil && !session.IsClosed() {
+		if session != nil {
 			session.WaitAfter(observed, slice)
 			select {
 			case <-state.done:
@@ -2283,7 +2282,7 @@ func (s *Service) taskTimeoutExpired(state *runState, dispatch *taskDispatch, ta
 // 慢 I/O）；落账走 settle 包装（内部短暂持锁）。返回 (settled, 供等待用的
 // 会话句柄, 本轮观察依据的会话序号)。序号在读快照之前取：watcher 拿它调
 // WaitAfter，观察之后、进入等待之前落定的 turn 会立即唤醒，不再等满一片。
-func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamPolicy, session *acpruntime.Session) (bool, *acpruntime.Session, int) {
+func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamPolicy, session Session) (bool, Session, int) {
 	observed := -1
 	if session != nil {
 		observed = session.Sequence()
@@ -2325,11 +2324,10 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 	// accepted / unknown：进入会话观察。
 	if _, resolved, _ := s.resolver.Resolve(dispatch.sessionID); resolved != nil {
 		session = resolved
-		session.Touch()
 		// 先取序号、后读快照：两者之间的变更最多让 watcher 多观察一轮，不会漏掉。
 		observed = session.Sequence()
 		snapshot := session.Snapshot()
-		if turn := matchTurn(snapshot, dispatch.sentText); turn != nil {
+		if turn := matchSubmissionTurn(snapshot, dispatch.sentText, sub); turn != nil {
 			if task := findTaskIn(s.store.Run(state.runID), dispatch.taskID); task != nil && task.Status == TaskDispatching {
 				turnID, _ := turn.MustGet("id").(string)
 				s.markRunning(state, state.runID, dispatch.taskID, dispatch.sessionID, turnID)
@@ -2427,7 +2425,7 @@ func (s *Service) confirmUnknownIdle(state *runState, dispatch *taskDispatch) bo
 		return false // 会话不可达：交回主循环按「暂不可达」继续等。
 	}
 	snapshot := session.Snapshot()
-	if matchTurn(snapshot, dispatch.sentText) != nil {
+	if matchSubmissionTurn(snapshot, dispatch.sentText, sub) != nil {
 		return false // turn 已出现：正常观察。
 	}
 	status, _ := snapshot.MustGet("status").(string)

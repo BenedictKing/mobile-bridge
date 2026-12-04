@@ -93,7 +93,7 @@ func newQuestionsHarness(t *testing.T) *questionsHarness {
 		t.Fatalf("team 保存失败: %v", err)
 	}
 	h.service = NewService(h.store, h.journal, h.queue, h.resolver)
-	h.service.respondAgent = func(session *acpruntime.Session, requestID string, response *jsoncompat.Object) error {
+	h.service.respondAgent = func(session Session, requestID string, response *jsoncompat.Object) error {
 		return h.respond.record(requestID, response)
 	}
 	return h

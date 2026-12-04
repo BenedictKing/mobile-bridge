@@ -5,7 +5,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/google/uuid"
 )
 
@@ -76,7 +75,7 @@ func TestTaskUpdateInterruptQueuedStopsBeforeSuccessor(t *testing.T) {
 	if _, _, err := h.queue.Enqueue("s-dev", run.Tasks[0].SubmissionID, "原任务"); err != nil {
 		t.Fatal(err)
 	}
-	h.service.interruptAgentTurn = func(session *acpruntime.Session, sentText string) error {
+	h.service.interruptAgentTurn = func(session Session, sentText string, _ TeamSubmission) error {
 		t.Fatal("队列任务已确认撤销，不应再取消会话")
 		return nil
 	}
@@ -132,7 +131,7 @@ func TestTaskUpdateInterruptAdapterFailureAndConfirmedStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.queue.setStatus("s-dev", run.Tasks[0].SubmissionID, SubStatusAccepted, "")
-			h.service.interruptAgentTurn = func(session *acpruntime.Session, sentText string) error { return testCase.stopErr }
+			h.service.interruptAgentTurn = func(session Session, sentText string, _ TeamSubmission) error { return testCase.stopErr }
 			result, err := h.service.UpdateTask(h.team.ID, run.ID, "target", uuid.NewString(), "interrupt", "更新任务", run.Version)
 			if err != nil || result.Status != testCase.wantStatus {
 				t.Fatalf("停止结果异常: %+v err=%v", result, err)

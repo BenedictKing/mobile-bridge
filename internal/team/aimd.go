@@ -32,8 +32,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 )
 
 // ---- 错误策略表（§6.3）----
@@ -183,13 +181,17 @@ func stopOutcomeFreshSubmission(outcome string) bool {
 // latestModel 非空 → "kind:model"；会话不可达或 latestModel 为空（冷会话
 // 取不到 model，依赖 session/update 回填）→ 降级 "kind:"（防空键误聚桶）。
 // Resolve+Snapshot 是慢 I/O，只在锁外调用（executeDispatch 的准入步骤）。
-func ProviderBucketKey(member *TeamMember, session *acpruntime.Session) string {
+func ProviderBucketKey(member *TeamMember, session Session) string {
 	if member == nil {
 		return ""
 	}
 	if session != nil {
 		if snapshot := session.Snapshot(); snapshot != nil {
-			if model, _ := snapshot.MustGet("latestModel").(string); model != "" {
+			model, _ := snapshot.MustGet("latestModel").(string)
+			if model == "" {
+				model, _ = snapshot.MustGet("model").(string)
+			}
+			if model != "" {
 				return member.AgentKind + ":" + model
 			}
 		}

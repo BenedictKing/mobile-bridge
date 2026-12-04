@@ -5,6 +5,7 @@ package httpd
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -46,6 +47,8 @@ type ordinaryCLIFixture struct {
 	background     atomic.Bool
 	busyDescendant atomic.Bool
 	unsubscribes   atomic.Int32
+	holdNewTurn    atomic.Bool
+	interrupted    atomic.Value
 	unknown        bool
 }
 
@@ -116,8 +119,13 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 					continue
 				}
 				result := jsoncompat.NewObject()
+				params, _ := message.MustGet("params").(*jsoncompat.Object)
+				threadID := f.env.threadID
+				if params != nil && stringField(params, "threadId") != "" {
+					threadID = stringField(params, "threadId")
+				}
 				thread := jsoncompat.NewObject()
-				thread.Set("id", f.env.threadID)
+				thread.Set("id", threadID)
 				thread.Set("cwd", f.cwd)
 				thread.Set("modelProvider", "openai")
 				status := jsoncompat.NewObject()
@@ -138,6 +146,7 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 				item.Set("text", "原对话的回答")
 				turn.Set("items", &jsoncompat.Array{Items: []any{item}})
 				thread.Set("turns", &jsoncompat.Array{Items: []any{turn}})
+				var notification *jsoncompat.Object
 				switch message.MustGet("method") {
 				case "initialize":
 					result.Set("codexHome", f.env.bridge.Home)
@@ -179,17 +188,38 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 					}
 					result.Set("data", rows)
 				case "turn/start":
-					f.sends.Add(1)
+					count := f.sends.Add(1)
 					if f.unknown {
 						return
 					}
-					turn.Set("id", "new-turn")
+					item.Set("id", "new-answer")
+					item.Set("text", "Codex 任务结果")
+					if f.holdNewTurn.Load() {
+						turn.Set("id", fmt.Sprintf("held-turn-%d", count))
+						turn.Set("status", "inProgress")
+					} else {
+						turn.Set("id", "new-turn")
+					}
 					result.Set("turn", turn)
+				case "turn/interrupt":
+					turnID := stringField(params, "turnId")
+					f.interrupted.Store(turnID)
+					turn.Set("id", turnID)
+					turn.Set("status", "interrupted")
+					event := jsoncompat.NewObject()
+					event.Set("threadId", threadID)
+					event.Set("turn", turn)
+					notification = jsoncompat.NewObject()
+					notification.Set("method", "turn/completed")
+					notification.Set("params", event)
 				}
 				response := jsoncompat.NewObject()
 				response.Set("id", message.MustGet("id"))
 				response.Set("result", result)
 				if websocket.Message.Send(connection, string(jsoncompat.EncodeCompact(response))) != nil {
+					return
+				}
+				if notification != nil && websocket.Message.Send(connection, string(jsoncompat.EncodeCompact(notification))) != nil {
 					return
 				}
 			}

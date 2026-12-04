@@ -1797,7 +1797,14 @@ func (s *Session) cancel(timeout time.Duration) error {
 }
 
 // CancelTurn binds a human Stop to its observed turn and waits for settlement.
-func (s *Session) CancelTurn(expected string) error { return s.cancelTurn(expected, 10*time.Second) }
+func (s *Session) CancelTurn(expected string) error {
+	return s.CancelTurnWithin(expected, 10*time.Second)
+}
+
+// CancelTurnWithin stops the observed turn and optionally waits for settlement.
+func (s *Session) CancelTurnWithin(expected string, timeout time.Duration) error {
+	return s.cancelTurn(expected, timeout)
+}
 
 func (s *Session) cancelTurn(expected string, timeout time.Duration) error {
 	s.mu.Lock()

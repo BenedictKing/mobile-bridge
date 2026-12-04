@@ -272,6 +272,10 @@ func (h *handler) handleTeamsCreate() {
 			h.fail(http.StatusBadRequest, errorBody("成员记录必须是对象"))
 			return
 		}
+		if stringField(entry, "agent") == "codex" && stringField(entry, "sessionId") != "" {
+			h.fail(http.StatusBadRequest, errorBody("请通过选择 Codex 创建团队专用会话"))
+			return
+		}
 		if memberErr := h.validateTeamMember(entry, index); memberErr != nil {
 			h.fail(http.StatusBadRequest, errorBody(memberErr.Error()))
 			return
@@ -323,12 +327,22 @@ func (h *handler) handleTeamsCreate() {
 	if leadID == "" && len(entries) > 0 {
 		leadID = stringField(entries[0], "id")
 	}
+	for _, entry := range entries {
+		if stringField(entry, "id") == leadID && stringField(entry, "agent") == "codex" {
+			h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+			return
+		}
+	}
+	teamID := requestID
+	if teamID == "" {
+		teamID = uuid.NewString()
+	}
 	policy, policyErr := parseTeamPolicy(body.MustGet("policy"), team.DefaultPolicy())
 	if policyErr != nil {
 		h.fail(http.StatusBadRequest, errorBody(policyErr.Error()))
 		return
 	}
-	createdSessions := h.createTeamProjectSessions(entries, name, requestID, projectCwd)
+	createdSessions := h.createTeamProjectSessions(entries, name, teamID, projectCwd)
 	members := make([]team.TeamMember, 0, len(memberItems))
 	for index, entry := range entries {
 		createdSession := createdSessions[index]
@@ -353,8 +367,7 @@ func (h *handler) handleTeamsCreate() {
 		members = append(members, member)
 	}
 
-	teamID := requestID
-	if teamID != "" {
+	if requestID != "" {
 		if existing := h.server.TeamStore.Team(teamID); existing != nil {
 			same := existing.Name == name && existing.Project == project && existing.LeadID == leadID &&
 				sameTeamMembers(existing.Members, members) && existing.Policy == policy
@@ -367,8 +380,6 @@ func (h *handler) handleTeamsCreate() {
 			h.output(http.StatusOK, result, contentTypeJSON, "")
 			return
 		}
-	} else {
-		teamID = uuid.NewString()
 	}
 	now := time.Now()
 	created := &team.Team{ID: teamID, Name: name, Project: project, ProjectCwd: projectCwd, Members: members,
@@ -425,9 +436,16 @@ func (h *handler) handleTeamUpdate(teamID string) {
 	}
 	if raw, exists := body.Get("leadId"); exists {
 		leadID := objectString(raw)
-		if leadID != "" && teamMemberIndex(teamRow, leadID) < 0 {
-			h.fail(http.StatusBadRequest, errorBody("负责人必须是团队成员"))
-			return
+		if leadID != "" {
+			index := teamMemberIndex(teamRow, leadID)
+			if index < 0 {
+				h.fail(http.StatusBadRequest, errorBody("负责人必须是团队成员"))
+				return
+			}
+			if teamRow.Members[index].AgentKind == "codex" {
+				h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+				return
+			}
 		}
 		if leadID != teamRow.LeadID {
 			for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
@@ -441,9 +459,16 @@ func (h *handler) handleTeamUpdate(teamID string) {
 	}
 	if raw, exists := body.Get("reviewerId"); exists {
 		reviewerID := objectString(raw)
-		if reviewerID != "" && teamMemberIndex(teamRow, reviewerID) < 0 {
-			h.fail(http.StatusBadRequest, errorBody("默认评审必须是团队成员"))
-			return
+		if reviewerID != "" {
+			index := teamMemberIndex(teamRow, reviewerID)
+			if index < 0 {
+				h.fail(http.StatusBadRequest, errorBody("默认评审必须是团队成员"))
+				return
+			}
+			if teamRow.Members[index].AgentKind == "codex" {
+				h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+				return
+			}
 		}
 		if reviewerID != teamRow.ReviewerID {
 			for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
@@ -535,12 +560,20 @@ func (h *handler) handleMemberAdd(teamID string) {
 		h.fail(http.StatusBadRequest, errorBody(fmt.Sprintf("成员数量超过上限：最多 %d 名", teamMaxMembers)))
 		return
 	}
+	if stringField(body, "agent") == "codex" && stringField(body, "sessionId") != "" {
+		h.fail(http.StatusBadRequest, errorBody("请通过选择 Codex 创建团队专用会话"))
+		return
+	}
 	if stringField(body, "sessionId") == "" && stringField(body, "agent") != "" {
 		if teamRow.Project == "" {
 			h.fail(http.StatusBadRequest, errorBody("无项目团队添加成员时必须提供已有会话"))
 			return
 		}
 		body.Set("project", teamRow.Project)
+		if err := h.validateTeamMember(body, len(teamRow.Members)); err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
 		cwd := h.resolveProjectCwd(teamRow.Project)
 		if cwd == "" {
 			h.fail(http.StatusBadRequest, errorBody("团队的项目空间无效，请刷新项目列表"))
@@ -627,6 +660,10 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 	}
 	if raw, exists := body.Get("role"); exists {
 		role := objectString(raw)
+		if member.AgentKind == "codex" && role != team.RoleMember {
+			h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+			return
+		}
 		switch role {
 		case team.RoleLead, team.RoleMember, team.RoleReviewer, team.RoleAdvisor:
 			member.Role = role
@@ -663,8 +700,8 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 				return
 			}
 			kind, ok := h.server.teamMemberKind(sessionID)
-			if !ok {
-				h.fail(http.StatusBadRequest, errorBody("阶段一 Team 成员仅支持 ACP Agent 会话，请从会话列表选择"))
+			if !ok || kind == "codex" || member.AgentKind == "codex" {
+				h.fail(http.StatusBadRequest, errorBody("换绑仅支持 ACP 成员会话，请重新添加 Codex 成员以创建专用会话"))
 				return
 			}
 			if teamRow.Project != "" {
@@ -3537,11 +3574,16 @@ func (h *handler) validateTeamMember(entry *jsoncompat.Object, index int) error 
 	if _, err := parseTeamMemberTags(entry.MustGet("tags")); err != nil {
 		return fmt.Errorf("成员 %s：%s", id, err.Error())
 	}
-	if project != "" {
-		agent := stringField(entry, "agent")
-		if agent == "" || agent == "codex" || h.server.acpAgentSet()[agent] == nil {
-			return fmt.Errorf("成员 %s 的执行 Agent 无效或当前网关未启用", id)
+	agent := stringField(entry, "agent")
+	if agent == "codex" {
+		if role := stringField(entry, "role"); role != "" && role != team.RoleMember {
+			return errors.New(codexTeamMemberOnly)
 		}
+		if project == "" || !h.server.codexTeamMemberSupported() {
+			return errors.New("Codex 成员需要支持网关 CLI 的本机项目")
+		}
+	} else if project != "" && h.server.acpAgentSet()[agent] == nil {
+		return fmt.Errorf("成员 %s 的执行 Agent 无效或当前网关未启用", id)
 	}
 	return nil
 }
@@ -3590,13 +3632,17 @@ func (h *handler) createTeamProjectSession(entry *jsoncompat.Object, teamName, r
 	}
 	ledger := h.server.Creations
 	if ledger != nil {
-		existing, claimed, claimErr := ledger.begin(creationID, &creationEntry{Agent: agent, Project: project, Title: title,
-			Host: "local", At: ledger.now()})
+		entry := &creationEntry{Agent: agent, Project: project, Title: title, Host: "local", At: ledger.now()}
+		if agent == "codex" {
+			entry.Execution, entry.TeamID, entry.ProjectCwd = "cli", requestID, cwd
+		}
+		existing, claimed, claimErr := ledger.begin(creationID, entry)
 		if claimErr != nil {
 			return "", http.StatusServiceUnavailable, claimErr
 		}
 		if !claimed {
-			if existing.Agent != agent || existing.Project != project || existing.Title != title {
+			if existing.Agent != agent || existing.Project != project || existing.Title != title ||
+				(agent == "codex" && (existing.TeamID != requestID || existing.ProjectCwd != cwd)) {
 				return "", http.StatusBadRequest, errors.New("同一创建请求不能用于不同内容")
 			}
 			if existing.ID == "" {
@@ -3604,6 +3650,9 @@ func (h *handler) createTeamProjectSession(entry *jsoncompat.Object, teamName, r
 			}
 			return existing.ID, 0, nil
 		}
+	}
+	if agent == "codex" {
+		return h.server.createTeamCodexSession(creationID, cwd, title)
 	}
 	manager := h.server.acpAgentSet()[agent]
 	session, err := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
@@ -3664,7 +3713,10 @@ func (h *handler) parseTeamMember(entry *jsoncompat.Object, index int) (team.Tea
 	}
 	kind, ok := h.server.teamMemberKind(sessionID)
 	if !ok {
-		return team.TeamMember{}, errors.New("阶段一 Team 成员仅支持 ACP Agent 会话，请从会话列表选择")
+		return team.TeamMember{}, errors.New("成员会话不可用，请从会话列表选择")
+	}
+	if kind == "codex" && stringField(entry, "agent") != "codex" {
+		return team.TeamMember{}, errors.New("请通过选择 Codex 创建团队专用会话")
 	}
 	role := stringField(entry, "role")
 	if role == "" {

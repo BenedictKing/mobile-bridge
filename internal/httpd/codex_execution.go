@@ -33,7 +33,7 @@ func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object, roll
 	target := s.codexExecutionTarget(id, rollout)
 	view.Set("executionTarget", target)
 	view.Set("desktopQueueAvailable", s.Codex != nil && target == "desktop")
-	view.Set("executionSwitchSupported", codex.CLISupported())
+	view.Set("executionSwitchSupported", codex.CLISupported() && s.Creations.teamCodexTarget(id) == nil)
 	owner := ""
 	if s.Codex != nil {
 		owner = s.Codex.ExecutionOwner(id)
@@ -72,6 +72,9 @@ func (s *Server) switchCodexExecution(id, target string) error {
 	}
 	if s.hiddenSession(id) {
 		return errors.New("此聊天已删除")
+	}
+	if target == "desktop" && s.Creations.teamCodexTarget(id) != nil {
+		return errors.New("团队专用 Codex 会话由网关 CLI 执行")
 	}
 	limit := 1
 	history, err := s.Store.HistoryFor(id, &limit)

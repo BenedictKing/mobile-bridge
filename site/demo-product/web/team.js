@@ -1269,14 +1269,14 @@ class TeamsPanel{
       onSuccess:()=>{this.loadSchedule(teamId);this.notify(t_safe('定时配置已保存。'));},
     });
   }
-  // 团队成员与新建聊天一致：选择项目空间和 Agent，由网关创建专用 ACP 会话。
+  // 团队成员与新建聊天一致：选择项目空间和 Agent，由网关创建专用会话。
   async loadProjects(){
     if(this.projects||this._projectsLoading)return;
     this._projectsLoading=true;
     try{
       const result=await this.request('/api/projects');
       this.projects=(result.projects||[]).filter(row=>row.cwd);
-      this.agents=(result.agents||[]).filter(row=>row.kind&&row.kind!=='codex');
+      this.agents=(result.agents||[]).filter(row=>row.kind&&(row.kind!=='codex'||result.codexTeamMemberSupported));
     }catch(error){this.projects=[];this.agents=[];if(this.create)this.create.error=error.message;}
     finally{
       this._projectsLoading=false;
@@ -1334,12 +1334,14 @@ class TeamsPanel{
       const agentLabel=this.node('label');
       agentLabel.append(this.node('span',t('执行 Agent')));
       const agentSelect=document.createElement('select');
+      const roleAgents=agents.filter(agent=>agent.kind!=='codex'||row.role==='member');
       if(!projects){agentSelect.disabled=true;agentSelect.append(new Option(t('正在读取 Agent…'),''));}
-      else if(!agents.length){agentSelect.disabled=true;agentSelect.append(new Option(t('没有可用的 ACP Agent'),''));}
+      else if(!roleAgents.length){agentSelect.disabled=true;agentSelect.append(new Option(t('没有可用的 ACP Agent'),''));}
       else{
-        if(agents.length===1&&!row.agent)row.agent=agents[0].kind;
-        if(agents.length>1)agentSelect.append(new Option(t('请选择 Agent…'),''));
-        for(const agent of agents)agentSelect.append(new Option(agent.label||agent.kind,agent.kind));
+        if(!roleAgents.some(agent=>agent.kind===row.agent))row.agent='';
+        if(roleAgents.length===1&&!row.agent)row.agent=roleAgents[0].kind;
+        if(roleAgents.length>1)agentSelect.append(new Option(t('请选择 Agent…'),''));
+        for(const agent of roleAgents)agentSelect.append(new Option(agent.label||agent.kind,agent.kind));
         agentSelect.value=row.agent||'';
       }
       agentSelect.onchange=()=>{row.agent=agentSelect.value;};
@@ -1386,7 +1388,8 @@ class TeamsPanel{
         if(item.name.trim())member.name=item.name.trim();
         members.push(member);
       }
-      const lead=members.find(m=>m.role==='lead')||members[0];
+      const lead=members.find(m=>m.role==='lead')||members.find(m=>m.agent!=='codex');
+      if(!lead){create.error=t('至少一位负责人；可继续添加成员或评审。');this.render();return;}
       const payload={name,project:create.project,members,leadId:lead.id,policy:{autoDispatch:create.autoDispatch!==false}},fingerprint=JSON.stringify(payload);
       if(create.attempt!==fingerprint){create.requestId=teamUUID();create.attempt=fingerprint;}
       payload.id=create.requestId;

@@ -110,7 +110,7 @@ func TestQueueDispatchClosedBeforeWriteRequeues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("editableEntry: %v", err)
 	}
-	outcome, message := server.dispatchSubmission("sess-suberr",
+	outcome, message, _ := server.dispatchSubmission("sess-suberr",
 		acpResolution{kind: "kimi", manager: manager, session: session}, entry)
 	if outcome != outcomeRequeue {
 		t.Fatalf("写入前已关闭的派发结果=%s（message=%q），必须为 requeue", outcome, message)

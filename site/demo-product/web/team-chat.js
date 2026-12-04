@@ -595,11 +595,11 @@ class TeamSettingsDialog{
     this.body=this.node('div',undefined,'picker-body');dialog.append(head,this.body);document.body.append(dialog);this._dialog=dialog;return dialog;
   }
   async open(team){
-    const dialog=this.dialog();this.team=team;this.error='';this.draftTags.clear();this.draftText.clear();this.render();dialog.showModal();
+    const dialog=this.dialog();this.team=team;this.agents=[];this.error='';this.draftTags.clear();this.draftText.clear();this.render();dialog.showModal();
     try{
       const detail=await this.request('/api/teams/'+encodeURIComponent(team.id));this.team=detail;
       if(detail.project){
-        try{const value=await this.request('/api/projects');this.agents=(value.agents||[]).filter(agent=>agent&&agent.kind&&agent.kind!=='codex');}catch{this.agents=[];}
+        try{const value=await this.request('/api/projects');this.agents=(value.agents||[]).filter(agent=>agent&&agent.kind&&(agent.kind!=='codex'||value.codexTeamMemberSupported));}catch{this.agents=[];}
       }
     }catch(error){this.error=error.message;}
     this.render();
@@ -613,14 +613,14 @@ class TeamSettingsDialog{
     const leadField=this.node('label',undefined,'team-role-card');
     leadField.append(this.node('span',t_safe('主控 Agent'),'team-role-label'));
     const leadSelect=document.createElement('select');leadSelect.className='team-role-select';leadSelect.disabled=this.busy;
-    for(const member of members)leadSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
+    for(const member of members.filter(member=>member.agentKind!=='codex'))leadSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
     leadSelect.value=team.leadId||'';leadSelect.onchange=()=>this.changeLead(leadSelect.value);
     leadField.append(leadSelect);
     const reviewerField=this.node('label',undefined,'team-role-card');
     reviewerField.append(this.node('span',t_safe('默认评审 Agent'),'team-role-label'));
     const reviewerSelect=document.createElement('select');reviewerSelect.className='team-role-select';reviewerSelect.disabled=this.busy;
     reviewerSelect.append(new Option(t_safe('不设置默认评审'),''));
-    for(const member of members)reviewerSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
+    for(const member of members.filter(member=>member.agentKind!=='codex'))reviewerSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
     reviewerSelect.value=reviewerID;
     reviewerSelect.onchange=()=>this.changeReviewer(reviewerSelect.value);
     reviewerField.append(reviewerSelect);roles.append(leadField,reviewerField);this.body.append(roles);
@@ -716,7 +716,7 @@ class TeamSettingsDialog{
         chip.className='team-tag-preset';chip.disabled=this.busy;presets.append(chip);
       }
       if(presets.children.length)info.append(presets);
-      if(member.id!==team.leadId){
+      if(member.id!==team.leadId&&member.agentKind!=='codex'){
         // 只读顾问：默认评审已承担审查语义，不同时兼任顾问。
         const advisorLabel=this.node('label',undefined,'team-member-advisor');
         const advisor=document.createElement('input');advisor.type='checkbox';advisor.checked=member.role==='advisor';
@@ -734,6 +734,13 @@ class TeamSettingsDialog{
     const select=document.createElement('select');select.className='team-add-agent';select.disabled=this.busy;
     for(const agent of candidates)select.append(new Option(agent.label||agent.kind,agent.kind));
     const role=document.createElement('select');role.className='team-add-role';role.disabled=this.busy;role.append(new Option(t_safe('成员'),'member'),new Option(t_safe('评审'),'reviewer'),new Option(t_safe('只读顾问'),'advisor'));
+    const syncRole=()=>{
+      const memberOnly=select.value==='codex';
+      if(memberOnly)role.value='member';
+      role.disabled=this.busy||memberOnly;
+    };
+    select.onchange=syncRole;
+    syncRole();
     const add=this.button(t_safe('＋ 添加 Agent'),()=>this.addMember(select.value,role.value));
     add.disabled=this.busy||!candidates.length;
     const addRow=this.node('div',undefined,'team-settings-add');addRow.append(select,role,add);memberSection.append(addRow);

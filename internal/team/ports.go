@@ -7,8 +7,9 @@ package team
 
 import (
 	"errors"
+	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/submission"
 )
 
@@ -30,8 +31,10 @@ const (
 
 // TeamSubmission 是 submissions 账本条目的 team 侧只读视图。
 type TeamSubmission struct {
-	Status string
-	Error  string
+	Status     string
+	Error      string
+	TurnID     string
+	NativeTurn bool
 }
 
 // QueueAdapter 把任务投递到既有 submissions 队列（§6.2）。实现方（httpd）：
@@ -53,11 +56,18 @@ type QueueAdapter interface {
 	CancelSubmission(threadID, submissionID string) error
 }
 
-// SessionResolver 解析成员会话归属（httpd 侧 resolveACP 的映射：live session
-// > Manager.Knows > 冷 List 探测）。known=false 表示没有 Agent 归属；known=true
-// 且 session=nil 表示归属明确但当前打不开。err 携带打开失败原因。
+// Session exposes the member operations used by the scheduler.
+type Session interface {
+	Snapshot() *jsoncompat.Object
+	Sequence() int
+	WaitAfter(sequence int, timeout time.Duration)
+	CancelTurnWithin(turnID string, timeout time.Duration) error
+	Respond(requestID string, response *jsoncompat.Object, commandIDs ...string) error
+}
+
+// SessionResolver returns known=true with a nil handle when the owner is known but unavailable.
 type SessionResolver interface {
-	Resolve(threadID string) (known bool, session *acpruntime.Session, err error)
+	Resolve(threadID string) (known bool, session Session, err error)
 	// Cwd 返回成员会话的工作目录；解析不到返回空串（exclusive 写任务缺
 	// cwd 时调度会跳过该轮，绝不无锁派发）。
 	Cwd(threadID string) string

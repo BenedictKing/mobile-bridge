@@ -285,7 +285,7 @@ func (h *handler) validateLeadRebind(teamRow *team.Team, sessionID string) error
 	if holder := teamSessionHolder(teamRow, sessionID); holder != "" {
 		return fmt.Errorf("会话已被成员 %s 绑定，一个会话同一时间只能属于一个成员", holder)
 	}
-	if _, ok := h.server.teamMemberKind(sessionID); !ok {
+	if kind, ok := h.server.teamMemberKind(sessionID); !ok || kind == "codex" {
 		return errors.New("阶段一 Team 成员仅支持 ACP Agent 会话，请从会话列表选择")
 	}
 	if teamRow.Project != "" {

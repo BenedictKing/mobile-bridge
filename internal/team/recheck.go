@@ -40,7 +40,14 @@ func (s *Service) RecheckRun(runID string) (*Run, error) {
 		if err != nil || session == nil {
 			continue
 		}
-		turn := uniqueRecheckTurn(session.Snapshot(), task.SentText)
+		snapshot := session.Snapshot()
+		submission, _ := s.queue.Submission(sessionID, task.SubmissionID)
+		var turn *jsoncompat.Object
+		if submission.NativeTurn {
+			turn = matchSubmissionTurn(snapshot, task.SentText, submission)
+		} else {
+			turn = uniqueRecheckTurn(snapshot, task.SentText)
+		}
 		if turn == nil || turnStatus(turn) != "completed" || cancelledTurn(turn) {
 			continue
 		}

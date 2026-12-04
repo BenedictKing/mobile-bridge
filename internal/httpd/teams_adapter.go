@@ -15,6 +15,7 @@ package httpd
 // available 标记复用。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -22,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 	"github.com/google/uuid"
@@ -107,9 +107,10 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 	if a.server.Queue == nil {
 		return team.TeamSubmission{}, false
 	}
+	receipt := team.TeamSubmission{NativeTurn: a.server.Creations.teamCodexTarget(threadID) != nil}
 	entry := a.server.Queue.get(threadID, submissionID)
 	if entry == nil {
-		return team.TeamSubmission{}, false
+		return receipt, false
 	}
 	// 爬梯耗尽（requeueEntry 第 10 次置 failed）只写 LastQueueError、Error 为空：带上
 	// 底层原因（账本已截断至 500 rune），保留「队列派发失败」前缀，否则 team 侧只剩
@@ -118,7 +119,8 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 	if errorText == "" && entry.Status == SubFailed && entry.LastQueueError != "" {
 		errorText = fmt.Sprintf("队列派发失败（重试 %d 次）：%s", entry.QueueAttempts, entry.LastQueueError)
 	}
-	return team.TeamSubmission{Status: entry.Status, Error: errorText}, true
+	receipt.Status, receipt.Error, receipt.TurnID = entry.Status, errorText, entry.TurnID
+	return receipt, true
 }
 
 // CancelSubmission 撤销仍处 queued 的条目（queue.go cancel）；条目已离开队列
@@ -126,6 +128,14 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 func (a teamQueueAdapter) CancelSubmission(threadID, submissionID string) error {
 	if a.server.Queue == nil {
 		return errSubmissionGone
+	}
+	// A native start in flight may publish its turn ID before cancellation can proceed.
+	if a.server.Creations.teamCodexTarget(threadID) != nil {
+		unlock, err := a.server.lockThreadCommand(context.Background(), threadID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	return a.server.Queue.cancel(threadID, submissionID)
 }
@@ -155,7 +165,8 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 		return "", errors.New("Lead 执行会话缺少团队、Run、成员或项目目录")
 	}
 	manager := p.server.acpAgentSet()[member.AgentKind]
-	if manager == nil {
+	isCodex := member.AgentKind == "codex"
+	if manager == nil && !(isCodex && p.server.codexTeamMemberSupported()) {
 		return "", fmt.Errorf("Agent %s 未配置", member.AgentKind)
 	}
 	ledger := p.server.Creations
@@ -183,10 +194,14 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 		}
 		return existing.ID, nil
 	}
-	entry, claimed, err := ledger.begin(requestID, &creationEntry{
+	claim := &creationEntry{
 		Agent: member.AgentKind, Project: project, ProjectCwd: cwd, Title: title,
 		Host: "local", At: ledger.now(), State: "creating",
-	})
+	}
+	if isCodex {
+		claim.Execution, claim.TeamID = "cli", teamID
+	}
+	entry, claimed, err := ledger.begin(requestID, claim)
 	if err != nil {
 		return "", err
 	}
@@ -195,6 +210,10 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 			return "", errors.New("Lead 执行会话创建结果尚不确定，请检查 Agent 会话列表后重试")
 		}
 		return entry.ID, nil
+	}
+	if isCodex {
+		id, _, err := p.server.createTeamCodexSession(requestID, cwd, title)
+		return id, err
 	}
 	session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
 	if createErr != nil {
@@ -216,12 +235,26 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID s
 // Resolve 返回成员会话归属事实、当前 ACP Session 和打开错误。只读历史必须
 // 在这里接入控制句柄，让不可恢复错误进入团队会话重建路径，而不是延迟到队列
 // watcher 中变成普通任务失败。
-func (r teamSessionResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
+func (r teamSessionResolver) Resolve(threadID string) (bool, team.Session, error) {
+	if r.server.teamCodexSession(threadID) != nil {
+		bridge := r.server.Codex
+		_, _, ready, connected := bridge.FollowerStatus(threadID)
+		if !ready || !connected {
+			if _, err := bridge.Watch(threadID, 1500*time.Millisecond); err != nil {
+				return true, nil, err
+			}
+		}
+		return true, teamCodexSession{bridge: bridge, id: threadID}, nil
+	}
 	resolution := r.server.resolveACP(threadID)
 	if resolution.err == nil && resolution.manager != nil && resolution.session != nil && resolution.session.ReadOnly() {
 		session, err := resolution.manager.Attach(threadID, resolution.session.Cwd, resolution.manager.InitializeTimeout)
-		return true, session, err
+		resolution.session, resolution.err = session, err
 	}
+	if resolution.session == nil {
+		return resolution.manager != nil, nil, resolution.err
+	}
+	resolution.session.Touch()
 	return resolution.manager != nil, resolution.session, resolution.err
 }
 
@@ -250,6 +283,9 @@ func (r teamSessionResolver) Recreate(agentKind, threadID, cwd string) (string, 
 // 绝不为了拿 cwd 去开进程——resolveACP 的 openACP 分支会 spawn，调度循环
 // 每轮都会走到这里。解析不到返回空串（exclusive 写任务缺 cwd 时本轮跳过）。
 func (r teamSessionResolver) Cwd(threadID string) string {
+	if entry := r.server.teamCodexSession(threadID); entry != nil {
+		return entry.ProjectCwd
+	}
 	agents := r.server.acpAgentSet()
 	kinds := make([]string, 0, len(agents))
 	for kind := range agents {
@@ -275,8 +311,11 @@ func (r teamSessionResolver) Cwd(threadID string) string {
 // （含 canonical 占位）命中即得。绝不 spawn、绝不冷 List 探测——绑定成员是
 // 创建请求的一部分，不允许以拉起 Agent 进程为副作用。前端只能从 /api/sessions
 // 列表选择成员会话，而该列表本身来自各 manager 的 list 缓存，所以正常路径
-// 总能命中；解析不到（未接入、属 codex 或已删除）阶段一一律拒绝。
+// 总能命中；解析不到（未接入或已删除）时拒绝。
 func (s *Server) teamMemberKind(sessionID string) (string, bool) {
+	if s.teamCodexSession(sessionID) != nil {
+		return "codex", true
+	}
 	agents := s.acpAgentSet()
 	kinds := make([]string, 0, len(agents))
 	for kind := range agents {

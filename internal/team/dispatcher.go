@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/google/uuid"
 )
@@ -142,7 +141,7 @@ func (s *Service) resolveWorkspaceBindingForSession(task *Task, member *TeamMemb
 // 的会话。返回 false 表示本轮暂缓——任务保持 planned，下一轮重新决策
 // （AIMD 冷却窗口语义）。实现不得长时间阻塞（在派发池工作体内执行）。
 type DispatchAdmission interface {
-	Admit(task *Task, member *TeamMember, session *acpruntime.Session) bool
+	Admit(task *Task, member *TeamMember, session Session) bool
 }
 
 // submitTaskLocked 是同步派发的兼容入口（旧单测直驱；生产路径经团队派发池
@@ -487,37 +486,56 @@ func (s *Service) cancelSideEffects(target cancelTarget) {
 	if target.submissionID == "" {
 		return
 	}
-	if sub, ok := s.queue.Submission(target.sessionID, target.submissionID); ok {
-		switch sub.Status {
-		case SubStatusQueued:
-			// 已离开队列（并发派发）视为良性：条目不再可撤。
-			_ = s.queue.CancelSubmission(target.sessionID, target.submissionID)
+	sub, ok := s.queue.Submission(target.sessionID, target.submissionID)
+	if ok && (sub.Status == SubStatusQueued || sub.NativeTurn && sub.Status == SubStatusUnknown) {
+		if s.queue.CancelSubmission(target.sessionID, target.submissionID) == nil {
 			return
-		case SubStatusAccepted, SubStatusUnknown:
-		default:
-			return // failed/cancelled/ignored：无需副作用。
 		}
+		sub, ok = s.queue.Submission(target.sessionID, target.submissionID)
+	}
+	if ok && sub.Status != SubStatusAccepted && sub.Status != SubStatusUnknown {
+		return
 	}
 	if _, session, _ := s.resolver.Resolve(target.sessionID); session != nil {
-		s.cancelAgentTurn(session, target.sentText)
+		s.cancelAgentTurn(session, target.sentText, sub)
 	}
 }
 
-// cancelTurnIfOurs 是 cancelAgentTurn 的默认实现：仅当快照里本任务的 turn
-// （按 sentText 全文匹配）仍在进行时调用 session.Cancel（manager.go:1062-1083；
-// 与用户手动停止同形态，view 落 interrupted）。返回是否真的发起了取消。
-func (s *Service) cancelTurnIfOurs(session *acpruntime.Session, sentText string) bool {
+// cancelTurnIfOurs 只向本任务仍在进行的回合发送停止请求。
+func (s *Service) cancelTurnIfOurs(session Session, sentText string, submission TeamSubmission) bool {
 	if session == nil {
 		return false
 	}
-	turn := matchTurn(session.Snapshot(), sentText)
+	turn := matchSubmissionTurn(session.Snapshot(), sentText, submission)
 	if turn == nil {
 		return false
 	}
 	if status, _ := turn.MustGet("status").(string); status != "inProgress" {
 		return false
 	}
-	return session.Cancel() == nil
+	turnID, _ := turn.MustGet("id").(string)
+	return turnID != "" && session.CancelTurnWithin(turnID, 0) == nil
+}
+
+// Native receipts identify the exact turn even when another task sent the same text.
+func matchSubmissionTurn(snapshot *jsoncompat.Object, sentText string, submission TeamSubmission) *jsoncompat.Object {
+	if !submission.NativeTurn {
+		return matchTurn(snapshot, sentText)
+	}
+	if snapshot == nil || submission.TurnID == "" {
+		return nil
+	}
+	turns, _ := snapshot.MustGet("turns").(*jsoncompat.Array)
+	if turns == nil {
+		return nil
+	}
+	for _, value := range turns.Items {
+		turn, _ := value.(*jsoncompat.Object)
+		if turn != nil && turn.MustGet("id") == submission.TurnID {
+			return turn
+		}
+	}
+	return nil
 }
 
 // matchTurn 在会话快照中按 sentText 全文匹配本任务的 turn（acpview
@@ -583,6 +601,11 @@ func turnErrorText(turn *jsoncompat.Object) string {
 					return text
 				}
 			}
+		}
+	}
+	if failure, _ := turn.MustGet("error").(*jsoncompat.Object); failure != nil {
+		if text, _ := failure.MustGet("message").(string); text != "" {
+			return text
 		}
 	}
 	if stopReason, _ := turn.MustGet("stopReason").(string); stopReason != "" {

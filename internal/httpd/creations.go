@@ -36,6 +36,7 @@ type creationEntry struct {
 	Model           string `json:"model,omitempty"`
 	Effort          string `json:"effort,omitempty"`
 	Execution       string `json:"execution,omitempty"`
+	TeamID          string `json:"teamId,omitempty"`
 	SourceID        string `json:"sourceId,omitempty"`
 	SourceNotice    string `json:"sourceNotice,omitempty"`
 	SourceOperation string `json:"sourceOperation,omitempty"`
@@ -318,6 +319,21 @@ func (c *creations) sourceNotices(sourceID string) []sourceCreationNotice {
 		return notices[i].at < notices[j].at
 	})
 	return notices
+}
+
+func (c *creations) teamCodexTarget(id string) *creationEntry {
+	if c == nil || id == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.entries {
+		if entry.ID == id && entry.Agent == "codex" && entry.TeamID != "" {
+			copy := *entry
+			return &copy
+		}
+	}
+	return nil
 }
 
 func (c *creations) cliTargets() []*creationEntry {

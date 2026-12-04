@@ -163,14 +163,17 @@ func newFakeResolver() *fakeResolver {
 	}
 }
 
-func (r *fakeResolver) Resolve(threadID string) (bool, *acpruntime.Session, error) {
+func (r *fakeResolver) Resolve(threadID string) (bool, Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err, known := r.unopenable[threadID]; known {
 		return true, nil, err
 	}
 	session := r.sessions[threadID]
-	return session != nil, session, nil
+	if session == nil {
+		return false, nil, nil
+	}
+	return true, session, nil
 }
 
 func (r *fakeResolver) Cwd(threadID string) string {
@@ -783,7 +786,7 @@ func TestCancelRecordsBeforeCancellingTurn(t *testing.T) {
 	// 钩子里安全断言「取消 turn 之前任务已 cancelled」。
 	var cancelCalls int
 	var statusAtCancel, stopReasonAtCancel, journalTailAtCancel string
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, text string) bool {
+	h.service.cancelAgentTurn = func(session Session, text string, _ TeamSubmission) bool {
 		cancelCalls++
 		statusAtCancel = h.taskOf(run.ID, "lead").Status
 		stopReasonAtCancel = h.taskOf(run.ID, "lead").StopReason
@@ -830,7 +833,7 @@ func TestCancelWithdrawsQueuedSubmissionWithoutTouchingSession(t *testing.T) {
 	run := h.createRun(t, ModeSingle, nil)
 	_, _ = h.waitForSubmission(t, "s-lead", "lead 任务")
 	cancelCalls := 0
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, text string) bool {
+	h.service.cancelAgentTurn = func(session Session, text string, _ TeamSubmission) bool {
 		cancelCalls++
 		return true
 	}
@@ -867,7 +870,7 @@ func TestTaskTimeoutFailsTaskThenCancelsOwnTurn(t *testing.T) {
 	var statusAtCancel, stopReasonAtCancel string
 	var cancelCalls int
 	cancelled := make(chan struct{})
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, text string) bool {
+	h.service.cancelAgentTurn = func(session Session, text string, _ TeamSubmission) bool {
 		cancelCalls++
 		statusAtCancel = h.taskOf(run.ID, "lead").Status
 		stopReasonAtCancel = h.taskOf(run.ID, "lead").StopReason
@@ -974,7 +977,7 @@ func TestRunTimeoutDwellsForRunnableProposedActions(t *testing.T) {
 	run := h.createRun(t, ModePipeline, plan)
 	// 手工 Session 的 Cancel 走 signalLocked（nil 通道），照取消用例先例注入
 	// no-op 钩子；超时对在途 turn 的取消语义已有专测（TestTaskTimeout…）。
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, sentText string) bool { return true }
+	h.service.cancelAgentTurn = func(session Session, sentText string, _ TeamSubmission) bool { return true }
 
 	subA, textA := h.waitForSubmission(t, "s-lead", "任务 a")
 	h.completeSubmission("s-lead", subA, textA, "分析完成。")
@@ -1033,7 +1036,7 @@ func TestRunTimeoutExemptionStackingClosesViaAnswer(t *testing.T) {
 		{ID: "c", MemberID: "rev", Prompt: "审查", DependsOn: []string{"a"}, WriteLock: TaskWriteLockNone},
 	}
 	run := h.createRun(t, ModePipeline, plan)
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, sentText string) bool { return true }
+	h.service.cancelAgentTurn = func(session Session, sentText string, _ TeamSubmission) bool { return true }
 
 	subA, textA := h.waitForSubmission(t, "s-lead", "任务 a")
 	h.completeSubmission("s-lead", subA, textA, "分析完成。")
@@ -1372,7 +1375,7 @@ func TestCancelUsesPersistedSentTextAfterPolicyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cancelledWith string
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, text string) bool {
+	h.service.cancelAgentTurn = func(session Session, text string, _ TeamSubmission) bool {
 		cancelledWith = text
 		return true
 	}
@@ -1703,9 +1706,9 @@ func TestRecoverRunReacquiresWriteLockForAdoptedTask(t *testing.T) {
 }
 
 // admissionHook 把函数适配成 DispatchAdmission（测试注入缝）。
-type admissionHook func(task *Task, member *TeamMember, session *acpruntime.Session) bool
+type admissionHook func(task *Task, member *TeamMember, session Session) bool
 
-func (f admissionHook) Admit(task *Task, member *TeamMember, session *acpruntime.Session) bool {
+func (f admissionHook) Admit(task *Task, member *TeamMember, session Session) bool {
 	return f(task, member, session)
 }
 
@@ -1723,7 +1726,7 @@ func TestCancelDuringDispatchWindowReleasesWriteLock(t *testing.T) {
 	// exclusive 任务的 cwd 解析依赖会话（Admission 缝也只对有会话者生效）。
 	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/shared-ws"))
 	entered, release := make(chan struct{}), make(chan struct{})
-	h.service.Admission = admissionHook(func(task *Task, member *TeamMember, session *acpruntime.Session) bool {
+	h.service.Admission = admissionHook(func(task *Task, member *TeamMember, session Session) bool {
 		select {
 		case entered <- struct{}{}:
 		default:
@@ -1857,8 +1860,9 @@ func TestFirstSuccessWinnerCancelsSiblingsAndWithdrawsSideEffects(t *testing.T) 
 	var closeOnce sync.Once
 	var devCancelCalls int
 	var devStatusAtCancel, devReasonAtCancel string
-	h.service.cancelAgentTurn = func(session *acpruntime.Session, text string) bool {
-		if session.ID != "s-dev" || run == nil {
+	h.service.cancelAgentTurn = func(session Session, text string, _ TeamSubmission) bool {
+		_, dev, _ := h.resolver.Resolve("s-dev")
+		if session != dev || run == nil {
 			return true
 		}
 		devCancelCalls++
