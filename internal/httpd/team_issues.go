@@ -222,24 +222,7 @@ func (h *handler) scheduledTeamIssue(teamID string) *team.Issue {
 }
 
 func (h *handler) teamIssueRunIDs(issue *team.Issue) map[string]bool {
-	runIDs := map[string]bool{}
-	for _, link := range issue.Links {
-		input := h.server.TeamInputs.Get(issue.TeamID, link.InputID)
-		if input == nil {
-			continue
-		}
-		for _, runID := range append(append([]string{}, input.RunIDs...), input.TargetRunID) {
-			if runID != "" {
-				runIDs[runID] = true
-			}
-		}
-		for _, workItem := range input.WorkItems {
-			if workItem.RunID != "" {
-				runIDs[workItem.RunID] = true
-			}
-		}
-	}
-	return runIDs
+	return h.server.TeamInputs.IssueRunIDs(issue.TeamID, issue.ID)
 }
 
 func (h *handler) handleTeamIssueDelete(teamID, issueID string) {

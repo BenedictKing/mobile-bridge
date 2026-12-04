@@ -816,3 +816,15 @@ test('send queue selection owns the persistent mode without a second toggle',asy
   assert.ok(app.includes("syncTeamQueueMode($('send-mode').value)"),'发送方式菜单应同步唯一排队开关');
   assert.ok(app.includes("teamQueueModeEnabled(currentTeam.id)?'queue':'send'"),'打开团队应恢复其发送方式');
 });
+
+test('a selected issue reference rides along with team messages until cleared',()=>{
+  const chat=require('../web/team-chat.js');
+  assert.equal(teamSubmissionFields('team-ref').teamIssueId,undefined);
+  chat.setTeamIssueReference('team-ref',{id:'issue-1',title:'抽取覆盖修复'});
+  assert.equal(teamSubmissionFields('team-ref').teamIssueId,'issue-1');
+  assert.equal(teamSubmissionFields('team-other').teamIssueId,undefined,'引用按团队隔离');
+  chat.clearTeamIssueReference('team-ref','issue-2');
+  assert.equal(teamSubmissionFields('team-ref').teamIssueId,'issue-1','清除其他事项时不影响当前引用');
+  chat.clearTeamIssueReference('team-ref','issue-1');
+  assert.equal(teamSubmissionFields('team-ref').teamIssueId,undefined);
+});

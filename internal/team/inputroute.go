@@ -130,6 +130,7 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 				active = append(active, run)
 			}
 		}
+		referenced := s.referencedIssueRoute(team, input, runs, active)
 		switch {
 		case input.ExplicitTarget && input.TargetTaskID != "" && input.TargetRunID != "":
 			targetRun := s.store.Run(input.TargetRunID)
@@ -161,6 +162,9 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 				kind, runID, taskID = "follow_up", targetRun.ID, ConversationTaskID(input.ID)
 				sourceTaskID = ""
 			}
+		case referenced != nil:
+			// 用户引用了事项：续接该事项的 Run，不按「活跃 Run 数量」猜测归属。
+			kind, runID, taskID, parentRunID, waitReason = referenced.kind, referenced.runID, referenced.taskID, referenced.parentRunID, referenced.waitReason
 		case len(active) > 1:
 			waitReason = "团队有多个未结束的 Run，请选择这条消息归属哪个 Run，或先收敛其他 Run"
 
@@ -224,6 +228,51 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 		}
 	}
 	return len(targets) > 0
+}
+
+type issueRoute struct {
+	kind, runID, taskID, parentRunID, waitReason string
+}
+
+// referencedIssueRoute 按输入引用的事项决定归属：该事项恰有一个可追加的活跃 Run
+// → 追加；其 Run 全部结束（或已达续做上限）→ 以最近一个为父 Run 修订；该事项
+// 有多个活跃 Run 或活跃 Run 是显式计划 → 停靠由用户选择。事项没有关联 Run
+// （新事项）返回 nil，沿用通用路由。runs/active 已排除归类专用 Run。
+func (s *Service) referencedIssueRoute(team *Team, input *TeamInput, runs, active []*Run) *issueRoute {
+	if input.ReferencedIssueID == "" || s.inputs == nil {
+		return nil
+	}
+	related := s.inputs.IssueRunIDs(team.ID, input.ReferencedIssueID)
+	if len(related) == 0 {
+		return nil
+	}
+	var relatedActive []*Run
+	for _, run := range active {
+		if related[run.ID] {
+			relatedActive = append(relatedActive, run)
+		}
+	}
+	switch len(relatedActive) {
+	case 0:
+		var latest *Run
+		for _, run := range runs {
+			if related[run.ID] && (latest == nil || run.CreatedAt.After(latest.CreatedAt)) {
+				latest = run
+			}
+		}
+		if latest == nil {
+			return nil
+		}
+		return &issueRoute{kind: "amend", runID: input.ID, taskID: "lead", parentRunID: latest.ID}
+	case 1:
+		run := relatedActive[0]
+		if !run.AutoPlan || run.Mode != ModeSingle {
+			return &issueRoute{waitReason: "引用事项的活跃 Run 是显式计划，请在 Run 详情页处理"}
+		}
+		return &issueRoute{kind: "follow_up", runID: run.ID, taskID: ConversationTaskID(input.ID)}
+	default:
+		return &issueRoute{waitReason: "引用的事项有多个未结束的 Run，请选择这条消息归属哪个 Run"}
+	}
 }
 
 // materializeRoute 按路由种类幂等落成 Run/Task（复用既有会话化路径——

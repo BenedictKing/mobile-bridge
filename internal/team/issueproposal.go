@@ -479,6 +479,34 @@ func (l *InputLedger) ListIssues(teamID string) []*Issue {
 	return rows
 }
 
+// IssueRunIDs 返回与事项关联的 Run 集合：经事项链接到的输入所路由/派生的全部 Run。
+func (l *InputLedger) IssueRunIDs(teamID, issueID string) map[string]bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	runIDs := map[string]bool{}
+	issue := l.issues[issueID]
+	if issue == nil || issue.TeamID != teamID {
+		return runIDs
+	}
+	for _, link := range issue.Links {
+		input := l.inputs[link.InputID]
+		if input == nil || input.TeamID != teamID {
+			continue
+		}
+		for _, runID := range append(append([]string{}, input.RunIDs...), input.TargetRunID) {
+			if runID != "" {
+				runIDs[runID] = true
+			}
+		}
+		for _, workItem := range input.WorkItems {
+			if workItem.RunID != "" {
+				runIDs[workItem.RunID] = true
+			}
+		}
+	}
+	return runIDs
+}
+
 func (l *InputLedger) IssueAssociationBriefing(teamID, inputID string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -525,6 +553,9 @@ func (l *InputLedger) IssueAssociationBriefing(teamID, inputID string) string {
 		builder.WriteString("当前团队已有 Issue（只能用以下 ID 关联，不要用标题猜 ID）：\n")
 		for _, issue := range existing {
 			fmt.Fprintf(&builder, "- issueId=%s · title=%s\n", issue.ID, truncateRunes(issue.Title, maxIssueTitleRunes))
+		}
+		if referenced := l.issues[input.ReferencedIssueID]; referenced != nil && referenced.TeamID == teamID {
+			fmt.Fprintf(&builder, "用户发送前在界面上选中了 issueId=%s（%s），本条消息大概率是对该事项的回复：优先 link 到它；只有内容明显属于其他主题时才另行关联或新建。\n", referenced.ID, truncateRunes(referenced.Title, maxIssueTitleRunes))
 		}
 	}
 	return builder.String()

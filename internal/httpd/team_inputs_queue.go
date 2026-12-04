@@ -281,6 +281,9 @@ func teamQueueInputProject(input *team.TeamInput) *jsoncompat.Object {
 		}
 		object.Set("issueLinks", links)
 	}
+	if input.ReferencedIssueID != "" {
+		object.Set("referencedIssueId", input.ReferencedIssueID)
+	}
 	if input.WaitingReason != "" {
 		object.Set("waitingReason", input.WaitingReason)
 	}

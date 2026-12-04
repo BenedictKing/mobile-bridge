@@ -14,7 +14,45 @@ function teamQueueModeEnabled(teamID){
 function teamSubmissionFields(teamID){
   const fields={teamMode:'team',teamId:teamID,teamIssueRoutingVersion:'2'};
   if(teamQueueModeEnabled(teamID))fields.teamQueueVersion='2';
+  const reference=teamIssueReference(teamID);
+  if(reference)fields.teamIssueId=reference.id;
   return fields;
+}
+
+// 输入框里的事项引用：在画布选中事项时设置，随团队消息带上 teamIssueId——主控归类
+// 优先关联该事项、路由优先续接它的 Run（inputroute.go referencedIssueRoute）。
+// 按团队保存；发送成功、删除事项或手动移除时清除。
+const teamIssueReferences=new Map();
+let teamIssueReferenceTeam=null;
+function teamIssueReference(teamID){return teamID?teamIssueReferences.get(teamID)||null:null;}
+function setTeamIssueReference(teamID,issue){
+  if(!teamID||!issue?.id)return;
+  teamIssueReferences.set(teamID,{id:issue.id,title:String(issue.title||'')});
+  renderTeamIssueReference();
+}
+function clearTeamIssueReference(teamID,issueID){
+  const reference=teamIssueReference(teamID);
+  if(!reference||issueID&&reference.id!==issueID)return;
+  teamIssueReferences.delete(teamID);
+  renderTeamIssueReference();
+}
+function showTeamIssueReference(teamID){teamIssueReferenceTeam=teamID||null;renderTeamIssueReference();}
+function renderTeamIssueReference(){
+  if(typeof document==='undefined'||typeof document.getElementById!=='function')return;
+  const anchor=document.getElementById('skill-pills');if(!anchor?.parentNode)return;
+  let chip=document.getElementById('team-issue-reference');
+  const reference=teamIssueReference(teamIssueReferenceTeam);
+  if(!reference){chip?.remove();return;}
+  const t=value=>typeof BridgeI18n!=='undefined'?BridgeI18n.t(value):value;
+  if(!chip){chip=document.createElement('div');chip.id='team-issue-reference';chip.className='team-issue-reference';anchor.parentNode.insertBefore(chip,anchor);}
+  const label=document.createElement('span');
+  label.textContent=t('引用事项')+' · '+(reference.title||reference.id.slice(0,8));
+  label.title=t('主控会优先把这条消息当作对该事项的回复');
+  const remove=document.createElement('button');
+  remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',t('移除事项引用'));
+  const teamID=teamIssueReferenceTeam;
+  remove.addEventListener('click',()=>clearTeamIssueReference(teamID));
+  chip.replaceChildren(label,remove);
 }
 
 // 输入队列状态词条（queueStatus → 展示文案）。
@@ -372,6 +410,7 @@ class TeamChatController{
     this.current=team||null;this.team=team||null;this.run=null;this.compact=false;this.generation++;
     this.refreshError='';this.queue=null;this.queueError='';this.queueExpanded=false;
     this.render();if(this.current){this.refreshRun(true);this.refreshQueue();}
+    showTeamIssueReference(this.current?.id);
   }
   close(){this.open(null);}
   openSettings(){if(this.current)new TeamSettingsDialog({request:this.request,onChange:team=>{this.onChange&&this.onChange(team);},onCompactLead:this.onCompactLead,onResetLead:this.onResetLead}).open(this.current);}
@@ -822,4 +861,4 @@ class TeamSettingsDialog{
     finally{this.busy=false;this.render();}
   }
 }
-if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};
+if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamIssueReference,setTeamIssueReference,clearTeamIssueReference,showTeamIssueReference,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};

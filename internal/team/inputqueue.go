@@ -168,9 +168,12 @@ type TeamInput struct {
 	WaitingReason string `json:"waitingReason,omitempty"`
 	// ExplicitTarget 只用于尚无路由意图的输入；一旦意图落账，重泵始终使用
 	// 持久化的 RouteStatus/TargetRunID/TargetTaskID/ParentRunID，不再重新规划。
-	ExplicitTarget bool            `json:"explicitTarget,omitempty"`
-	Revisions      []InputRevision `json:"revisions,omitempty"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
+	ExplicitTarget bool `json:"explicitTarget,omitempty"`
+	// ReferencedIssueID 是用户发送时在界面上选中的事项（输入框里的引用）：主控
+	// 归类优先关联它，路由优先续接它的 Run。仅是倾向提示，不改变校验规则。
+	ReferencedIssueID string          `json:"referencedIssueId,omitempty"`
+	Revisions         []InputRevision `json:"revisions,omitempty"`
+	UpdatedAt         time.Time       `json:"updatedAt"`
 }
 
 // Clone 深拷贝 TeamInput（账本出入库都返回副本）。
@@ -361,6 +364,8 @@ type InputAcceptOptions struct {
 	IssueRouting    bool
 	Intent          string
 	PlanningVersion int
+	// ReferencedIssueID 为用户在输入框引用的事项；不属于本团队或已删除时忽略。
+	ReferencedIssueID string
 }
 
 func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachments []string, policyDigest string, capacity int, options InputAcceptOptions) (*TeamInput, bool, error) {
@@ -393,6 +398,10 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 	}
 	sequence := l.teamsSeq[teamID] + 1
 	now := time.Now()
+	referencedIssueID := ""
+	if issue := l.issues[options.ReferencedIssueID]; issue != nil && issue.TeamID == teamID {
+		referencedIssueID = issue.ID
+	}
 	associationStatus := IssueAssociationUnclassified
 	if issueRouting {
 		associationStatus = IssueAssociationPending
@@ -404,6 +413,7 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 		ContentHash:     hash, AcceptedAt: now, QueueStatus: InputQueued,
 		AssociationStatus: associationStatus,
 		IssueRouting:      issueRouting,
+		ReferencedIssueID: referencedIssueID,
 		PolicyDigest:      policyDigest, Version: 1,
 		Revisions: []InputRevision{{
 			Revision: 1, Text: text, AttachmentIDs: append([]string(nil), attachments...),
@@ -426,6 +436,9 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 	}
 	if options.PlanningVersion != 0 {
 		event.Payload["planningVersion"] = jsoncompat.Num(options.PlanningVersion)
+	}
+	if referencedIssueID != "" {
+		event.Payload["referencedIssueId"] = referencedIssueID
 	}
 	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":accept"
 	if err := l.commitLocked(event, func() {
@@ -1061,6 +1074,7 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 			AcceptedAt:      now, QueueStatus: InputQueued,
 			AssociationStatus: IssueAssociationUnclassified,
 			IssueRouting:      payloadBool(event.Payload, "issueRouting"),
+			ReferencedIssueID: payloadString(event.Payload, "referencedIssueId"),
 			PolicyDigest:      payloadString(event.Payload, "policyDigest"), Version: 1,
 			Revisions: []InputRevision{{
 				Revision: 1, Text: text, AttachmentIDs: attachments,

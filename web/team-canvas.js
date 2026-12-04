@@ -736,6 +736,8 @@ class TeamCanvasController{
     this.applyTransform();
   }
   openDetail(issue,trigger,selection=null){
+    // 选中事项即在输入框挂上引用（team-chat.js setTeamIssueReference）。
+    if(typeof setTeamIssueReference==='function'&&!issue.scheduled)setTeamIssueReference(this.current?.id,issue);
     const run=(issue.runs||[])[0]||null;
     this.openLiveDetail({issue,run,trigger,selection});
     const requestToken=this.detailRequestToken,teamID=this.current?.id;
@@ -862,6 +864,7 @@ class TeamCanvasController{
         }
       }
       await this.request(path,{method:'DELETE',body:{}});
+      if(typeof clearTeamIssueReference==='function')clearTeamIssueReference(team.id,issue.id);
       if(this.current?.id!==team.id)return;
       if(this.detailIssue?.id===issue.id)this.closeDetail();
       this.notify?.(this.t('事项及关联对话已删除'));

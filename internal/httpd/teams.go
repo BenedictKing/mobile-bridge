@@ -1002,7 +1002,7 @@ func (h *handler) handleTeamConversationSend(threadID string, object *jsoncompat
 			h.fail(http.StatusConflict, errorBody("当前网关未启用输入队列"))
 			return true
 		}
-		input, duplicate, acceptErr := h.acceptTeamInputWithOptions(teamRow, threadID, payload.id, payload.text, payload.attachments, team.InputAcceptOptions{IssueRouting: issueRouting, PlanningVersion: planningVersion})
+		input, duplicate, acceptErr := h.acceptTeamInputWithOptions(teamRow, threadID, payload.id, payload.text, payload.attachments, team.InputAcceptOptions{IssueRouting: issueRouting, PlanningVersion: planningVersion, ReferencedIssueID: stringField(object, "teamIssueId")})
 		if acceptErr != nil {
 			h.failTeamInputError(acceptErr)
 			return true
@@ -1091,7 +1091,7 @@ func (h *handler) handleTeamInputsCreate(teamID string) {
 			h.fail(http.StatusConflict, errorBody("当前网关未启用输入队列"))
 			return
 		}
-		input, duplicate, acceptErr := h.acceptTeamInputWithOptions(teamRow, teamLeadSessionID(teamRow), payload.id, payload.text, payload.attachments, team.InputAcceptOptions{IssueRouting: issueRouting, Intent: intent, PlanningVersion: planningVersion})
+		input, duplicate, acceptErr := h.acceptTeamInputWithOptions(teamRow, teamLeadSessionID(teamRow), payload.id, payload.text, payload.attachments, team.InputAcceptOptions{IssueRouting: issueRouting, Intent: intent, PlanningVersion: planningVersion, ReferencedIssueID: stringField(body, "teamIssueId")})
 		if acceptErr != nil {
 			h.failTeamInputError(acceptErr)
 			return
