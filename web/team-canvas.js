@@ -159,6 +159,7 @@ class TeamCanvasController{
     this.nodes=document.getElementById('team-canvas-nodes');
     this.wires=document.getElementById('team-canvas-wires');
     this.detail=document.getElementById('team-canvas-detail');
+    this.detailResize=document.getElementById('team-canvas-detail-resize');
     this.summary=document.getElementById('team-canvas-summary');
     this.pulse=document.getElementById('team-canvas-pulse');
     this.error=document.getElementById('team-canvas-error');
@@ -190,6 +191,7 @@ class TeamCanvasController{
     document.getElementById('team-canvas-zoom-out').addEventListener('click',()=>this.zoomAt(this.transform.scale/1.2));
     document.getElementById('team-canvas-zoom-in').addEventListener('click',()=>this.zoomAt(this.transform.scale*1.2));
     document.getElementById('team-canvas-detail-close').addEventListener('click',()=>this.closeDetail());
+    this.bindDetailResize();
     this.detail.addEventListener('keydown',event=>{
       if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!this.livePanel?.clearSelection())this.closeDetail();}
       else if(event.key==='Tab'&&this.detail.getAttribute('aria-modal')==='true'){
@@ -217,7 +219,62 @@ class TeamCanvasController{
       if(event.ctrlKey||event.metaKey)this.zoomAt(this.transform.scale*(event.deltaY<0?1.08:.92),event.clientX,event.clientY);
       else{this.transform.x-=event.deltaX;this.transform.y-=event.deltaY;this.userInteracted=true;this.applyTransform();}
     },{passive:false});
-    window.addEventListener('resize',()=>{if(this.root.hidden)return;this.syncCurrentRunButton();this.render();});
+    window.addEventListener('resize',()=>{
+      if(this.root.hidden)return;
+      if(!this.detail.hidden){
+        const modal=String(window.matchMedia('(max-width:720px)').matches);
+        if(this.detail.getAttribute('aria-modal')!==modal){
+          this.detail.setAttribute('aria-modal',modal);
+          this.livePanel?.render();
+        }
+        this.syncDetailResizeValue();
+      }
+      this.syncCurrentRunButton();this.render();
+    });
+  }
+  bindDetailResize(){
+    const handle=this.detailResize;
+    let drag=null;
+    handle.addEventListener('pointerdown',event=>{
+      if(event.button!==0||!event.isPrimary)return;
+      handle.setPointerCapture(event.pointerId);
+      drag={id:event.pointerId,startX:event.clientX,offset:event.clientX-this.detail.getBoundingClientRect().left,moved:false};
+    });
+    handle.addEventListener('pointermove',event=>{
+      if(drag?.id!==event.pointerId||(!drag.moved&&event.clientX===drag.startX))return;
+      const {right,width}=this.detail.parentElement.getBoundingClientRect();
+      drag.moved=true;
+      this.setDetailWidth((right-event.clientX+drag.offset)/width);
+    });
+    handle.addEventListener('lostpointercapture',event=>{
+      if(drag?.id!==event.pointerId)return;
+      const {moved}=drag;
+      drag=null;
+      if(moved&&!this.detail.hidden)this.finishDetailResize();
+    });
+    handle.addEventListener('keydown',event=>{
+      const width=this.detail.offsetWidth/this.detail.parentElement.clientWidth;
+      const target={ArrowLeft:width+.05,ArrowRight:width-.05,Home:.25,End:.75}[event.key];
+      if(target===undefined)return;
+      event.preventDefault();
+      this.setDetailWidth(target);
+      this.finishDetailResize();
+    });
+  }
+  setDetailWidth(fraction){
+    const percent=Math.max(25,Math.min(75,fraction*100));
+    this.root.style.setProperty('--team-canvas-detail-width',percent+'%');
+    this.detailResize.setAttribute('aria-valuenow',String(Math.round(percent)));
+  }
+  syncDetailResizeValue(){
+    if(this.detail.hidden||!this.detail.parentElement?.clientWidth||window.matchMedia('(max-width:720px)').matches)return;
+    const percent=100*this.detail.offsetWidth/this.detail.parentElement.clientWidth;
+    this.detailResize.setAttribute('aria-valuenow',String(Math.round(percent)));
+  }
+  finishDetailResize(){
+    if(this.view!=='canvas')return;
+    this.syncDetailLayout();
+    if(this.detailIssue)this.focusItem(this.detailIssue.id);
   }
   visibleCurrentRun(){
     const run=this.currentRun;if(!run)return null;
@@ -265,6 +322,7 @@ class TeamCanvasController{
     this.restoreDetail=null;this.detailIssue=issue;this.detailRun=run;this.detailMode=issue?'issue':'current';this.detailTrigger=trigger;
     this.detail.hidden=false;this.detail.classList.add('open');this.detail.setAttribute('aria-modal',String(window.matchMedia('(max-width:720px)').matches));
     this.detail.setAttribute('aria-label',this.t(issue?'事项详情':'当前 Run'));
+    this.syncDetailResizeValue();
     this.syncDetailLayout();if(issue)this.focusItem(issue.id);
     this.detailRequestToken={};this.liveSelection=selection;
     if(issue)this.renderDetail(issue);else this.renderCurrentDetail();

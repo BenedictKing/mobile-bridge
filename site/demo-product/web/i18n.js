@@ -2396,6 +2396,7 @@ const en={
   "任务关系": "Task relationships",
   "任务图刷新失败，已使用 Run 任务列表。": "The task graph failed to refresh. Showing the run task list. ",
   "任务关系图": "Task relationship graph",
+  "调整查看窗宽度": "Resize detail pane",
   "选择成员或任务，查看负责人、等待前置与下游解锁。": "Select a member or task to see its owner, blocking dependencies and downstream tasks.",
   "选中成员": "Selected member",
   "个关联任务": "related tasks",

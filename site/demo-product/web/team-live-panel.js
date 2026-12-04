@@ -123,6 +123,7 @@ class TeamLivePanelController{
   }
   close(){
     this.generation++;this.team=null;this.run=null;this.detail=null;this.graph=null;this.issue=null;
+    this.graphResize?.disconnect();this.graphResize=null;
     this.pinned=null;this.hoverTaskId=null;this.focusTaskId=null;this.root.replaceChildren();
   }
   async load(generation=this.generation){
@@ -204,8 +205,7 @@ class TeamLivePanelController{
     this.rendering=true;
     try{
       const focus=this.captureFocus();
-      const graphScroll=this.root.querySelector?.('.team-live-graph-scroll')?.scrollLeft||0;
-      const graphTop=this.root.querySelector?.('.team-live-graph-scroll')?.scrollTop||0;
+      this.graphResize?.disconnect();this.graphResize=null;
       this.root.replaceChildren();this.root.className='team-live-panel';this.root.setAttribute('aria-label',this.t('实时 Run'));
       if(!this.run)return;
       const head=this.node('div',undefined,'team-live-head');
@@ -223,7 +223,6 @@ class TeamLivePanelController{
       if(this.error||this.graphError)actions.append(this.button(this.t('重试'),'plain',()=>{this.loading=true;this.render();this.load(++this.generation);}));
       this.root.append(actions);
       this.restoreFocus(focus);
-      const scroller=this.root.querySelector?.('.team-live-graph-scroll');if(scroller){scroller.scrollLeft=graphScroll;scroller.scrollTop=graphTop;}
     }finally{this.rendering=false;}
   }
   updateSelection(){
@@ -267,7 +266,12 @@ class TeamLivePanelController{
     const compact=typeof globalThis.matchMedia==='function'&&globalThis.matchMedia('(max-width:720px)').matches;
     const layout=!compact&&typeof teamGraphLayout==='function'?teamGraphLayout(nodes,'TB',node=>teamGraphNodeHeight(node),240):null;
     if(layout){
-      const scroll=this.node('div',undefined,'team-live-graph-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',this.t('任务关系图'));
+      const graph=this.node('div',undefined,'team-live-graph-fit');
+      graph.setAttribute('role','region');graph.setAttribute('aria-label',this.t('任务关系图'));
+      const frame=this.node('div',undefined,'team-live-graph-frame');
+      // 查看窗正文提供 cqh，展开查看窗后图也能完整放进一次可见的正文区域。
+      frame.style.width=`min(100%, ${layout.width}px, calc(min(460px, 100cqh) * ${layout.width/layout.height}))`;
+      frame.style.aspectRatio=layout.width+' / '+layout.height;
       const stage=this.node('div',undefined,'team-live-graph-stage');stage.style.width=layout.width+'px';stage.style.height=layout.height+'px';
       const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','team-live-graph-edges');svg.setAttribute('width',layout.width);svg.setAttribute('height',layout.height);svg.setAttribute('viewBox','0 0 '+layout.width+' '+layout.height);svg.setAttribute('aria-hidden','true');
       const defs=document.createElementNS('http://www.w3.org/2000/svg','defs'),marker=document.createElementNS('http://www.w3.org/2000/svg','marker');
@@ -283,7 +287,11 @@ class TeamLivePanelController{
         const position=layout.nodes[node.id],card=this.renderTaskNode(node,relations,true);
         card.style.left=(position.x-position.width/2)+'px';card.style.top=(position.y-position.height/2)+'px';card.style.width=position.width+'px';card.style.height=position.height+'px';stage.append(card);
       }
-      scroll.append(stage);section.append(scroll);
+      frame.append(stage);graph.append(frame);section.append(graph);
+      this.graphResize=new ResizeObserver(([entry])=>{
+        stage.style.transform=`scale(${entry.contentRect.width/layout.width})`;
+      });
+      this.graphResize.observe(frame);
     }else{
       const list=this.node('div',undefined,'team-live-graph-list');
       for(const layer of teamLiveLayers(nodes)){

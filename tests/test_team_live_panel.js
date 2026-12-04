@@ -205,6 +205,32 @@ test('live workflow nodes share run graph content and keep task selection',t=>{
   card.listeners.click();assert.deepEqual(controller.pinned,{kind:'task',id:'task'});
 });
 
+test('a wide task graph fits the available width and releases its observer on close',t=>{
+  const {root}=installDOM(t),saved={teamGraphLayout:global.teamGraphLayout,teamGraphNodeHeight:global.teamGraphNodeHeight,dagre:global.dagre,ResizeObserver:global.ResizeObserver};
+  const {teamGraphLayout,teamGraphNodeHeight}=require('../web/team.js');
+  Object.assign(global,{teamGraphLayout,teamGraphNodeHeight,dagre:require('../web/vendor/dagre.min.js')});
+  t.after(()=>Object.assign(global,saved));
+  let resize,frame,disconnected=false;
+  global.ResizeObserver=class{
+    constructor(callback){resize=width=>callback([{contentRect:{width}}]);}
+    observe(node){frame=node;}
+    disconnect(){disconnected=true;}
+  };
+  const controller=new TeamLivePanelController({root});
+  const tasks=[{id:'lead',status:'completed'},...['a','b','c'].map(id=>({id,status:'running',dependsOn:['lead']}))];
+  controller.team={id:'team',members:[]};
+  controller.run=controller.detail={id:'run',tasks};
+  controller.render();
+  const graph=root.querySelector('.team-live-graph-fit'),stage=frame.children[0];
+  assert.equal(graph.getAttribute('role'),'region');
+  assert.equal(graph.querySelectorAll('[data-live-task]').length,4);
+  assert.equal(graph.querySelectorAll('[data-from]').length,3);
+  const nativeWidth=parseFloat(stage.style.width);
+  resize(nativeWidth/4);assert.equal(stage.style.transform,'scale(0.25)');
+  resize(nativeWidth/2);assert.equal(stage.style.transform,'scale(0.5)');
+  controller.close();assert.equal(disconnected,true);
+});
+
 test('broadcast and repair stages expose their actual execution sessions and anchors',t=>{
   const{root}=installDOM(t),opened=[],located=[];
   const controller=new TeamLivePanelController({root,openSession:(...args)=>opened.push(args),openRun:(...args)=>located.push(args)});
