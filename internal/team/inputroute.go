@@ -112,6 +112,12 @@ func (s *Service) queueBudgetState(team *Team) (bool, string) {
 // routeOneInput 推进单条输入：意图 → 创建/追加 → 确认。返回是否在本轮
 // 确认 routed（停靠/幂等跳过返回 false）。
 func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded bool, budgetReason string) bool {
+	return s.routeInput(team, input, budgetExceeded, budgetReason, false)
+}
+
+// routeInput 是 routeOneInput 的主体；retried 表示本轮已因意图过时重新决定过一次，
+// 不再递归释放，保证单轮有界。
+func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, budgetReason string, retried bool) bool {
 	kind, runID, taskID, parentRunID := input.RouteStatus, input.TargetRunID, input.TargetTaskID, input.ParentRunID
 	sourceTaskID := input.SourceTaskID
 	hasIntent := (input.QueueStatus == InputRouting || input.QueueStatus == InputWaitingInput) && kind != ""
@@ -179,6 +185,13 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 		default:
 			kind, runID, taskID = "new_task", input.ID, "lead"
 		}
+		// 验证闸门窗口内不固定追加意图：追加必然被拒，固定后会按旧意图反复重试。
+		// 无意图停靠每轮重新决定，验证结束后自动追加（或在终局后改为修订）。
+		if kind == "follow_up" && waitReason == "" {
+			if target := s.store.Run(runID); target != nil && target.Status == RunReducing {
+				waitReason = "当前 Run 正在验证，验证结束后会自动续接这条消息"
+			}
+		}
 	}
 	if waitReason != "" {
 		if err := s.inputs.MarkWaitingInput(team.ID, input.ID, waitReason); err != nil {
@@ -203,8 +216,25 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 	// ② 幂等创建 Run/Task（确定性 ID：重放命中既有 Run/Task）。
 	input.SourceTaskID = sourceTaskID
 	createErr := s.materializeRoute(team, input, kind, runID, taskID, parentRunID)
+	if createErr != nil && kind == "follow_up" && s.followUpMaterialized(runID, taskID) {
+		// 追加任务早已落账（例如落账后崩溃、Run 随后结束）：按已完成路由确认。
+		createErr = nil
+	}
 	if createErr != nil {
 		waitReason = createErr.Error()
+		if !retried && s.routeIntentObsolete(team, kind, runID, parentRunID) {
+			// 意图已过时且没有副作用：释放意图并按当前 Run 状态立即重新决定一次
+			// （目标 Run 已结束 → 修订；父 Run 恢复执行 → 追加），不再按旧意图永久
+			// 重试。只在归属确实会变化时释放，避免同一决定反复落账。
+			if err := s.inputs.ReleaseRoutingIntent(team.ID, input.ID, waitReason); err != nil {
+				log.Printf("team %s 输入 %s 释放路由意图失败: %v", team.ID, input.ID, err)
+				return false
+			}
+			if fresh := s.inputs.Get(team.ID, input.ID); fresh != nil {
+				return s.routeInput(team, fresh, budgetExceeded, budgetReason, true)
+			}
+			return false
+		}
 		if err := s.inputs.MarkWaitingInput(team.ID, input.ID, waitReason); err != nil {
 			log.Printf("team %s 输入 %s 停靠记账失败: %v", team.ID, input.ID, err)
 		}
@@ -228,6 +258,32 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 		}
 	}
 	return len(targets) > 0
+}
+
+// routeIntentObsolete 报告固定意图是否已因 Run 状态变化而失效且未产生副作用：
+// 追加目标已结束或已达续做上限（追加任务未落账）；修订的父 Run 已恢复执行
+// 或消失（修订 Run 尚未创建）。其余失败（如活跃 Run 暂时拒绝）保留意图。
+func (s *Service) routeIntentObsolete(team *Team, kind, runID, parentRunID string) bool {
+	policy := policyOf(s.store.Team(team.ID))
+	switch kind {
+	case "follow_up":
+		// 调用方已排除「追加任务早已落账」的情形。
+		run := s.store.Run(runID)
+		return run == nil || terminalRun(run.Status) || goalLoopRequiresAmend(run, policy)
+	case "amend":
+		if s.store.Run(runID) != nil {
+			return false
+		}
+		parent := s.store.Run(parentRunID)
+		return parent == nil || !terminalRun(parent.Status) && !goalLoopRequiresAmend(parent, policy)
+	}
+	return false
+}
+
+// followUpMaterialized 报告追加路由的目标任务是否已在目标 Run 中落账。
+func (s *Service) followUpMaterialized(runID, taskID string) bool {
+	run := s.store.Run(runID)
+	return run != nil && findTaskIn(run, taskID) != nil
 }
 
 type issueRoute struct {

@@ -760,15 +760,21 @@ test('queue panel lists inputs with reasons, work items and queued actions',asyn
     assert.deepEqual(labels,['排队中','等待处理','已路由']);
     // 等待原因与路由提示分开说。
     assert.match(text(rows[1]),/多个未结束的 Run/);
-    assert.match(text(rows[1]),/排队操作不可用/);
+    assert.doesNotMatch(text(rows[1]),/排队操作不可用/);
     // 已路由：目标 Run 可跳转，工作项计数可见，修订次数可见。
     assert.equal(find(rows[2],'team-queue-run').length,1);
     assert.match(text(rows[2]),/工作项 1/);
     assert.match(text(rows[1]),/第2次修订/);
-    // 排队行有 立即发送/编辑/删除；waiting/routed 行没有。
+    // 排队行有 立即发送/编辑/删除；尚未确定归属的停靠行可直接取消；routed 行没有操作。
     const queuedButtons=find(rows[0],'team-queue-actions')[0].children.map(node=>node.textContent);
     assert.deepEqual(queuedButtons,['立即发送','编辑','删除']);
-    assert.equal(find(rows[1],'team-queue-actions').length,0);
+    const waitingButtons=find(rows[1],'team-queue-actions')[0].children;
+    assert.deepEqual(waitingButtons.map(node=>node.textContent),['取消这条消息']);
+    assert.equal(find(rows[2],'team-queue-actions').length,0);
+    waitingButtons[0].onclick();
+    await flush();await flush();
+    const cancelled=posts.find(call=>call.path&&call.path.endsWith('/inputs/in-1/cancel'));
+    assert.ok(cancelled&&cancelled.method==='POST'&&cancelled.body.version===3);
     // 已是优先的排队输入不再显示「立即发送」。
     assert.equal(find(rows[1],'team-queue-priority').length,1);
     // 立即发送携带操作 UUID 与期望版本。

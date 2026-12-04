@@ -820,6 +820,28 @@ func (l *InputLedger) RevokeRoutingIntent(teamID, inputID, opID string, expected
 	return input.Clone(), false, nil
 }
 
+// ReleaseRoutingIntent 由路由器在意图无法落成且没有任何副作用时释放意图：输入回到
+// 无意图的 waiting_input（保留 reason 供展示），下一轮按当前 Run 状态重新决定归属，
+// 用户也可取消或改选归属。避免目标 Run 已结束后输入按旧意图永久重试。
+func (l *InputLedger) ReleaseRoutingIntent(teamID, inputID, reason string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	input := l.inputs[inputID]
+	if input == nil || input.TeamID != teamID {
+		return ErrNotFound
+	}
+	if input.QueueStatus != InputRouting && input.QueueStatus != InputWaitingInput || input.RouteStatus == "" {
+		return nil
+	}
+	event := newEvent("", EventInputRouteIntentRevoked, "router", map[string]any{
+		"inputId": inputID, "teamId": teamID, "reason": reason,
+		"routeKind": input.RouteStatus, "targetRunId": input.TargetRunID,
+		"targetTaskId": input.TargetTaskID, "parentRunId": input.ParentRunID,
+	})
+	event.IdempotencyKey = fmt.Sprintf("team:%s:input:%s:release-intent:%d", teamID, inputID, input.Version)
+	return l.commitLocked(event, func() { l.applyInputEvent(event) })
+}
+
 // MarkRouted 确认路由完成（routing → routed）：runID/taskID 落账并同批追加
 // work_item_linked（WorkItem 是需求到 Run/Task 的索引）。幂等：同 runID 的
 // routed 重放跳过。
@@ -1243,6 +1265,11 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 		input.WorkItems = nil
 		input.WorkItemIDs = nil
 		input.WaitingReason = ""
+		if reason := payloadString(event.Payload, "reason"); reason != "" {
+			// 路由器释放（ReleaseRoutingIntent）：停在无意图的 waiting_input 并保留原因。
+			input.QueueStatus = InputWaitingInput
+			input.WaitingReason = reason
+		}
 		input.Version++
 		input.UpdatedAt = event.CreatedAt
 	case EventInputRouted:

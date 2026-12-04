@@ -627,7 +627,14 @@ class TeamCanvasController{
     if(!window.confirm(this.t('删除这条消息？Run 执行记录保留。')+'\n'+(input.text||this.t('附件消息'))))return;
     button.disabled=true;
     try{
-      await this.request('/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId||input.id),{method:'DELETE',body:{version:input.version}});
+      const path='/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId||input.id);
+      let version=input.version;
+      // 仍在排队或尚未确定归属的停靠消息不能直接删除：先取消（尚未派发），再删除。
+      if(input.queueStatus==='queued'||input.queueStatus==='waiting_input'&&!input.routeStatus){
+        const cancelled=await this.request(path+'/cancel',{method:'POST',body:{id:teamUUID(),version}});
+        version=cancelled?.version??version;
+      }
+      await this.request(path,{method:'DELETE',body:{version}});
       if(this.current?.id!==team.id)return;
       this.notify?.(this.t('消息已删除'));await this.refresh(true);
     }catch(error){if(this.current?.id===team.id)this.error.textContent=error.message||this.t('删除消息失败');}

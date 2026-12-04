@@ -393,8 +393,13 @@ class TeamChatController{
           retarget:runId=>this.queueAction(input,'retarget',{runId}),
           cancel:()=>this.queueAction(input,'cancel'),
         }));
+      }else if(status==='waiting_input'&&!input.routeStatus){
+        // 尚未确定归属的停靠（显式计划、预算等）：尚未派发，可直接取消。
+        const actions=this.node('div',undefined,'team-queue-actions');
+        actions.append(this.button(t_safe('取消这条消息'),()=>this.queueAction(input,'cancel')));
+        row.append(actions);
       }else if(status==='waiting_input'||status==='routing'){
-        row.append(this.node('p',t_safe('已进入路由，排队操作不可用；运行中的修订请发送新消息。'),'team-queue-reason'));
+        row.append(this.node('p',t_safe('已确定归属，目标 Run 可以接收后会自动续接。'),'team-queue-reason'));
       }
       list.append(row);
     }
