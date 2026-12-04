@@ -35,6 +35,12 @@ func RunWaitingAction(run *Run) WaitingAction {
 		}
 		return set("verify", "查看验证失败并重新验证", "verification_failed")
 	}
+	if run.StopReason == actionsAwaitingApprovalStopReason {
+		return set("approve_actions", "批准或拒绝主控提议的动作", "actions_pending")
+	}
+	if strings.HasPrefix(run.StopReason, swarmUnpassedStopReason) {
+		return set("inspect", "处理 Swarm 检查阻塞后继续", "swarm_unpassed")
+	}
 	if strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
 		// 目标循环停靠：按原因给出可直接执行的下一步，而不是泛化的「查看阻塞原因」。
 		switch DisplayStopReason(run.StopReason) {

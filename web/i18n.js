@@ -2221,6 +2221,7 @@ const en={
   "已确定归属，目标 Run 可以接收后会自动续接。": "The target run is decided; this message continues there once the run can accept it.",
   "主控会优先把这条消息当作对该事项的回复": "The lead will treat this message as a reply to this issue first",
   "移除事项引用": "Remove issue reference",
+  "主控提议的动作等待你确认：在下方提议卡逐条批准或拒绝，处理后 Run 会自动继续。": "The lead's proposed actions need your decision: approve or reject each one in the proposal cards below, and the run continues automatically.",
   "自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。": "Automatic continuation has reached its limit, so Continue cannot resume this run. Send a follow-up request in team chat to start a revision run that uses this run as its parent and keeps the existing results.",
   "待回答问题": "Open questions",
   "独立工作区：": "Isolated workspace: ",

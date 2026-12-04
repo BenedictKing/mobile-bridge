@@ -3118,7 +3118,11 @@ func TestLeadActionsSettleRetriesWholeBatchOnJournalFailure(t *testing.T) {
 	if got := len(h.eventsOfType(run.ID, EventActionProposed)); got != 1 {
 		t.Fatalf("重试不得重复落 action_proposed，实际 %d 条", got)
 	}
-	waitFor(t, "run 完成", func() bool { return terminalRun(h.store.Run(run.ID).Status) })
+	// 自动派发关闭：未确认的提议不作废，Run 停靠等用户批准或拒绝。
+	waitFor(t, "run 停靠等确认", func() bool {
+		fresh := h.store.Run(run.ID)
+		return fresh.Status == RunWaitingInput && fresh.StopReason == actionsAwaitingApprovalStopReason
+	})
 }
 
 // ---- 评审遗留①②④：顺路修复的判别测试 ----

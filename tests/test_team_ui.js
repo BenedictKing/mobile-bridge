@@ -146,6 +146,17 @@ test('a run parked at the goal continuation limit points to team chat instead of
   assert.ok(labels.includes('Cancel')&&labels.includes(BridgeI18n.t('创建修订 Run')));
   assert.equal(teamRunStopReasonText({stopReason:'goal_loop: 任务数量已达上限，目标尚未验收完成'}).startsWith('goal_loop'),false);
 });
+test('a run waiting for proposal decisions points to the proposal cards instead of offering continue',()=>{
+  const {TeamRunScreen}=require('../web/team.js');
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>{throw new Error('不应发请求');}});
+  screen.render=()=>{};screen.teamId='t1';screen.runId='r1';screen.team={id:'t1',version:1,policy:{},members:[]};
+  screen.detail={id:'r1',status:'waiting_input',stopReason:'主控提议的动作等待确认：批准后执行，全部拒绝后收尾',
+    nextAction:{kind:'approve_actions',reasonCode:'actions_pending',label:'批准或拒绝主控提议的动作'},tasks:[{status:'completed'}]};
+  const actions=screen.renderActions();
+  assert.match(text(actions),/approve or reject each one/);
+  const labels=actions.children.map(node=>node.textContent);
+  assert.ok(!labels.includes('Continue'),'等确认时「继续」只会再次停靠，不提供');
+});
 test('requests that need the member chat are shown with a way to open it',()=>{
   const {renderTeamQuestionCard}=require('../web/team.js');
   const opened=[];

@@ -655,7 +655,7 @@ func PlanResume(run *Run) ([]Transition, bool) {
 					}
 				}
 			}
-			if status != "" && !pendingLeadWork && (status != RunCompleted || !verifyPending(run)) {
+			if status != "" && !pendingLeadWork && (status != RunCompleted || !completionNeedsLoop(run)) {
 				transitions = append(transitions, Transition{
 					Kind:       TransitionRunStatus,
 					Status:     status,
@@ -665,4 +665,22 @@ func PlanResume(run *Run) ([]Transition, bool) {
 		}
 	}
 	return transitions, true
+}
+
+// completionNeedsLoop 报告全终态折叠为 completed 前是否还要交给调度循环处理：验证闸门
+// 未跑或结果未通过、Swarm 候选检查未通过、仍有未决的主控提议。resume 不得在这些情形下
+// 直接收尾为 completed，回到执行态由 passFold 的守卫重新判定（复验、停靠或执行）。
+func completionNeedsLoop(run *Run) bool {
+	if len(run.VerifyCommand) > 0 && (run.Verify == nil || run.Verify.ExitCode != 0) {
+		return true
+	}
+	if run.Swarm != nil && !swarmRunPassed(run) {
+		return true
+	}
+	for _, action := range run.PendingActions {
+		if action.Status == ActionStatusProposed {
+			return true
+		}
+	}
+	return false
 }

@@ -296,6 +296,34 @@ func (s *Service) ensureVerifyGateLocked(state *runState, run *Run) {
 	s.launchVerifyGateLocked(state, run)
 }
 
+// verifyGateHoldsCompletionLocked 在 fold 判 completed 时决定验证闸门是否接管终局（调用方
+// 持有 state.mu）：闸门未跑 → 推进 reducing 并启动；已落的结果未通过却不在闸门态（暂停
+// 续跑窗口里结算、或 verify_failed 停靠后追加任务又跑完）→ 清掉旧结果重新验证，绝不按
+// 未通过的结果收尾为 completed。返回 true 表示不得直接终局。
+func (s *Service) verifyGateHoldsCompletionLocked(state *runState, run *Run) bool {
+	if len(run.VerifyCommand) == 0 || run.Verify != nil && run.Verify.ExitCode == 0 {
+		return false
+	}
+	if run.Verify != nil {
+		if err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
+			if terminalRun(fresh.Status) || fresh.Status == RunPaused || fresh.Status == RunWaitingInput || fresh.Status == RunReducing ||
+				fresh.Verify == nil || fresh.Verify.ExitCode == 0 {
+				return nil, false
+			}
+			fresh.Verify = nil
+			return nil, true // 纯状态推进：复验事实由新的 run_verify 事件记账。
+		}); err != nil {
+			log.Printf("team run %s 清除过期验证结果失败，下轮重试: %v", run.ID, err)
+			return true
+		}
+		if run = s.store.Run(run.ID); run == nil {
+			return true
+		}
+	}
+	s.ensureVerifyGateLocked(state, run)
+	return true
+}
+
 // launchVerifyGateLocked 启动闸门 goroutine 并置 gateLaunched（mu 保护；
 // settleVerifyGateLocked 收尾时复位，记账失败时也复位让下一轮重跑）。
 // exec 在锁外执行（最长 verifyTimeout），绝不占用 state.mu。

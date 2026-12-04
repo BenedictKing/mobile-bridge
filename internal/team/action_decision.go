@@ -4,12 +4,80 @@ package team
 // delegate/request_context 动作停在 proposed（待确认预览）。用户可逐条批准
 // （action_approved，执行闸门对该动作打开，调度循环下一轮执行并照常校验）
 // 或拒绝（action_rejected，source=user）。Run 结束后预览作废，不再接受决定。
+// 全部任务结束时仍有待确认提议，Run 停靠 waiting_input 等用户决定（不收尾为
+// completed，否则一个什么都没执行的 Run 也能被确认达成）；决定后自动续跑。
 
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 )
+
+// actionsAwaitingApprovalStopReason 是待确认提议停靠的原因（RunWaitingAction 据此给出
+// 「批准或拒绝」的下一步，DecideAction 据此续跑）。
+const actionsAwaitingApprovalStopReason = "主控提议的动作等待确认：批准后执行，全部拒绝后收尾"
+
+// hasUnapprovedPreviewActions 报告是否有闸门关闭、等待用户确认的 delegate/request_context 提议。
+func hasUnapprovedPreviewActions(run *Run, policy TeamPolicy) bool {
+	if run == nil {
+		return false
+	}
+	for i := range run.PendingActions {
+		action := &run.PendingActions[i]
+		if action.Status == ActionStatusProposed && !actionGateOpen(policy, action) &&
+			(action.Type == ActionTypeDelegate || action.Type == ActionTypeRequestContext) {
+			return true
+		}
+	}
+	return false
+}
+
+// parkForActionApprovalLocked 在 fold 判 completed 但仍有待确认提议时停靠 Run（调用方
+// 持有 state.mu）；返回是否已处于该停靠。
+func (s *Service) parkForActionApprovalLocked(run *Run) bool {
+	if err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
+		if terminalRun(fresh.Status) || fresh.Status == RunPaused || fresh.Status == RunWaitingInput {
+			return nil, false
+		}
+		fresh.Status, fresh.StopReason = RunWaitingInput, actionsAwaitingApprovalStopReason
+		return []*Event{newEvent(fresh.ID, EventRunWaitingInput, "runner", map[string]any{"stopReason": fresh.StopReason})}, true
+	}); err != nil {
+		log.Printf("team run %s 待确认提议停靠记账失败，下轮重试: %v", run.ID, err)
+		return false
+	}
+	fresh := s.store.Run(run.ID)
+	return fresh != nil && fresh.Status == RunWaitingInput
+}
+
+// resumeAfterActionDecisionLocked 在用户决定提议后续跑待确认停靠的 Run：有已批准待执行
+// 的动作，或已没有待确认提议时恢复调度（后者由 fold 正常收尾）。调用方持有 state.mu。
+func (s *Service) resumeAfterActionDecisionLocked(state *runState, runID string) {
+	run := s.store.Run(runID)
+	if run == nil || run.Status != RunWaitingInput || run.StopReason != actionsAwaitingApprovalStopReason {
+		return
+	}
+	policy := policyOf(s.store.Team(run.TeamID))
+	if !hasRunnableProposedActions(run, policy) && hasUnapprovedPreviewActions(run, policy) {
+		return
+	}
+	resumed := false
+	if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
+		if fresh.Status != RunWaitingInput || fresh.StopReason != actionsAwaitingApprovalStopReason {
+			return nil, false
+		}
+		fresh.Status, fresh.StopReason = RunDispatching, ""
+		resumed = true
+		return nil, true // 纯状态推进：续跑事实由动作执行与终局事件记账。
+	}); err != nil {
+		log.Printf("team run %s 提议决定后续跑失败: %v", runID, err)
+		return
+	}
+	if resumed {
+		s.resetStallClockLocked(state)
+		s.startLoopLocked(state)
+	}
+}
 
 // ErrActionNotPending 表示动作已执行、已拒绝或已批准，不能再次决定（HTTP 409）。
 var ErrActionNotPending = errors.New("动作已处理，请刷新")
@@ -80,5 +148,6 @@ func (s *Service) DecideAction(runID, actionKey string, approve bool, reason str
 	if changed {
 		s.wakeLocked(state)
 	}
+	s.resumeAfterActionDecisionLocked(state, runID)
 	return s.store.Run(runID), nil
 }

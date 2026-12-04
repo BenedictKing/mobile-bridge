@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -911,4 +912,28 @@ func swarmRunPassed(run *Run) bool {
 		return true
 	}
 	return run.Swarm.VerifiedEvidenceHash == swarmCompletionHash(run)
+}
+
+// swarmUnpassedStopReason 是 Swarm 候选检查未通过、运行超时停靠的原因前缀。
+const swarmUnpassedStopReason = "运行超时，Swarm 候选的必要检查仍未通过"
+
+// parkSwarmUnpassedLocked 在超时路径上停靠 Swarm 未通过的 Run（调用方持有 state.mu），
+// 不收尾为 completed；返回是否已处于停靠（循环据此退出，resume 重臂期限）。
+func (s *Service) parkSwarmUnpassedLocked(run *Run) bool {
+	reason := swarmUnpassedStopReason
+	if run.Swarm != nil && strings.TrimSpace(run.Swarm.Reason) != "" {
+		reason += "：" + truncateRunes(run.Swarm.Reason, 300)
+	}
+	if err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
+		if terminalRun(fresh.Status) || fresh.Status == RunPaused || fresh.Status == RunWaitingInput {
+			return nil, false
+		}
+		fresh.Status, fresh.StopReason = RunWaitingInput, reason
+		return []*Event{newEvent(fresh.ID, EventRunWaitingInput, "runner", map[string]any{"stopReason": reason})}, true
+	}); err != nil {
+		log.Printf("team run %s Swarm 未通过停靠记账失败，下轮重试: %v", run.ID, err)
+		return false
+	}
+	fresh := s.store.Run(run.ID)
+	return fresh != nil && fresh.Status == RunWaitingInput
 }

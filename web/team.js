@@ -2323,6 +2323,10 @@ class TeamRunScreen{
       // 直接说明要在团队聊天发送补充需求以启动修订 Run。
       if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
         box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
+      }else if(this.detail.nextAction?.reasonCode==='actions_pending'){
+        // 自动派发关闭时主控的提议等确认（waiting.go actions_pending）：在下方提议卡逐条处理，
+        // 决定后 Run 自动继续；「继续」只会再次停靠，不提供。
+        box.append(this.node('span',t('主控提议的动作等待你确认：在下方提议卡逐条批准或拒绝，处理后 Run 会自动继续。'),'muted team-resume-hint'));
       }else{
         const hint=this.resumeHint();
         if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));

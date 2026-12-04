@@ -730,8 +730,8 @@ func writeTeamPhase3RejectState(t *testing.T, dataDir string) (teamA, runA, team
 
 // TestTeamPhase3ActionRejectionsExplained：执行侧拒绝各有可解释中文原因——
 // action_rejected 事件 + 快照 pendingActions[].status=rejected/reason 非空
-// （评审硬伤②的前端数据源）；autoDispatch=false 的动作停在 proposed（预览）
-// 且不阻塞 Run 终局。
+// （评审硬伤②的前端数据源）；autoDispatch=false 的动作停在 proposed（预览），
+// Run 停靠 waiting_input 等用户批准或拒绝，不收尾为 completed。
 func TestTeamPhase3ActionRejectionsExplained(t *testing.T) {
 	dataDir := t.TempDir()
 	teamA, runA, teamB, runB, _ := writeTeamPhase3RejectState(t, dataDir)
@@ -747,9 +747,9 @@ func TestTeamPhase3ActionRejectionsExplained(t *testing.T) {
 	}
 	if !env.drive(t, 20*time.Second, func() bool {
 		return env.runDetail(t, teamA, runA)["status"] == "completed" &&
-			env.runDetail(t, teamB, runB)["status"] == "completed"
+			env.runDetail(t, teamB, runB)["status"] == "waiting_input"
 	}) {
-		t.Fatal("两条 Run 未在时限内收口")
+		t.Fatal("两条 Run 未在时限内收口（A 完成、B 停靠等确认）")
 	}
 
 	reasons := map[string]string{}
@@ -788,8 +788,11 @@ func TestTeamPhase3ActionRejectionsExplained(t *testing.T) {
 		t.Fatalf("全程零派发: %v", records)
 	}
 
-	// autoDispatch=false：动作预览（停 proposed、无拒绝事件、不阻塞终局）。
+	// autoDispatch=false：动作预览（停 proposed、无拒绝事件），Run 停靠等确认。
 	detailB := env.runDetail(t, teamB, runB)
+	if next, _ := detailB["nextAction"].(map[string]any); next["kind"] != "approve_actions" {
+		t.Fatalf("待确认停靠的下一步应为批准或拒绝提议: %v", detailB["nextAction"])
+	}
 	actionsB := phase3Actions(t, detailB)
 	if len(actionsB) != 1 {
 		t.Fatalf("预览动作应保留在快照: %v", actionsB)

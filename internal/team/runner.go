@@ -1487,12 +1487,17 @@ func (s *Service) passFold(state *runState) bool {
 		if status == RunFailed && s.ensureFailureTriageLocked(state, run) {
 			return true
 		}
-		// 验证闸门拦截（§6.4.1）：fold 判 completed 且闸门未决 → 不直接终局，
-		// 推进 RunReducing 并启动闸门（退出码交判定，绝不采信 Agent 口头
+		// 自动派发关闭时主控的提议等用户确认：不收尾为 completed（否则提议作废，
+		// 什么都没执行的 Run 也能被确认达成），停靠等批准或拒绝。
+		if status == RunCompleted && hasUnapprovedPreviewActions(run, policyOf(s.store.Team(run.TeamID))) {
+			s.parkForActionApprovalLocked(run)
+			return true
+		}
+		// 验证闸门拦截（§6.4.1）：fold 判 completed 且闸门未决或结果未通过 → 不直接
+		// 终局，推进 RunReducing 并启动闸门（退出码交判定，绝不采信 Agent 口头
 		// 声明）。fold 为失败/取消等非完成终局时不拦——run 已失败，闸门无从
 		// 验证「成功」。幂等：ensureVerifyGateLocked 对闸门在飞/已落 no-op。
-		if status == RunCompleted && verifyPending(run) {
-			s.ensureVerifyGateLocked(state, run)
+		if status == RunCompleted && s.verifyGateHoldsCompletionLocked(state, run) {
 			return true
 		}
 		if status == RunCompleted && run.Swarm != nil && !swarmRunPassed(run) {
@@ -2584,11 +2589,20 @@ func (s *Service) expireRun(state *runState) (finished, dwellPass bool) {
 					log.Printf("team run %s 超时豁免：%d 个待执行动作先于终局，驻留推进一轮 pass",
 						fresh.ID, countRunnableProposedActions(fresh, policy))
 					dwellPass = true
-				case status == RunCompleted && verifyPending(fresh):
-					// 闸门未决：run 超时不得绕过闸门 fold（否则 Agent 的口头
+				case status == RunCompleted && hasUnapprovedPreviewActions(fresh, policy):
+					// 待确认提议：超时也不收尾为 completed，停靠等用户决定后退出循环
+					// （决定后 DecideAction 续跑并重臂期限）。
+					finished = s.parkForActionApprovalLocked(fresh)
+				case status == RunCompleted && fresh.Swarm != nil && !swarmRunPassed(fresh):
+					// Swarm 候选检查未通过：超时不得收尾为 completed 并发完成通知。
+					// 停靠说明原因，处理后继续（resume 重臂期限）。
+					finished = s.parkSwarmUnpassedLocked(fresh)
+				case status == RunCompleted && len(fresh.VerifyCommand) > 0 && (fresh.Verify == nil || fresh.Verify.ExitCode != 0) &&
+					!(fresh.Status == RunWaitingInput && strings.HasPrefix(fresh.StopReason, StopReasonVerifyFailed)):
+					// 闸门未决或结果未通过：run 超时不得绕过闸门 fold（否则 Agent 的口头
 					// 成功声明在超时路径上免检，§6.4.1）。推进/确保闸门并等
 					// 闸门自行收尾（非零 → waiting_input；零 → 正常 fold）。
-					s.ensureVerifyGateLocked(state, fresh)
+					s.verifyGateHoldsCompletionLocked(state, fresh)
 				case fresh.Status == RunWaitingInput && strings.HasPrefix(fresh.StopReason, StopReasonVerifyFailed):
 					// 闸门停靠的 run 过超时线也不 fold：verify_failed 的语义
 					// 是「可修可重跑」，终局化会拒绝 Resume、堵死复验
