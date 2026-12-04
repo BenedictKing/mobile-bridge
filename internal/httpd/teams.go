@@ -235,6 +235,11 @@ func (h *handler) handleTeamsList() {
 	}
 	result := jsoncompat.NewObject()
 	result.Set("teams", rows)
+	if store, ok := h.server.TeamStore.(interface{ TeamsLedgerWarning() string }); ok {
+		if warning := store.TeamsLedgerWarning(); warning != "" {
+			result.Set("ledgerWarning", warning)
+		}
+	}
 	h.output(http.StatusOK, result, contentTypeJSON, "")
 }
 

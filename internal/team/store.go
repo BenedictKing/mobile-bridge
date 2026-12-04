@@ -66,6 +66,8 @@ type Store struct {
 	// 留存（防后续写盘覆盖原始字节），调用方应打开 journal 后调
 	// RebuildRunsFromJournal 按事实来源重建（§8.1）。
 	runsCorrupt bool
+	// teamsQuarantined 表示 teams.json 整文件损坏、已改名留存（启动后不变）。
+	teamsQuarantined bool
 	// unreadableTeams 保留 teams.json 中解析失败的条目原文（键 → 原始值，按序）：
 	// 每次写 teams.json 原样写回，绝不因单个条目损坏让团队在下次保存时永久消失。
 	unreadableTeams      map[string]any
@@ -100,7 +102,7 @@ func (s *Store) loadTeams() {
 	if !ok {
 		// 整文件损坏（区别于文件缺失）：原始字节改名留存，不被下一次 SaveTeam 的
 		// 全量重写覆盖，人工恢复仍有可能。
-		quarantineCorruptFile(s.teamsPath, "teams.json")
+		s.teamsQuarantined = quarantineCorruptFile(s.teamsPath, "teams.json")
 		return
 	}
 	for _, key := range object.Keys() {
@@ -144,6 +146,20 @@ func (s *Store) UnreadableTeamIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.unreadableTeamsOrder...)
+}
+
+// TeamsLedgerWarning 返回 teams.json 读取异常的用户提示（无异常返回空串）：
+// 只写日志的话用户只会看到团队「不见了」，不知道原文仍然留着。
+func (s *Store) TeamsLedgerWarning() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.teamsQuarantined {
+		return "团队配置文件 teams.json 已损坏，原文件已改名留存（teams.json.corrupt-*），当前团队列表从空开始；需要恢复请查看网关日志"
+	}
+	if count := len(s.unreadableTeamsOrder); count > 0 {
+		return fmt.Sprintf("有 %d 个团队配置无法读取，未显示在列表中；原文已隔离保留并留有备份（teams.json.corrupt-*），请查看网关日志", count)
+	}
+	return ""
 }
 
 // appendUnreadableTeamsLocked 把隔离保留的条目原样写回 dump（同键已被正常条目占用时跳过）。

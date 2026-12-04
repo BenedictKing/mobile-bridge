@@ -207,7 +207,7 @@ async function start(){
 }
 async function enter(){
   $('login').hidden=true;$('app').hidden=false;BridgeBootstrap?.ready();accountsPanel?.refresh();
-  if(teamChat)try{const value=await teamRequest('/api/teams');teamChat.setTeams(value.teams||[]);renderTeamSidebarTeams(value.teams||[]);}catch(error){toast(error.message);}
+  if(teamChat)try{const value=await teamRequest('/api/teams');teamChat.setTeams(value.teams||[]);renderTeamSidebarTeams(value.teams||[]);if(value.ledgerWarning)toast(value.ledgerWarning);}catch(error){toast(error.message);}
   try{const value=await api('/api/projects');projectDirectory=value.projects||[];hiddenProjectCwds=new Set(value.hiddenCwds||[]);}catch(error){toast(error.message);}
   const list=loadList(true).catch(e=>toast(e.message)),dashboardRoute=location.hash==='#teams',runRoute=typeof parseRunHash==='function'?parseRunHash():null,teamRoute=typeof parseTeamHash==='function'?parseTeamHash():null;
   if(dashboardRoute)openTeamDashboard({fromRoute:true});

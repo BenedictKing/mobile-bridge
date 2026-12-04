@@ -29,6 +29,9 @@ func TestUnreadableTeamEntrySurvivesSaves(t *testing.T) {
 	if backups, _ := filepath.Glob(teamsPath + ".corrupt-*"); len(backups) != 1 {
 		t.Fatalf("应留一份完整备份: %v", backups)
 	}
+	if warning := store.TeamsLedgerWarning(); !strings.Contains(warning, "1 个团队配置无法读取") {
+		t.Fatalf("应给出用户可见的提示: %q", warning)
+	}
 	good := store.Team("good")
 	good.Name = "改名"
 	if err := store.SaveTeam(good); err != nil {
@@ -63,6 +66,9 @@ func TestCorruptTeamsFileIsQuarantined(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := LoadStore(teamsPath, filepath.Join(dir, "team-runs.json"))
+	if !strings.Contains(store.TeamsLedgerWarning(), "已损坏") {
+		t.Fatalf("整文件损坏应给出用户可见的提示: %q", store.TeamsLedgerWarning())
+	}
 	if err := store.SaveTeam(&Team{ID: "new", Name: "新团队", LeadID: "lead"}); err != nil {
 		t.Fatal(err)
 	}
