@@ -178,6 +178,8 @@ func (h *handler) handleTeams(method string) {
 			h.handleTeamInputCancel(teamID, segments[2])
 		case "revoke-route":
 			h.handleTeamInputRevokeRoute(teamID, segments[2])
+		case "retarget":
+			h.handleTeamInputRetarget(teamID, segments[2])
 		case "propose":
 			h.handleTeamInputPropose(teamID, segments[2])
 		default:

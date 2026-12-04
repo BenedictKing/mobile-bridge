@@ -146,8 +146,24 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 				kind, runID, taskID = "follow_up", input.TargetRunID, ConversationTaskID(input.ID)
 				sourceTaskID = input.TargetTaskID
 			}
+		case input.ExplicitTarget && input.TargetRunID != "":
+			// 用户为停靠输入选定的归属 Run（InputLedger.Retarget）。
+			targetRun := s.store.Run(input.TargetRunID)
+			switch {
+			case targetRun == nil || terminalRun(targetRun.Status):
+				waitReason = "选择的 Run 已结束或不存在，请重新选择归属"
+			case goalLoopRequiresAmend(targetRun, team.Policy):
+				kind, runID, taskID, parentRunID = "amend", input.ID, "lead", targetRun.ID
+				sourceTaskID = ""
+			case !targetRun.AutoPlan || targetRun.Mode != ModeSingle:
+				waitReason = "选择的 Run 是显式计划，请在 Run 详情页处理"
+			default:
+				kind, runID, taskID = "follow_up", targetRun.ID, ConversationTaskID(input.ID)
+				sourceTaskID = ""
+			}
 		case len(active) > 1:
-			waitReason = "团队有多个未结束的 Run，请先在 Run 详情页收敛目标（完成或取消）后重试"
+			waitReason = "团队有多个未结束的 Run，请选择这条消息归属哪个 Run，或先收敛其他 Run"
+
 		case len(active) == 1:
 			if !active[0].AutoPlan || active[0].Mode != ModeSingle {
 				waitReason = "当前活跃 Run 是显式计划，请在 Run 详情页处理"

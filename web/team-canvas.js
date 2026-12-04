@@ -582,8 +582,14 @@ class TeamCanvasController{
     }
     if(input.associationReason)button.append(this.node('span',input.associationReason,'team-canvas-message-reason'));
     if(input.queueStatus==='waiting_input'&&input.waitingReason)button.append(this.node('span',input.waitingReason,'team-canvas-message-reason'));
-    // 等用户回应的消息（需要澄清、路由停靠）：给回复入口，补充内容由主控归集。
-    if(input.associationStatus==='clarification'||input.queueStatus==='waiting_input'){
+    // 多个活跃 Run 等用户选归属：就地选择或取消；其余等用户回应的消息
+    //（需要澄清、其它停靠）给回复入口，补充内容由主控归集。
+    const choosing=input.queueStatus==='waiting_input'&&input.routeChoices?.length&&typeof renderTeamRouteChoices==='function';
+    if(choosing){
+      const choices=renderTeamRouteChoices(input,{retarget:runId=>this.inputAction(input,'retarget',{runId}),cancel:()=>this.inputAction(input,'cancel')});
+      choices.addEventListener('pointerdown',event=>event.stopPropagation());
+      card.append(choices);
+    }else if(input.associationStatus==='clarification'||input.queueStatus==='waiting_input'){
       const reply=this.button(this.t('回复'),'plain team-canvas-reply-input',event=>{
         event.stopPropagation();
         this.prefillComposer(this.t('关于消息')+' #'+String(input.sequence||index).padStart(2,'0')+this.t('的补充：'));
@@ -598,7 +604,7 @@ class TeamCanvasController{
       if(issueIDs.length){for(const issueID of issueIDs)this.focusItem(issueID);}
       else if(linkedRunID&&this.openRun)this.openRun(this.current.id,linkedRunID);
     });
-    if(!issueIDs.length){
+    if(!issueIDs.length&&!choosing){
       const remove=this.button(this.t('删除消息'),'plain team-canvas-delete-input',event=>{event.stopPropagation();this.deleteInput(input,remove);});
       remove.setAttribute('aria-label',this.t('删除消息')+' #'+String(input.sequence||index).padStart(2,'0'));
       remove.addEventListener('pointerdown',event=>event.stopPropagation());
@@ -606,6 +612,15 @@ class TeamCanvasController{
     }
     this.bindNodeDrag(card,()=>({key:'m:'+id,record}));
     return card;
+  }
+  // 输入队列操作（选择归属、取消）：成功后刷新画布，失败显示在画布错误区。
+  async inputAction(input,action,extra){
+    const team=this.current;if(!team)return;
+    try{
+      await this.request('/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId||input.id)+'/'+action,
+        {method:'POST',body:{id:teamUUID(),version:input.version,...extra}});
+      if(this.current?.id===team.id)await this.refresh(true);
+    }catch(error){if(this.current?.id===team.id)this.error.textContent=error.message;}
   }
   async deleteInput(input,button){
     const team=this.current;if(!team||button.disabled)return;

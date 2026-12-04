@@ -15,6 +15,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
+	"github.com/google/uuid"
 )
 
 // postTeamInput 是 POST /inputs 的快捷封装（词汇与主控聊天发送一致：
@@ -743,5 +744,47 @@ func TestTeamIssueProjectionSurfacesPendingRequests(t *testing.T) {
 				t.Fatalf("甲事项不应带上乙的请求: %+v", issue)
 			}
 		}
+	}
+}
+
+// 多个活跃 Run 时停靠的输入：投影直出可选归属，POST retarget 选定后路由追加
+// 到该 Run。
+func TestTeamInputRetargetEndpoint(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	for _, id := range []string{"run-a", "run-b"} {
+		if err := env.store.SaveRun(&team.Run{ID: id, TeamID: teamID, Goal: "目标 " + id, Mode: team.ModeSingle,
+			AutoPlan: true, Status: team.RunDispatching, Round: 1,
+			Tasks: []team.Task{{ID: "lead", MemberID: "lead", Status: team.TaskRunning}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputID := "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee10"
+	if _, _, err := env.server.TeamInputs.Accept(teamID, inputID, "补充给 B", nil, "policy", 64); err != nil {
+		t.Fatal(err)
+	}
+	env.server.Teams.RoutePendingInputs(teamID)
+	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/inputs/"+inputID, "")
+	var parked struct {
+		QueueStatus  string `json:"queueStatus"`
+		Version      int    `json:"version"`
+		RouteChoices []struct {
+			RunID string `json:"runId"`
+		} `json:"routeChoices"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &parked); err != nil {
+		t.Fatal(err)
+	}
+	if parked.QueueStatus != team.InputWaitingInput || len(parked.RouteChoices) != 2 {
+		t.Fatalf("停靠输入应直出两个可选归属: %s", response.Body.String())
+	}
+	response = env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+inputID+"/retarget",
+		fmt.Sprintf(`{"id":"%s","version":%d,"runId":"run-b"}`, uuid.NewString(), parked.Version))
+	if response.Code != http.StatusOK {
+		t.Fatalf("选择归属应 200: %d %s", response.Code, response.Body.String())
+	}
+	env.server.Teams.RoutePendingInputs(teamID)
+	if input := env.server.TeamInputs.Get(teamID, inputID); input.QueueStatus != team.InputRouted || input.TargetRunID != "run-b" {
+		t.Fatalf("应追加到选择的 Run: %+v", input)
 	}
 }

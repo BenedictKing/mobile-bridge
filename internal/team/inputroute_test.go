@@ -6,6 +6,7 @@ package team
 // 优先输入先路由、工作项链接。
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,6 +87,49 @@ func TestRouterAppendsWithActiveRunAndAmendsAfterTerminal(t *testing.T) {
 	}
 	if amendRun := h.store.Run("in-3"); amendRun == nil || amendRun.ParentRunID != "in-1" {
 		t.Fatalf("amend Run 应保留血缘: %+v", amendRun)
+	}
+}
+
+// TestRouterRetargetsParkedInput 多个活跃 Run 停靠时，用户选定归属 Run 后下一
+// 轮追加到该 Run；另一条停靠输入可直接取消（尚未派发任何内容）。
+func TestRouterRetargetsParkedInput(t *testing.T) {
+	h := newRouterHarness(t)
+	for _, id := range []string{"run-a", "run-b"} {
+		if err := h.store.SaveRun(&Run{ID: id, TeamID: h.team.ID, Goal: "g", Mode: ModeSingle,
+			AutoPlan: true, Status: RunDispatching, Round: 1,
+			Tasks: []Task{{ID: "lead", MemberID: "lead", Status: TaskRunning, Ordinal: 0}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.acceptInput(t, "in-x", "补充给 B")
+	h.acceptInput(t, "in-y", "不要了")
+	h.service.RoutePendingInputs(h.team.ID)
+	parked := h.service.inputs.Get(h.team.ID, "in-x")
+	if parked.QueueStatus != InputWaitingInput {
+		t.Fatalf("应先停靠: %+v", parked)
+	}
+	if _, _, err := h.service.inputs.Retarget(h.team.ID, "in-x", "op-retarget", "run-b", parked.Version); err != nil {
+		t.Fatalf("选择归属失败: %v", err)
+	}
+	if routed := h.service.RoutePendingInputs(h.team.ID); routed != 1 {
+		t.Fatalf("选定归属后应路由一条，实际 %d", routed)
+	}
+	input := h.service.inputs.Get(h.team.ID, "in-x")
+	if input.QueueStatus != InputRouted || input.RouteStatus != "follow_up" || input.TargetRunID != "run-b" {
+		t.Fatalf("应追加到用户选择的 Run: %+v", input)
+	}
+	if findTaskIn(h.store.Run("run-b"), ConversationTaskID("in-x")) == nil {
+		t.Fatal("run-b 应出现追加任务")
+	}
+	if _, _, err := h.service.inputs.Retarget(h.team.ID, "in-x", "op-again", "run-a", input.Version); !errors.Is(err, ErrInputNotQueued) {
+		t.Fatalf("已路由的输入不得改选归属: %v", err)
+	}
+	other := h.service.inputs.Get(h.team.ID, "in-y")
+	if _, _, err := h.service.inputs.Cancel(h.team.ID, "in-y", "op-cancel", other.Version); err != nil {
+		t.Fatalf("停靠且未派发的输入应可取消: %v", err)
+	}
+	if got := h.service.inputs.Get(h.team.ID, "in-y"); got.QueueStatus != InputCancelled {
+		t.Fatalf("取消后状态不符: %+v", got)
 	}
 }
 

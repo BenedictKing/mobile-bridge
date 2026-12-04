@@ -257,12 +257,12 @@ class TeamChatController{
       if(generation===this.generation&&this.current?.id===team.id){this.queueError=error.message;this.render();}
     }
   }
-  async queueAction(input,action){
+  async queueAction(input,action,extra){
     const team=this.current;
     if(!team||!input)return;
     try{
       await this.request('/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId)+'/'+action,
-        {method:'POST',body:{id:teamQueueOpID(),version:input.version}});
+        {method:'POST',body:{id:teamQueueOpID(),version:input.version,...extra}});
       await this.refreshQueue();
       this.refreshRun(true);
     }catch(error){this.queueError=error.message;this.render();}
@@ -349,6 +349,12 @@ class TeamChatController{
         actions.append(this.button(t_safe('编辑'),()=>this.openQueueEdit(input)));
         actions.append(this.button(t_safe('删除'),()=>this.queueAction(input,'cancel')));
         row.append(actions);
+      }else if(status==='waiting_input'&&input.routeChoices?.length&&typeof renderTeamRouteChoices==='function'){
+        // 等用户选归属：选定后下一轮路由追加到该 Run，或直接取消（尚未派发）。
+        row.append(renderTeamRouteChoices(input,{
+          retarget:runId=>this.queueAction(input,'retarget',{runId}),
+          cancel:()=>this.queueAction(input,'cancel'),
+        }));
       }else if(status==='waiting_input'||status==='routing'){
         row.append(this.node('p',t_safe('已进入路由，排队操作不可用；运行中的修订请发送新消息。'),'team-queue-reason'));
       }

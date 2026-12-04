@@ -256,6 +256,27 @@ function renderTeamQuestionCard(question,{state,decide,rerender}){
   if(state.error)card.append(node('p',state.error,'error'));
   return card;
 }
+/* 停靠输入的归属选择（多个活跃 Run 等用户决定）：每个可追加的 Run 一个按钮
+   （retarget(runId)），另给「取消这条消息」（cancel()，此时尚未派发任何内容）。
+   队列面板与画布消息共用；input.routeChoices 由服务端投影直出。 */
+function renderTeamRouteChoices(input,{retarget,cancel}){
+  const t=BridgeI18n.t,box=document.createElement('div');box.className='team-route-choices';
+  const label=document.createElement('p');label.className='muted';label.textContent=t('这条消息归属哪个 Run？');box.append(label);
+  for(const choice of input.routeChoices||[]){
+    const pick=document.createElement('button');pick.type='button';pick.className='secondary';
+    pick.textContent=t('归入')+' · '+(choice.goal||String(choice.runId||'').slice(0,8));
+    pick.title=String(choice.runId||'');
+    pick.onclick=event=>{event?.stopPropagation?.();retarget(choice.runId);};
+    box.append(pick);
+  }
+  if(cancel){
+    const drop=document.createElement('button');drop.type='button';drop.className='plain';
+    drop.textContent=t('取消这条消息');
+    drop.onclick=event=>{event?.stopPropagation?.();cancel();};
+    box.append(drop);
+  }
+  return box;
+}
 // decision 报文：decisionId 每次提交新生成——答案只允许消费一次，重复或过期
 // 提交由服务端按问题状态拒绝（409），客户端幂等键不承担去重职责。
 function teamDecisionBody(question,response){
@@ -2868,4 +2889,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,teamRunGroup,teamTaskSessionId};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamTaskSessionId};

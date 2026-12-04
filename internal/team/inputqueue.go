@@ -51,6 +51,7 @@ const (
 	EventInputRevised            = "input_revised"
 	EventInputPrioritized        = "input_prioritized"
 	EventInputCancelled          = "input_cancelled"
+	EventInputRetargeted         = "input_retargeted"
 	EventInputRouteIntent        = "input_route_intent"
 	EventInputRouteIntentRevoked = "input_route_intent_revoked"
 	EventInputRouted             = "input_routed"
@@ -550,7 +551,7 @@ func (l *InputLedger) Cancel(teamID, inputID, opID string, expectedVersion uint6
 	if input == nil || input.TeamID != teamID {
 		return nil, false, ErrNotFound
 	}
-	if input.QueueStatus != InputQueued {
+	if input.QueueStatus != InputQueued && !waitingWithoutIntent(input) {
 		return nil, false, fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
 	}
 	if input.Version != expectedVersion {
@@ -560,6 +561,46 @@ func (l *InputLedger) Cancel(teamID, inputID, opID string, expectedVersion uint6
 		"inputId": inputID, "teamId": teamID, "opId": opID,
 	})
 	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":cancel:" + opID
+	if err := l.commitLocked(event, func() {
+		l.applyInputEvent(event)
+	}); err != nil {
+		return nil, false, err
+	}
+	return l.inputs[inputID].Clone(), false, nil
+}
+
+// waitingWithoutIntent 报告输入停在 waiting_input 且尚无路由意图（多个活跃
+// Run 待选归属、显式计划占用等）：此时什么都没派发，用户可改选归属或取消。
+func waitingWithoutIntent(input *TeamInput) bool {
+	return input.QueueStatus == InputWaitingInput && input.RouteStatus == ""
+}
+
+// Retarget 为停靠且无路由意图的输入指定归属 Run（用户在多个活跃 Run 中做
+// 选择）：输入回到 queued 并带显式目标，下一轮路由追加到该 Run；目标是否
+// 仍可追加由路由时复核。
+func (l *InputLedger) Retarget(teamID, inputID, opID, targetRunID string, expectedVersion uint64) (*TeamInput, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if input, duplicate, err := l.replayOpLocked(teamID, inputID, opID); duplicate || err != nil {
+		return input, duplicate, err
+	}
+	input := l.inputs[inputID]
+	if input == nil || input.TeamID != teamID {
+		return nil, false, ErrNotFound
+	}
+	if targetRunID == "" {
+		return nil, false, fmt.Errorf("%w：缺少目标 Run", ErrNotFound)
+	}
+	if !waitingWithoutIntent(input) {
+		return nil, false, fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
+	}
+	if input.Version != expectedVersion {
+		return nil, false, ErrVersionConflict
+	}
+	event := newEvent("", EventInputRetargeted, "api", map[string]any{
+		"inputId": inputID, "teamId": teamID, "opId": opID, "targetRunId": targetRunID,
+	})
+	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":retarget:" + opID
 	if err := l.commitLocked(event, func() {
 		l.applyInputEvent(event)
 	}); err != nil {
@@ -1120,6 +1161,22 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 			return
 		}
 		input.QueueStatus = InputCancelled
+		input.Version++
+		input.UpdatedAt = event.CreatedAt
+	case EventInputRetargeted:
+		inputID := payloadString(event.Payload, "inputId")
+		input := l.inputs[inputID]
+		if opID := payloadString(event.Payload, "opId"); opID != "" {
+			l.ops[opID] = inputID
+		}
+		if input == nil || !waitingWithoutIntent(input) {
+			return
+		}
+		input.QueueStatus = InputQueued
+		input.TargetRunID = payloadString(event.Payload, "targetRunId")
+		input.TargetTaskID = ""
+		input.ExplicitTarget = true
+		input.WaitingReason = ""
 		input.Version++
 		input.UpdatedAt = event.CreatedAt
 	case EventInputRouteIntent:

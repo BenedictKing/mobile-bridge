@@ -731,6 +731,7 @@ main{background:var(--page);overflow:hidden}
 .team-canvas-message .attachment-image{display:block;width:112px;height:88px;object-fit:cover;border-radius:var(--r-sm)}
 .team-canvas-delete-input{display:block;margin:8px 0 0 auto;min-height:32px;font-size:11px;color:var(--muted)}
 .team-canvas-reply-input{display:block;margin:8px 0 0 auto;min-height:32px;font-size:11px;color:var(--green)}
+.team-route-choices{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}.team-route-choices p{flex-basis:100%;margin:0;font-size:12px}.team-route-choices button.secondary{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 10px;font-size:12px}
 .team-canvas-message:hover{border-color:var(--muted);box-shadow:var(--shadow-2)}
 .team-canvas-message-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;color:var(--muted);font-size:11px}
 .team-canvas-message-index{flex:none;color:var(--green);font-variant-numeric:tabular-nums;font-weight:700}

@@ -101,6 +101,17 @@ test('permission requests show what is being approved and answer with the chosen
   assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'answer'}}),'attention');
   assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'await'}}),'active');
 });
+test('parked inputs let the user pick the target run or cancel',()=>{
+  const {renderTeamRouteChoices}=require('../web/team.js');
+  const picked=[];let cancelled=0;
+  const box=renderTeamRouteChoices({routeChoices:[{runId:'run-a',goal:'修复抽取'},{runId:'run-b',goal:'项目转型'}]},
+    {retarget:runId=>picked.push(runId),cancel:()=>cancelled++});
+  assert.match(text(box),/Which run should this message go to/);
+  const buttons=box.querySelectorAll('button');
+  assert.deepEqual(buttons.map(button=>button.textContent),['Add to · 修复抽取','Add to · 项目转型','Cancel this message']);
+  buttons[1].onclick();buttons[2].onclick();
+  assert.deepEqual(picked,['run-b']);assert.equal(cancelled,1);
+});
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
   assert.equal(renderTeamGoalReview(feedbackOutcome({executionStatus:'cancelled',result:null})).hidden,true);

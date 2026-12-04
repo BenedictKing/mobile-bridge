@@ -317,6 +317,25 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 		return jsoncompat.NewObject()
 	}
 	object := teamQueueInputProject(input)
+	// 停靠且无路由意图的输入等用户选归属：直出可追加的活跃 Run（对话式单
+	// 模式），前端据此给出选择入口（POST .../retarget）。
+	if input.QueueStatus == team.InputWaitingInput && input.RouteStatus == "" && h.server.TeamStore != nil {
+		choices := &jsoncompat.Array{}
+		for _, run := range h.server.TeamStore.RunsByTeam(input.TeamID) {
+			if team.RunTerminal(run.Status) || run.IsIssueClassificationOnly() || !run.AutoPlan || run.Mode != team.ModeSingle {
+				continue
+			}
+			choice := jsoncompat.NewObject()
+			choice.Set("runId", run.ID)
+			choice.Set("goal", truncateSubText(run.Goal, 80))
+			choice.Set("status", run.Status)
+			choice.Set("createdAt", run.CreatedAt.Format(time.RFC3339Nano))
+			choices.Items = append(choices.Items, choice)
+		}
+		if len(choices.Items) > 0 {
+			object.Set("routeChoices", choices)
+		}
+	}
 	// 仅投影公开附件元数据；本地路径不能进入客户端。
 	if h.server.Uploads != nil && h.server.TeamStore != nil {
 		if row := h.server.TeamStore.Team(input.TeamID); row != nil {
@@ -577,7 +596,7 @@ func (h *handler) handleTeamInputPropose(teamID, inputID string) {
 // handleTeamInputPrioritize 是 POST .../inputs/:inputId/prioritize：「立即发送」
 // 只提升路由顺序，不绕过容量、并发与写锁。
 func (h *handler) handleTeamInputPrioritize(teamID, inputID string) {
-	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64) (*team.TeamInput, bool, error) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
 		return ledger.Prioritize(teamID, inputID, opID, version)
 	})
 }
@@ -585,21 +604,33 @@ func (h *handler) handleTeamInputPrioritize(teamID, inputID string) {
 // handleTeamInputCancel 是 POST .../inputs/:inputId/cancel：取消未派发部分；
 // 已进入 routing 的部分按血缘修订处理（阶段 2），排队期直接取消。
 func (h *handler) handleTeamInputCancel(teamID, inputID string) {
-	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64) (*team.TeamInput, bool, error) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
 		return ledger.Cancel(teamID, inputID, opID, version)
+	})
+}
+
+// handleTeamInputRetarget 是 POST .../inputs/:inputId/retarget {id, version,
+// runId}：为停靠且无路由意图的输入选定归属 Run，并立即唤醒路由。
+func (h *handler) handleTeamInputRetarget(teamID, inputID string) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, body *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		input, duplicate, err := ledger.Retarget(teamID, inputID, opID, stringField(body, "runId"), version)
+		if err == nil && h.server.Teams != nil {
+			h.server.Teams.PumpRouting()
+		}
+		return input, duplicate, err
 	})
 }
 
 // handleTeamInputRevokeRoute 撤销未落成的路由意图，允许人工确认后重新规划。
 func (h *handler) handleTeamInputRevokeRoute(teamID, inputID string) {
-	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64) (*team.TeamInput, bool, error) {
+	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
 		return ledger.RevokeRoutingIntent(teamID, inputID, opID, version)
 	})
 }
 
 // teamInputQueueOp 是 prioritize/cancel 的共用外壳：操作 UUID + 期望版本 →
 // 账本幂等操作 → 投影回显。
-func (h *handler) teamInputQueueOp(teamID, inputID string, op func(ledger *team.InputLedger, opID string, version uint64) (*team.TeamInput, bool, error)) {
+func (h *handler) teamInputQueueOp(teamID, inputID string, op func(ledger *team.InputLedger, opID string, version uint64, body *jsoncompat.Object) (*team.TeamInput, bool, error)) {
 	teamRow := h.loadTeam(teamID)
 	if teamRow == nil {
 		return
@@ -624,7 +655,7 @@ func (h *handler) teamInputQueueOp(teamID, inputID string, op func(ledger *team.
 		h.fail(http.StatusBadRequest, errorBody("缺少期望版本，请携带输入当前 version"))
 		return
 	}
-	input, duplicate, opErr := op(h.server.TeamInputs, opID, version)
+	input, duplicate, opErr := op(h.server.TeamInputs, opID, version, body)
 	if opErr != nil {
 		h.failTeamInputError(opErr)
 		return
