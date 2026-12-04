@@ -18,7 +18,11 @@ func RunWaitingAction(run *Run) WaitingAction {
 	}
 	for _, task := range run.Tasks {
 		if task.Status == TaskOutcomeUnknown {
-			return set("recheck", "核查原会话结果", "outcome_unknown")
+			if len(RecheckableTaskIDs(run)) > 0 {
+				return set("recheck", "核查原会话结果", "outcome_unknown")
+			}
+			// 主控控制回合或从未派发的任务无法自动核查：只能人工确认后继续或取消。
+			return set("inspect", "打开原会话确认结果后，继续（不再重发）或取消", "outcome_unknown_manual")
 		}
 	}
 	for _, question := range run.PendingQuestions {

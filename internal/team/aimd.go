@@ -169,9 +169,12 @@ func newAIMDRegistry(now func() time.Time) *aimdRegistry {
 // 派全新 submissionID（quota/auth/not_configured/member_disabled 停靠→resume
 // 重飞按 task.Attempt+1 递增幂等键，与停靠前的旧 attempt 各自独立可审计）。
 // rate_limited/transient 的重试在结算时已递增 attempt，不需要此标记。
+// workspace_unresolvable（工作区版本、执行会话未就绪）同属「处理后继续」：界面引导
+// 用户处理执行环境后点继续，继续必须重派而不是把 Run 收尾为 stopped；该停靠发生
+// 在入队之前，attempt+1 只让新派发的幂等键独立，不会与旧条目冲突。
 func stopOutcomeFreshSubmission(outcome string) bool {
 	switch outcome {
-	case OutcomeQuota, OutcomeAuth, OutcomeNotConfigured, OutcomeMemberDisabled:
+	case OutcomeQuota, OutcomeAuth, OutcomeNotConfigured, OutcomeMemberDisabled, OutcomeWorkspaceUnresolvable:
 		return true
 	}
 	return false

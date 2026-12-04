@@ -31,10 +31,14 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 停靠类 outcome（runner.go blockedStopReason）：Run/任务的 stopReason 是服务端中文整句。中文界面
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
+const TEAM_STOP_REASON_PREFIXES={verify_failed:'验证未通过',budget_exhausted:'预算已用完'};
 function teamRunStopReasonText(run){
   // goal_loop: 前缀只供服务端识别续做语义（goal_feedback.go GoalLoopStopPrefix），不展示。
   const t=BridgeI18n.t,reason=String(run&&run.stopReason||'').replace(/^goal_loop: /,'');
   if(reason.startsWith('verify_failed')&&run?.delivery?.verify?.status==='unknown')return t('检查验证环境并重新验证');
+  // verify_failed / budget_exhausted 前缀供服务端路由续跑语义（goal_feedback.go DisplayStopReason 同口径），展示时换成中文。
+  const prefix=Object.keys(TEAM_STOP_REASON_PREFIXES).find(key=>reason.startsWith(key));
+  if(prefix)return t(TEAM_STOP_REASON_PREFIXES[prefix])+reason.slice(prefix.length);
   if(!BridgeI18n.language||BridgeI18n.language()==='zh')return reason;
   const task=(run&&run.tasks||[]).find(x=>x.status==='stopped'&&TEAM_BLOCKED_OUTCOMES.has(x.outcome)&&reason.startsWith('任务 '+x.id+' 停靠：'));
   if(task)return t('任务 ')+task.id+t(' 停靠：')+t(TEAM_TASK_OUTCOME_LABELS[task.outcome])+t('（处理账号或配置后可继续）');
@@ -2315,8 +2319,15 @@ class TeamRunScreen{
     const status=this.detail.status;
     const stopReason=this.detail.stopReason||'';
     if((status==='outcome_unknown'||status==='waiting_input')&&(this.detail.tasks||[]).some(task=>task.status==='outcome_unknown')){
-      box.append(this.node('span',t('先打开原会话核查，再重新读取完成结果；不会重发任务。'),'muted team-resume-hint'));
-      box.append(this.button(t('核查原会话结果'),()=>this.postAction('recheck')));
+      // 只对可核查的任务给核查入口（recheck.go RecheckableTask）：主控控制回合、从未派发的
+      // 任务核查必然无结果。旧服务端不带 recheckableTaskIds 时保持原行为。
+      const recheckable=Array.isArray(this.detail.recheckableTaskIds)?this.detail.recheckableTaskIds.length>0:true;
+      if(recheckable){
+        box.append(this.node('span',t('先打开原会话核查，再重新读取完成结果；不会重发任务。'),'muted team-resume-hint'));
+        box.append(this.button(t('核查原会话结果'),()=>this.postAction('recheck')));
+      }else{
+        box.append(this.node('span',t('结果未知的任务无法自动核查：请打开原会话确认，再选择继续（不再重发）或取消。'),'muted team-resume-hint'));
+      }
     }
     if(status==='waiting_input'){
       // 目标续做已到上限（waiting.go goal_loop_capped）：Resume 必然被拒，不给「继续」，

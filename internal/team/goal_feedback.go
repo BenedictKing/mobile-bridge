@@ -10,15 +10,24 @@ import (
 // 目标循环停靠：run.StopReason = GoalLoopStopPrefix + 原因。前缀供 Resume/路由
 // 识别语义，界面展示时剥除（DisplayStopReason）。
 const (
-	GoalLoopStopPrefix            = "goal_loop: "
-	goalLoopTaskCapReason         = "任务数量已达上限，目标尚未验收完成"
-	goalLoopIterationCapReason    = "目标评估轮次已达上限，目标尚未完成"
+	GoalLoopStopPrefix         = "goal_loop: "
+	goalLoopTaskCapReason      = "任务数量已达上限，目标尚未验收完成"
+	goalLoopIterationCapReason = "目标评估轮次已达上限，目标尚未完成"
+	// goalLoopAutoDispatchOffReason 只出现在旧版本落盘的停靠里（现改为按待确认提议停靠）。
 	goalLoopAutoDispatchOffReason = "自动派发关闭，规划等待用户处理：可在团队设置开启自动派发后继续"
 )
 
-// DisplayStopReason 去掉停靠原因里供程序识别的 goal_loop 前缀，返回给用户看的原因。
+// DisplayStopReason 把停靠原因里供程序识别的前缀换成给用户看的说明：goal_loop 前缀
+// 去掉，verify_failed / budget_exhausted 换成中文（前端 TEAM_STOP_REASON_PREFIXES 同口径）。
 func DisplayStopReason(reason string) string {
-	return strings.TrimPrefix(reason, GoalLoopStopPrefix)
+	reason = strings.TrimPrefix(reason, GoalLoopStopPrefix)
+	switch {
+	case strings.HasPrefix(reason, StopReasonVerifyFailed):
+		return "验证未通过" + strings.TrimPrefix(reason, StopReasonVerifyFailed)
+	case strings.HasPrefix(reason, StopReasonBudgetExhausted):
+		return "预算已用完" + strings.TrimPrefix(reason, StopReasonBudgetExhausted)
+	}
+	return reason
 }
 
 const goalPlanningInstruction = "\n[Goal workflow planning]\n先明确完整原目标的可验证验收条件，不把「开始实现」或一个 Agent 正常返回当作完成。把可独立验收的交付分成 workflows；公共接口/契约任务可以串行，独立 workflow 在真实依赖释放后并行，每个 workflow 自己完成实现和验证，不按工序横切接力。delegate 必须带 workflowId，并用 key/dependsOn 表达真实依赖，不为所有分支强加不必要的前后链。同一成员的不同 workflow 使用独立执行会话；同目录写入仍受独占锁保护。只有用户已登记的独立 workspaceId 可用于并行写，不自动创建 worktree、合并或提高预算。规划信息不足时先派发只读规划任务，后续评估会继续补齐工作。\nteam-actions 对象支持 plan 与 actions：plan={\"criteria\":[{\"id\":\"delivery\",\"text\":\"完整目标与验收标准\"}],\"workflows\":[{\"id\":\"core\",\"title\":\"可独立验收的交付\",\"workspaceId\":\"可选的已登记工作区\"}]}。没有独立工作区时省略 workspaceId，不填写占位符。首次实质派发必须带 plan；后续不得缩减或改写验收条件。actions 使用既有协议，每条 delegate 带对应 workflowId。\n"
@@ -111,8 +120,12 @@ func (s *Service) ensureGoalFeedbackLocked(state *runState, run *Run) bool {
 	}
 	team := s.store.Team(run.TeamID)
 	policy := policyOf(team)
-	if !policy.AutoDispatch {
-		return s.parkGoalPlanningLocked(state, run, goalLoopAutoDispatchOffReason)
+	// 自动派发关闭：主控提议的派发要用户逐条确认。有待确认提议时停靠等决定（批准后
+	// 续跑执行，不在提议未执行时空转评估、烧掉评估轮次）；没有待确认提议时照常评估，
+	// 评估派出的新提议同样等确认。旧版本「自动派发关闭」停靠仍可经继续或批准恢复。
+	if hasUnapprovedPreviewActions(run, policy) {
+		s.parkForActionApprovalLocked(run)
+		return true
 	}
 	if len(run.Tasks) >= policy.MaxTasksPerRun {
 		return s.parkGoalPlanningLocked(state, run, goalLoopTaskCapReason)

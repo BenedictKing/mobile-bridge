@@ -428,7 +428,10 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		run        Run
 		code, kind string
 	}{
-		{Run{Tasks: []Task{{Status: TaskOutcomeUnknown}}}, "outcome_unknown", "recheck"},
+		{Run{Tasks: []Task{{Status: TaskOutcomeUnknown, SentText: "原文", SubmissionID: "sub-1"}}}, "outcome_unknown", "recheck"},
+		// 无法自动核查（从未派发 / 主控控制回合）：只给人工确认的下一步，不给无效的核查入口。
+		{Run{Tasks: []Task{{Status: TaskOutcomeUnknown}}}, "outcome_unknown_manual", "inspect"},
+		{Run{AutoPlan: true, Tasks: []Task{{Status: TaskOutcomeUnknown, SentText: "原文", SubmissionID: "sub-1", ExecutionContext: ExecutionContextLeadControl}}}, "outcome_unknown_manual", "inspect"},
 		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: "quota"}}}, "quota", "configure"},
 		{Run{StopReason: "verify_failed: exit 1"}, "verification_failed", "verify"},
 		{Run{PendingQuestions: []PendingQuestion{{Status: QuestionStatusOpen}}}, "question", "answer"},

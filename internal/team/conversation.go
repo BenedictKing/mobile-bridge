@@ -1,6 +1,9 @@
 package team
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // CreateConversationAmendRun 在旧 Run 已终态后延续团队对话。新消息始终形成
 // 新的 Lead 任务，不按相同文本复用旧结果；parentRunId 只负责保留修订血缘。
@@ -96,11 +99,15 @@ func (s *Service) FollowUpConversationRun(team *Team, runID, taskID, goal string
 		}
 		task.InputHash = InputHashFor(&task, PolicyDigest(team.Policy), "")
 		fresh.Tasks = append(fresh.Tasks, task)
-		if fresh.Status == RunWaitingInput || fresh.Status == RunPaused {
+		// 预算、账号额度/认证、成员下线、执行环境这类停靠必须由用户先处理再「继续」：
+		// 聊天消息只追加任务，不清除停靠（否则 Run 被假恢复，下一轮又停回去，状态来回
+		// 抖动）。结果未知不在此列：补充消息本就是用户对未知回合的处理方式。
+		holdsPark := fresh.Status == RunWaitingInput && followUpKeepsPark(fresh)
+		if (fresh.Status == RunWaitingInput || fresh.Status == RunPaused) && !holdsPark {
 			fresh.Status = RunDispatching
 			fresh.StopReason = ""
 		}
-		if fresh.Planning != nil {
+		if fresh.Planning != nil && !holdsPark {
 			fresh.Planning.Status = "running"
 			fresh.Planning.Blockers = nil
 			fresh.StopReason = ""
@@ -140,4 +147,19 @@ func (s *Service) FollowUpConversationRun(team *Team, runID, taskID, goal string
 	s.resetStallClockLocked(state)
 	s.startLoopLocked(state)
 	return s.store.Run(runID), false, nil
+}
+
+// followUpKeepsPark 报告停靠是否需要用户先处理、不能被聊天消息解除：预算用完，
+// 或有账号额度/认证/未配置、成员下线、执行环境未就绪的停靠任务。
+func followUpKeepsPark(run *Run) bool {
+	if strings.HasPrefix(run.StopReason, StopReasonBudgetExhausted) {
+		return true
+	}
+	for i := range run.Tasks {
+		task := &run.Tasks[i]
+		if task.Status == TaskStopped && stopOutcomeFreshSubmission(task.Outcome) {
+			return true
+		}
+	}
+	return false
 }

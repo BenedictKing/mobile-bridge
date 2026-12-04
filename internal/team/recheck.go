@@ -25,7 +25,7 @@ func (s *Service) RecheckRun(runID string) (*Run, error) {
 		return nil, err
 	}
 	for _, task := range run.Tasks {
-		if task.Status != TaskOutcomeUnknown || task.SentText == "" || task.SubmissionID == "" {
+		if !RecheckableTask(run, &task) {
 			continue
 		}
 		member := memberOf(team, task.MemberID)
@@ -59,6 +59,27 @@ func (s *Service) RecheckRun(runID string) (*Run, error) {
 		recovered = append(recovered, Transition{TaskID: task.ID, Result: &result})
 	}
 	return s.commitRecheckedResults(run, recovered)
+}
+
+// RecheckableTask 报告结果未知的任务能否经核查补回结果：必须有原派发全文与提交记录
+// （从未派发的任务没有可读回合）；自动规划 Run 的主控控制回合要与动作原子落账，核查
+// 路径不能只补写 completed。界面只对可核查的任务提供核查入口。
+func RecheckableTask(run *Run, task *Task) bool {
+	if task == nil || task.Status != TaskOutcomeUnknown || task.SentText == "" || task.SubmissionID == "" {
+		return false
+	}
+	return !(run.AutoPlan && task.ExecutionContext == ExecutionContextLeadControl)
+}
+
+// RecheckableTaskIDs 返回 Run 中可核查的结果未知任务。
+func RecheckableTaskIDs(run *Run) []string {
+	ids := []string{}
+	for i := range run.Tasks {
+		if RecheckableTask(run, &run.Tasks[i]) {
+			ids = append(ids, run.Tasks[i].ID)
+		}
+	}
+	return ids
 }
 
 // 历史核查没有实时观察窗口；同文多个回合时不能凭“最后一条”猜属于哪个派发。

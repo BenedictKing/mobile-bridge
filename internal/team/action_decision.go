@@ -50,11 +50,17 @@ func (s *Service) parkForActionApprovalLocked(run *Run) bool {
 	return fresh != nil && fresh.Status == RunWaitingInput
 }
 
+// actionDecisionResumes 报告该停靠是否在用户决定提议后自动续跑：待确认提议停靠，
+// 以及旧版本落盘的「自动派发关闭」目标停靠（当时批准提议没有任何反馈）。
+func actionDecisionResumes(stopReason string) bool {
+	return stopReason == actionsAwaitingApprovalStopReason || stopReason == GoalLoopStopPrefix+goalLoopAutoDispatchOffReason
+}
+
 // resumeAfterActionDecisionLocked 在用户决定提议后续跑待确认停靠的 Run：有已批准待执行
 // 的动作，或已没有待确认提议时恢复调度（后者由 fold 正常收尾）。调用方持有 state.mu。
 func (s *Service) resumeAfterActionDecisionLocked(state *runState, runID string) {
 	run := s.store.Run(runID)
-	if run == nil || run.Status != RunWaitingInput || run.StopReason != actionsAwaitingApprovalStopReason {
+	if run == nil || run.Status != RunWaitingInput || !actionDecisionResumes(run.StopReason) {
 		return
 	}
 	policy := policyOf(s.store.Team(run.TeamID))
@@ -63,7 +69,7 @@ func (s *Service) resumeAfterActionDecisionLocked(state *runState, runID string)
 	}
 	resumed := false
 	if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
-		if fresh.Status != RunWaitingInput || fresh.StopReason != actionsAwaitingApprovalStopReason {
+		if fresh.Status != RunWaitingInput || !actionDecisionResumes(fresh.StopReason) {
 			return nil, false
 		}
 		fresh.Status, fresh.StopReason = RunDispatching, ""

@@ -157,6 +157,21 @@ test('a run waiting for proposal decisions points to the proposal cards instead 
   const labels=actions.children.map(node=>node.textContent);
   assert.ok(!labels.includes('Continue'),'等确认时「继续」只会再次停靠，不提供');
 });
+test('unknown results offer recheck only when a task can be rechecked; machine prefixes are translated',()=>{
+  const {TeamRunScreen,teamRunStopReasonText}=require('../web/team.js');
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>{throw new Error('不应发请求');}});
+  screen.render=()=>{};screen.teamId='t1';screen.runId='r1';screen.team={id:'t1',version:1,policy:{},members:[]};
+  const base={id:'r1',status:'waiting_input',stopReason:'任务 lead 结果未知，等待用户处理',tasks:[{id:'lead',status:'outcome_unknown'}]};
+  screen.detail={...base,recheckableTaskIds:[]};
+  let labels=screen.renderActions().children.map(node=>node.textContent);
+  assert.ok(!labels.includes('Recheck original chat result')&&!labels.includes(BridgeI18n.t('核查原会话结果')),'无可核查任务时不给核查入口');
+  assert.match(text(screen.renderActions()),/cannot be rechecked automatically/);
+  screen.detail={...base,recheckableTaskIds:['lead']};
+  labels=screen.renderActions().children.map(node=>node.textContent);
+  assert.ok(labels.includes(BridgeI18n.t('核查原会话结果')));
+  assert.equal(teamRunStopReasonText({stopReason:'verify_failed（退出码 7）'}),BridgeI18n.t('验证未通过')+'（退出码 7）');
+  assert.ok(teamRunStopReasonText({stopReason:'budget_exhausted（已派发 3 / 上限 3）'}).startsWith(BridgeI18n.t('预算已用完')));
+});
 test('requests that need the member chat are shown with a way to open it',()=>{
   const {renderTeamQuestionCard}=require('../web/team.js');
   const opened=[];

@@ -2878,6 +2878,11 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 	}
 	detail.Set("lastUpdate", teamRunLastUpdate(teamRow, run, h.server.TeamFeeds.Peek(run.ID)))
 	detail.Set("nextAction", h.withDispatchBlock(teamRunNextAction(teamRow, run), run))
+	recheckable := &jsoncompat.Array{}
+	for _, id := range team.RecheckableTaskIDs(run) {
+		recheckable.Items = append(recheckable.Items, id)
+	}
+	detail.Set("recheckableTaskIds", recheckable)
 	// 执行线程投影（阶段一执行线程契约）：threads 随 Run 快照直出，状态按
 	// Run 终态派生（线程随 Run 创建与关闭，关闭态不落盘——重建与运行期
 	// 天然一致）；任务的 executionThreadId 已随 Task 投影携带。
@@ -3146,7 +3151,7 @@ func teamRunStatusLabelText(status string) string {
 // 或等什么；结果未知给人工核查，绝不显示「稍后自动完成」。
 func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 	action := jsoncompat.NewObject()
-	reason := run.StopReason
+	reason := team.DisplayStopReason(run.StopReason)
 	setReason := func() {
 		if reason != "" {
 			action.Set("reason", reason)
