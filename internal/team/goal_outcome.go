@@ -503,8 +503,9 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 					}
 				}
 				out.Reason = "目标尚未完成，执行后将继续评估缺口。"
-				if run.Status == RunWaitingInput {
-					out.Reason = run.StopReason
+				// 停靠或非完成终局不会再自动评估：展示真实原因（剥除 goal_loop 前缀）。
+				if (run.Status == RunWaitingInput || terminalRun(run.Status) && run.Status != RunCompleted) && run.StopReason != "" {
+					out.Reason = DisplayStopReason(run.StopReason)
 				}
 			}
 		} else if out.CanConfirm {

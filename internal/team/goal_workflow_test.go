@@ -634,6 +634,39 @@ func TestGoalWorkflowTaskLimitChatStartsAmendRun(t *testing.T) {
 	if fresh == nil || fresh.ParentRunID != parentID || input.QueueStatus != InputRouted || input.RouteStatus != "amend" || input.TargetRunID != inputID {
 		t.Fatalf("修订 Run 血缘或输入路由错误：run=%+v input=%+v", fresh, input)
 	}
+	// 父 Run 被修订 Run 接替后必须终局，否则会永远停在 waiting_input，阻塞删团队、
+	// 换成员、定时与关闭目标追踪。
+	closed := h.store.Run(parentID)
+	if closed.Status != RunStopped || closed.StopReason != supersededByAmendStopReason(inputID) {
+		t.Fatalf("达到上限的父 Run 应由修订 Run 接替收尾：status=%s reason=%q", closed.Status, closed.StopReason)
+	}
+	closeScope := RunGoalScope(closed)
+	closeRequest := goalRequest(closed, closeScope, "close")
+	closeRequest.Reason = "由修订 Run 接替"
+	if _, err := h.service.ReviewGoal(closed.ID, closeScope, closeRequest); err != nil {
+		t.Fatalf("父 Run 收尾后应允许关闭目标追踪：%v", err)
+	}
+	// 重放（崩溃窗口）幂等：不重复记账。
+	version := h.store.Run(parentID).Version
+	h.service.supersedeGoalLoopParent(h.team, parentID, inputID)
+	if h.store.Run(parentID).Version != version {
+		t.Fatal("重复接替不应再次写入父 Run")
+	}
+}
+
+func TestSupersedeGoalLoopParentLeavesRunsWithLiveTasks(t *testing.T) {
+	h := newDispatchHarness(t)
+	parent := &Run{ID: "live", TeamID: h.team.ID, AutoPlan: true, Mode: ModeSingle,
+		Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason,
+		Planning: &GoalPlanningState{Version: 1, Iteration: 3, MaxIterations: 3},
+		Tasks:    []Task{{ID: "done", MemberID: "dev", Status: TaskCompleted}, {ID: "update", MemberID: "dev", Status: TaskPlanned}}}
+	if err := h.store.SaveRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	h.service.supersedeGoalLoopParent(h.team, parent.ID, "child")
+	if got := h.store.Run(parent.ID); got.Status != RunWaitingInput {
+		t.Fatalf("仍有未结束任务的父 Run 不应被自动收尾：%s", got.Status)
+	}
 }
 
 func TestGoalWorkflowReviewLoopCapDefersToUser(t *testing.T) {

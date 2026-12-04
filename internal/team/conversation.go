@@ -18,7 +18,12 @@ func (s *Service) CreateConversationAmendRun(team *Team, parentRunID, runID, goa
 	if !terminalRun(parent.Status) && !goalLoopRequiresAmend(parent, team.Policy) {
 		return nil, fmt.Errorf("%w: 当前 Run 尚未结束，后续消息应追加到原 Run", ErrRunNotWaiting)
 	}
-	return s.createRun(team, runID, goal, ModeSingle, "", nil, nil, true, "", parentRunID, attachments)
+	run, err := s.createRun(team, runID, goal, ModeSingle, "", nil, nil, true, "", parentRunID, attachments)
+	if err != nil {
+		return nil, err
+	}
+	s.supersedeGoalLoopParent(team, parentRunID, run.ID)
+	return run, nil
 }
 
 // FollowUpConversationRun 把一条团队消息追加为当前 autoPlan Run 的任务。

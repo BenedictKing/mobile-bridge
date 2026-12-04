@@ -160,6 +160,38 @@ func goalLoopRequiresAmend(run *Run, policy TeamPolicy) bool {
 	return len(run.Tasks) >= policy.MaxTasksPerRun || run.Planning.Iteration >= run.Planning.MaxIterations
 }
 
+// supersededByAmendStopReason 是父 Run 被修订 Run 接替时的终局原因。
+func supersededByAmendStopReason(childRunID string) string {
+	short := childRunID
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	return "已由修订 Run " + short + " 接替"
+}
+
+// supersedeGoalLoopParent 在对话修订 Run 落账后收尾已达自动续做上限的父 Run。
+// 父 Run 在上限处无法 Resume，若不收尾会永远停在 waiting_input，持续阻塞删团队、
+// 换成员、定时触发与关闭目标追踪。只处理仍满足 goalLoopRequiresAmend 且任务
+// 全部终态的父 Run（其余情形维持原状，由用户决定）；幂等，重复调用为 no-op。
+func (s *Service) supersedeGoalLoopParent(team *Team, parentRunID, childRunID string) {
+	if team == nil || parentRunID == "" || childRunID == "" || parentRunID == childRunID {
+		return
+	}
+	state := s.stateFor(parentRunID)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	parent := s.store.Run(parentRunID)
+	if parent == nil || parent.TeamID != team.ID || !goalLoopRequiresAmend(parent, policyOf(s.store.Team(team.ID))) {
+		return
+	}
+	for _, task := range parent.Tasks {
+		if !terminalTask(task.Status) {
+			return
+		}
+	}
+	s.finishRunLocked(state, parent, RunStopped, supersededByAmendStopReason(childRunID))
+}
+
 func (s *Service) parkGoalPlanningLocked(state *runState, run *Run, reason string) bool {
 	if reason == "" {
 		reason = "目标未完成，需要用户处理阻塞"

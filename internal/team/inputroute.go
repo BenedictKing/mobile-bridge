@@ -239,6 +239,10 @@ func (s *Service) materializeRoute(team *Team, input *TeamInput, kind, runID, ta
 				(kind == "new_task" && existing.ParentRunID != "") {
 				return errors.New("路由目标已存在但内容或血缘不一致")
 			}
+			if kind == "amend" {
+				// 崩溃窗口：修订 Run 已落账而父 Run 尚未收尾，重放时补齐（幂等）。
+				s.supersedeGoalLoopParent(team, parentRunID, runID)
+			}
 			return nil
 		}
 	}
