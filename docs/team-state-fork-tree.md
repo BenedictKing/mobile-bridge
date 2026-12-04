@@ -320,7 +320,7 @@
 ### P0：永久卡死，或给出错误结论
 | # | 问题 | 证据 | 状态 |
 |---|---|---|---|
-| 1 | 建了修订 Run 以后，父 Run 永远停在 waiting_input，连带挡住删团队、换成员、定时触发、关闭目标追踪 | `amend.go:108`，`goal_review.go:241`，`httpd/teams.go:516`，`schedule.go:743` | 已核 |
+| 1 | ~~建了修订 Run 以后，父 Run 永远停在 waiting_input~~ **已修 `1fd45a87`、`322608b4`**：对话修订接替时收尾父 Run，重启恢复补偿存量；显式「创建修订 Run」按契约仍不写父 Run | `amend.go:108`，`goal_review.go:241`，`httpd/teams.go:516`，`schedule.go:743` | 已核 |
 | 2 | 消息停靠时意图不清 → 目标 Run 结束后每一轮都失败，永久卡住，并且一直占着待处理名额；唯一出口 `revoke-route` 前端没有调用 | `inputroute.go:117,201-208`，`inputqueue.go:887` | 已核 |
 | 3 | 审查任务没声明 reviewOf → passed 也被降为 unknown → 目标永远确认不了 | `review.go:51-57`，`goal_outcome.go:335` | 已核 |
 | 4 | 自动派发关闭 + 无规划 → 提议当轮作废、Run 判为 completed，一个什么都没执行的 Run 可以被「确认符合要求」 | `actions.go:1738-1761`，`goal_outcome.go:431-440` | 已核（刻意设计带来的副作用） |
