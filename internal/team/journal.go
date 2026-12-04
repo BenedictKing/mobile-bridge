@@ -3,7 +3,8 @@ package team
 // Journal 是 team-journal.jsonl 的追加句柄（§8.1）：运行事实的来源，每条
 // 记录一行、sequence 全局单调递增。打开时重放全量并修复崩溃残留——无换行
 // 结尾但内容完整的尾行补回换行，解析不了的半行截断掉；重放途中遇到解析
-// 失败、序号缺失、重复或回退直接报错，绝不静默丢弃事实。依赖顺序校验
+// 失败、序号缺失、重复或回退直接报错，绝不静默丢弃事实（修复走显式的
+// RepairJournal：先完整备份再丢弃坏记录）。依赖顺序校验
 // （task_completed 不得早于同 task 的 task_dispatching）由 recovery 侧的
 // fold 负责，这里只保证序号本身严格递增。
 
@@ -16,7 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -200,4 +203,43 @@ func checkSequence(previous uint64, event *Event) error {
 		return fmt.Errorf("team journal 序号重复或回退: 上一条=%d 当前=%d id=%s", previous, event.Sequence, event.ID)
 	}
 	return nil
+}
+
+// RepairJournal 在 OpenJournal 因中途损坏（坏行、缺序号、序号重复或回退）拒绝打开时
+// 修复 journal：原文件完整复制为 <path>.corrupt-<pid>-<nanos> 留存，再只保留能解析且
+// 序号严格递增的记录重写原文件。返回保留与丢弃的记录数及备份路径。
+//
+// 原先这类损坏让网关启动直接 Fatal，与团队无关的功能也一并不可用，且没有修复入口。
+// 丢弃的记录只存在于备份里；快照账本（team-runs.json / team-inputs.json）仍保留状态，
+// 被丢弃的事实需要人工从备份核对。
+func RepairJournal(path string) (kept, dropped int, backup string, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("team journal 读取失败: %w", err)
+	}
+	backup = fmt.Sprintf("%s.corrupt-%d-%d", path, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(backup, raw, 0o600); err != nil {
+		return 0, 0, "", fmt.Errorf("team journal 备份失败，未修改原文件: %w", err)
+	}
+	var cleaned bytes.Buffer
+	previous := uint64(0)
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		event, parseErr := parseEventLine(trimmed)
+		if parseErr != nil || checkSequence(previous, event) != nil {
+			dropped++
+			continue
+		}
+		previous = event.Sequence
+		cleaned.Write(trimmed)
+		cleaned.WriteByte('\n')
+		kept++
+	}
+	if err := atomicfile.Write(path, cleaned.Bytes()); err != nil {
+		return 0, 0, backup, fmt.Errorf("team journal 修复写入失败（原文件未改，备份 %s）: %w", backup, err)
+	}
+	return kept, dropped, backup, nil
 }

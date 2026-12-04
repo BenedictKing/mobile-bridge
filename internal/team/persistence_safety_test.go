@@ -86,3 +86,40 @@ func TestRecoverAllStartsRoutingLoop(t *testing.T) {
 		t.Fatal("恢复后应已启动路由循环")
 	}
 }
+
+// journal 中途损坏：修复先完整备份，再只保留能解析且序号递增的记录，之后可正常打开。
+func TestRepairJournalKeepsValidRecordsAndBacksUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "team-journal.jsonl")
+	line := func(id string, sequence uint64) string {
+		event := newEvent("run-1", EventRunCreated, "user", map[string]any{"teamId": "team-1"})
+		event.ID, event.Sequence = id, sequence
+		raw, err := event.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	original := line("e1", 1) + "garbage\n" + line("e2", 2) + line("e3", 2) + line("e4", 3)
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenJournal(path); err == nil {
+		t.Fatal("前置：损坏 journal 应拒绝打开")
+	}
+	kept, dropped, backup, err := RepairJournal(path)
+	if err != nil || kept != 3 || dropped != 2 {
+		t.Fatalf("应保留 3 条、丢弃坏行与重复序号: kept=%d dropped=%d err=%v", kept, dropped, err)
+	}
+	if raw, _ := os.ReadFile(backup); string(raw) != original {
+		t.Fatal("备份应是原始字节")
+	}
+	journal, err := OpenJournal(path)
+	if err != nil {
+		t.Fatalf("修复后应能打开: %v", err)
+	}
+	defer journal.Close()
+	events, err := journal.Replay()
+	if err != nil || len(events) != 3 || events[2].ID != "e4" {
+		t.Fatalf("修复后应能重放保留的记录: %d %v", len(events), err)
+	}
+}

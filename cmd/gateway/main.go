@@ -1079,7 +1079,7 @@ func runGateway(args []string) {
 	// journal 先装配，事件投影从 journal 预热后再对账恢复；恢复期产生的
 	// journal 事件经 OnEvent 继续进入投影。全部注入在任何 ServeHTTP 之前
 	//（Server 字段构造后直赋、无同步）。
-	teamJournal, teamJournalErr := team.OpenJournal(filepath.Join(dataDir, "team-journal.jsonl"))
+	teamJournal, teamJournalErr := openTeamJournal(filepath.Join(dataDir, "team-journal.jsonl"))
 	if teamJournalErr != nil {
 		log.Fatalf("team journal: %v", teamJournalErr)
 	}
@@ -1101,7 +1101,7 @@ func runGateway(args []string) {
 	// 持久输入队列（docs/team-demand-queue-plan.md §3，阶段 1）：独立 journal
 	//（team-inputs.jsonl）+ 可重建快照（team-inputs.json）；queueVersion:2
 	// 入口先记账再返回，旧 TeamInput 路径不受影响。
-	inputJournal, inputJournalErr := team.OpenJournal(filepath.Join(dataDir, "team-inputs.jsonl"))
+	inputJournal, inputJournalErr := openTeamJournal(filepath.Join(dataDir, "team-inputs.jsonl"))
 	if inputJournalErr != nil {
 		log.Fatalf("team input journal: %v", inputJournalErr)
 	}
@@ -1606,4 +1606,20 @@ func claudeArtifactRoots(cwd string) []string {
 		return []string{dir}
 	}
 	return nil
+}
+
+// openTeamJournal 打开团队 journal；中途损坏时先完整备份、丢弃坏记录后重新打开，
+// 而不是让整个网关启动失败（与团队无关的功能也会一并不可用）。修复仍失败才返回错误。
+func openTeamJournal(path string) (*team.Journal, error) {
+	journal, err := team.OpenJournal(path)
+	if err == nil {
+		return journal, nil
+	}
+	log.Printf("team journal 损坏，尝试修复: path=%s err=%v", path, err)
+	kept, dropped, backup, repairErr := team.RepairJournal(path)
+	if repairErr != nil {
+		return nil, fmt.Errorf("%v；修复失败: %w", err, repairErr)
+	}
+	log.Printf("team journal 已修复：保留 %d 条、丢弃 %d 条无法读取的记录，原文件备份 %s", kept, dropped, backup)
+	return team.OpenJournal(path)
 }
