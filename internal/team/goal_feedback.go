@@ -181,15 +181,38 @@ func (s *Service) supersedeGoalLoopParent(team *Team, parentRunID, childRunID st
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	parent := s.store.Run(parentRunID)
-	if parent == nil || parent.TeamID != team.ID || !goalLoopRequiresAmend(parent, policyOf(s.store.Team(team.ID))) {
+	if parent == nil || parent.TeamID != team.ID {
 		return
+	}
+	s.supersedeGoalLoopParentLocked(state, parent, childRunID)
+}
+
+// supersedeGoalLoopParentLocked 是 supersedeGoalLoopParent 的持锁主体（调用方持有
+// 父 Run 的 state.mu）；返回 true 表示父 Run 已收尾。
+func (s *Service) supersedeGoalLoopParentLocked(state *runState, parent *Run, childRunID string) bool {
+	if parent == nil || childRunID == "" || childRunID == parent.ID || !goalLoopRequiresAmend(parent, policyOf(s.store.Team(parent.TeamID))) {
+		return false
 	}
 	for _, task := range parent.Tasks {
 		if !terminalTask(task.Status) {
-			return
+			return false
 		}
 	}
-	s.finishRunLocked(state, parent, RunStopped, supersededByAmendStopReason(childRunID))
+	return !s.finishRunLocked(state, parent, RunStopped, supersededByAmendStopReason(childRunID))
+}
+
+// latestChildRunID 返回以 parentRunID 为父 Run 的最新修订 Run 标识；没有则为空。
+func (s *Service) latestChildRunID(teamID, parentRunID string) string {
+	var latest *Run
+	for _, run := range s.store.RunsByTeam(teamID) {
+		if run.ParentRunID == parentRunID && (latest == nil || run.CreatedAt.After(latest.CreatedAt)) {
+			latest = run
+		}
+	}
+	if latest == nil {
+		return ""
+	}
+	return latest.ID
 }
 
 func (s *Service) parkGoalPlanningLocked(state *runState, run *Run, reason string) bool {

@@ -4125,6 +4125,11 @@ func (s *Service) RecoverRun(runID string) error {
 			s.finishLocked(state)
 			return nil
 		}
+		// 存量补偿：修订 Run 已建、父 Run 仍停在 goal_loop 上限（早于对话修订接替父
+		// Run 的版本遗留）→ 收尾父 Run，不再驻留。
+		if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeGoalLoopParentLocked(state, fresh, child) {
+			return nil
+		}
 		if fresh.Status == RunWaitingInput || fresh.Status == RunPaused {
 			parked = true
 			return nil // 驻留等待 resume：不启动调度循环（deadline 不重臂）。

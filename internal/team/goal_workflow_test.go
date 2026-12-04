@@ -691,3 +691,28 @@ func TestGoalWorkflowReviewLoopCapDefersToUser(t *testing.T) {
 		t.Fatal("评估提示词中的审查轮数必须与硬校验上限一致")
 	}
 }
+
+func TestRecoverRunSupersedesCappedParentThatAlreadyHasAmendRun(t *testing.T) {
+	h := newDispatchHarness(t)
+	parent := &Run{ID: "legacy-parent", TeamID: h.team.ID, AutoPlan: true, Mode: ModeSingle,
+		Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason,
+		Planning:  &GoalPlanningState{Version: 1, Iteration: 1, MaxIterations: 3},
+		CreatedAt: time.Now().Add(-time.Hour)}
+	for i := 0; i < h.team.Policy.MaxTasksPerRun; i++ {
+		parent.Tasks = append(parent.Tasks, Task{ID: fmt.Sprintf("done-%d", i), MemberID: "dev", Status: TaskCompleted})
+	}
+	child := &Run{ID: "legacy-child", TeamID: h.team.ID, ParentRunID: parent.ID, AutoPlan: true, Mode: ModeSingle,
+		Status: RunCompleted, CreatedAt: time.Now()}
+	for _, run := range []*Run{parent, child} {
+		if err := h.store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.service.RecoverRun(parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := h.store.Run(parent.ID)
+	if got.Status != RunStopped || got.StopReason != supersededByAmendStopReason(child.ID) {
+		t.Fatalf("重启恢复应收尾已有修订 Run 的上限父 Run：status=%s reason=%q", got.Status, got.StopReason)
+	}
+}
