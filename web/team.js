@@ -1377,6 +1377,11 @@ class TeamsPanel{
     const last=teamTimeText(cfg.lastRunAt);
     if(last)bits.push(t('上次 ')+last);
     box.append(this.node('p',bits.join(' · '),'team-schedule-summary'));
+    // 最近一次没有按计划触发的原因（创建失败、放弃触发点、团队忙跳过、自动停用）：原先只写日志。
+    if(cfg.lastNotice){
+      const at=teamTimeText(cfg.lastNoticeAt);
+      box.append(this.node('p',(at?at+' · ':'')+cfg.lastNotice,'error team-schedule-notice'));
+    }
     if(cfg.lastRunId){
       const lastBtn=this.button(t('上次 Run：')+cfg.lastRunId);
       lastBtn.className='task-dep-chip';

@@ -514,6 +514,9 @@ func TestSweepBusyTeamSkipsOccurrence(t *testing.T) {
 			if !after.NextDue.Equal(f.now.Add(300 * time.Second)) {
 				t.Fatalf("跳过的到期点应推进 NextDue（不排队），实际 %v", after.NextDue)
 			}
+			if !strings.Contains(after.LastNotice, "本次已跳过") {
+				t.Fatalf("跳过原因应记录供界面展示: %q", after.LastNotice)
+			}
 		})
 	}
 }
@@ -768,8 +771,9 @@ func TestTriggerFailureBudgetAbandonsWedgedTrigger(t *testing.T) {
 			t.Fatalf("预算内重试应沿用同一 triggerID，第 %d 次 %s", i+1, f.created[i])
 		}
 	}
-	if got := f.schedule(t, "team-1"); got.PendingTriggerID != wantTrigger || got.TriggerFailures != scheduleTriggerFailureBudget {
-		t.Fatalf("预算耗尽前应保留标记并计数到位: %+v", got)
+	if got := f.schedule(t, "team-1"); got.PendingTriggerID != wantTrigger || got.TriggerFailures != scheduleTriggerFailureBudget ||
+		!strings.Contains(got.LastNotice, "不存在的成员") {
+		t.Fatalf("预算耗尽前应保留标记、计数到位并记录失败原因: %+v", got)
 	}
 	// 下一轮：回扫确认 journal 无该事件 → 放弃触发点（清标记归零），不再
 	// 调用 CreateRun；NextDue 保持步骤①推进的值。
@@ -778,8 +782,8 @@ func TestTriggerFailureBudgetAbandonsWedgedTrigger(t *testing.T) {
 		t.Fatalf("预算耗尽后不得继续重试，实际 %d 次", len(f.created))
 	}
 	after := f.schedule(t, "team-1")
-	if after.PendingTriggerID != "" || after.TriggerFailures != 0 {
-		t.Fatalf("放弃触发点应清标记并归零计数: %+v", after)
+	if after.PendingTriggerID != "" || after.TriggerFailures != 0 || !strings.Contains(after.LastNotice, "已放弃本次触发") {
+		t.Fatalf("放弃触发点应清标记、归零计数并说明原因: %+v", after)
 	}
 	if !after.NextDue.Equal(f.now.Add(300 * time.Second)) {
 		t.Fatalf("放弃后 NextDue 应保持已推进值，实际 %v", after.NextDue)
@@ -799,8 +803,8 @@ func TestTriggerFailureBudgetAbandonsWedgedTrigger(t *testing.T) {
 	if got := f.created[len(f.created)-1]; got != scheduleTriggerID("team-1", nextDue.Unix()) {
 		t.Fatalf("新触发点应使用新 triggerID，实际 %s", got)
 	}
-	if got := f.schedule(t, "team-1"); got.PendingTriggerID != "" || got.LastRunID != "run-fixed" {
-		t.Fatalf("恢复触发后应收尾清标记记账: %+v", got)
+	if got := f.schedule(t, "team-1"); got.PendingTriggerID != "" || got.LastRunID != "run-fixed" || got.LastNotice != "" {
+		t.Fatalf("恢复触发后应收尾清标记记账并清除旧原因: %+v", got)
 	}
 }
 

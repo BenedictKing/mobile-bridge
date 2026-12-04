@@ -33,6 +33,10 @@ import (
 // stopped，终局必须有事件可审计——此常量是事件表的增量补充。
 const EventRunStopped = "run_stopped"
 
+// EventRunOutcomeUnknown 是 Run 以「结果待核查」终局的事实：原先这一终局不落任何
+// 事件，既不通知用户，journal 重建也无法还原。
+const EventRunOutcomeUnknown = "run_outcome_unknown"
+
 // defaultWaitSlice 是 watcher 与调度循环的等待片长：等待用 session.Wait
 // （changed 通道，manager.go:1574-1582），片长 ≤25s。
 const defaultWaitSlice = 25 * time.Second
@@ -4504,6 +4508,8 @@ func runStatusEvent(status string) string {
 		return EventRunStopped
 	case RunWaitingInput:
 		return EventRunWaitingInput
+	case RunOutcomeUnknown:
+		return EventRunOutcomeUnknown
 	}
 	return ""
 }

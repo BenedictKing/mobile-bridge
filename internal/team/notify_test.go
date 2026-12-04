@@ -109,7 +109,8 @@ func TestRunStatusKindMapping(t *testing.T) {
 		{RunStopped, runnotification.RunNotifyStopped},
 		{RunWaitingInput, runnotification.RunNotifyWaitingInput},
 		{RunDispatching, ""}, {RunReducing, ""}, {RunCreated, ""},
-		{RunOutcomeUnknown, ""}, // 无状态事件可挂（runStatusEvent 空串），不通知。
+		// 结果待核查终局落 run_outcome_unknown 事件，按「等待处理」通知用户核查。
+		{RunOutcomeUnknown, runnotification.RunNotifyWaitingInput},
 	}
 	for _, item := range statusCases {
 		if got := RunNotificationKindOfStatus(item.status); got != item.kind {

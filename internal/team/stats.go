@@ -144,7 +144,7 @@ func runIdleDuration(events []*Event, runID string, end time.Time, closeOpen boo
 				parked = event.CreatedAt
 			}
 		case EventTaskDispatching, EventRunBudgetResumed,
-			EventRunCompleted, EventRunFailed, EventRunCancelled, EventRunStopped:
+			EventRunCompleted, EventRunFailed, EventRunCancelled, EventRunStopped, EventRunOutcomeUnknown:
 			closePark(event.CreatedAt)
 		}
 	}
@@ -274,7 +274,7 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		case EventRunCreated:
 			created = event.CreatedAt
 			createdSeen = true
-		case EventRunCompleted, EventRunFailed, EventRunCancelled, EventRunStopped:
+		case EventRunCompleted, EventRunFailed, EventRunCancelled, EventRunStopped, EventRunOutcomeUnknown:
 			finished = event.CreatedAt
 		case EventTaskDispatching:
 			taskID := payloadString(event.Payload, "taskId")

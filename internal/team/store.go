@@ -703,6 +703,8 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			run.Status = RunCancelled
 		case EventRunStopped:
 			run.Status = RunStopped
+		case EventRunOutcomeUnknown:
+			run.Status = RunOutcomeUnknown
 		case EventReviewStale:
 			// 审查过期事实（阶段 5）：已绑定版本的审查裁决被后续写入取代；
 			// 重建恢复 ReviewVerdictStale（交付投影据此展示「已过期」）。

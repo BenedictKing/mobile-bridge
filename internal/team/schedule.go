@@ -83,8 +83,12 @@ type TeamSchedule struct {
 	// scheduleTriggerFailureBudget）：CreateRun 报错 +1；成功、回扫确认
 	// （journal 有事件）或预算放弃时归零；新触发点落标记时重置。与标记
 	// 同账本持久化，重启不重置。
-	TriggerFailures int    `json:"triggerFailures,omitempty"`
-	Version         uint64 `json:"version"`
+	TriggerFailures int `json:"triggerFailures,omitempty"`
+	// LastNotice/LastNoticeAt 记录最近一次没有按计划触发的原因（创建失败、放弃触发点、
+	// 团队忙跳过、自动停用）：原先这些只写日志，界面看不到定时为什么没跑。成功触发时清除。
+	LastNotice   string    `json:"lastNotice,omitempty"`
+	LastNoticeAt time.Time `json:"lastNoticeAt,omitempty"`
+	Version      uint64    `json:"version"`
 
 	extra *jsoncompat.Object
 }
@@ -143,7 +147,7 @@ var teamScheduleKnownFields = map[string]bool{
 	"teamId": true, "enabled": true, "intervalSecs": true, "cron": true,
 	"goal": true, "mode": true, "collectPolicy": true, "verifyCommand": true,
 	"plan": true, "lastRunAt": true, "lastRunId": true, "nextDue": true,
-	"pendingTriggerId": true, "triggerFailures": true, "version": true,
+	"pendingTriggerId": true, "triggerFailures": true, "lastNotice": true, "lastNoticeAt": true, "version": true,
 }
 
 // UnmarshalJSON 解码 TeamSchedule 并保留未知字段。
@@ -212,6 +216,10 @@ func (s *TeamSchedule) jsonObject() *jsoncompat.Object {
 	}
 	if s.TriggerFailures > 0 {
 		object.Set("triggerFailures", jsoncompat.Num(s.TriggerFailures))
+	}
+	if s.LastNotice != "" {
+		object.Set("lastNotice", s.LastNotice)
+		object.Set("lastNoticeAt", s.LastNoticeAt.Format(time.RFC3339Nano))
 	}
 	object.Set("version", json.Number(strconv.FormatUint(s.Version, 10)))
 	mergeExtras(object, s.extra)
@@ -750,6 +758,7 @@ func (s *Scheduler) processSchedule(schedule *TeamSchedule, now time.Time) {
 			return
 		}
 		schedule.NextDue = next
+		noteSchedule(schedule, "到期时团队有未结束的 Run，本次已跳过（不排队补跑）", now)
 		if err := s.Schedules.SaveSchedule(schedule); err != nil {
 			log.Printf("team schedule %s 跳过到期点落账失败，下轮重试: %v", schedule.TeamID, err)
 		}
@@ -802,6 +811,7 @@ func (s *Scheduler) fireTrigger(schedule *TeamSchedule, team *Team, triggerID st
 		schedule.TriggerFailures++
 		log.Printf("team schedule %s 触发创建 Run 失败（第 %d 次，预算 %d），保留标记待下轮回扫: %v",
 			schedule.TeamID, schedule.TriggerFailures, scheduleTriggerFailureBudget, err)
+		noteSchedule(schedule, fmt.Sprintf("创建 Run 失败（第 %d 次，最多重试 %d 次）：%v", schedule.TriggerFailures, scheduleTriggerFailureBudget, err), now)
 		if err := s.Schedules.SaveSchedule(schedule); err != nil {
 			log.Printf("team schedule %s 失败计数落账失败，下轮重试: %v", schedule.TeamID, err)
 		}
@@ -811,6 +821,7 @@ func (s *Scheduler) fireTrigger(schedule *TeamSchedule, team *Team, triggerID st
 	schedule.TriggerFailures = 0
 	schedule.LastRunID = run.ID
 	schedule.LastRunAt = now
+	schedule.LastNotice, schedule.LastNoticeAt = "", time.Time{}
 	if err := s.Schedules.SaveSchedule(schedule); err != nil {
 		log.Printf("team schedule %s 触发收尾落账失败，下轮按 journal 回扫收尾: %v", schedule.TeamID, err)
 	}
@@ -839,6 +850,7 @@ func (s *Scheduler) reconcilePendingTrigger(schedule *TeamSchedule, now time.Tim
 		schedule.TriggerFailures = 0
 		schedule.LastRunID = event.RunID
 		schedule.LastRunAt = now
+		schedule.LastNotice, schedule.LastNoticeAt = "", time.Time{}
 		if err := s.Schedules.SaveSchedule(schedule); err != nil {
 			log.Printf("team schedule %s 回扫收尾落账失败，下轮重试: %v", schedule.TeamID, err)
 		}
@@ -861,6 +873,7 @@ func (s *Scheduler) reconcilePendingTrigger(schedule *TeamSchedule, now time.Tim
 		// 重放 journal 且从此不再触发），配置修复后的下一到期点自愈。
 		log.Printf("team schedule %s 触发连续 %d 次创建 Run 失败，放弃该触发点（journal 确认未生效），待下一到期点；请检查配置或团队成员",
 			schedule.TeamID, schedule.TriggerFailures)
+		noteSchedule(schedule, fmt.Sprintf("连续 %d 次创建 Run 失败，已放弃本次触发，等下一个到期点：请检查运行配置或团队成员", schedule.TriggerFailures), now)
 		schedule.PendingTriggerID = ""
 		schedule.TriggerFailures = 0
 		if err := s.Schedules.SaveSchedule(schedule); err != nil {
@@ -890,8 +903,14 @@ func (s *Scheduler) dropSchedule(schedule *TeamSchedule, reason string) {
 	log.Printf("team schedule %s 已清理：%s", schedule.TeamID, reason)
 }
 
+// noteSchedule 记录最近一次没有按计划触发的原因（调用方随后落账）。
+func noteSchedule(schedule *TeamSchedule, notice string, now time.Time) {
+	schedule.LastNotice, schedule.LastNoticeAt = truncateRunes(notice, 500), now
+}
+
 func (s *Scheduler) disableSchedule(schedule *TeamSchedule, reason string) {
 	schedule.Enabled = false
+	noteSchedule(schedule, "定时已自动停用："+reason, time.Now())
 	if err := s.Schedules.SaveSchedule(schedule); err != nil {
 		log.Printf("team schedule %s 停用落账失败，下轮重试: %v", schedule.TeamID, err)
 		return

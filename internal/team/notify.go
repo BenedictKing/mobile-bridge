@@ -54,7 +54,8 @@ func runStatusKind(eventType string) string {
 		return runnotification.RunNotifyCancelled
 	case EventRunStopped:
 		return runnotification.RunNotifyStopped
-	case EventRunWaitingInput:
+	case EventRunWaitingInput, EventRunOutcomeUnknown:
+		// 结果待核查与停靠一样需要用户处理（核查原会话或确认后继续），同属「等待处理」通知。
 		return runnotification.RunNotifyWaitingInput
 	}
 	return ""

@@ -3014,6 +3014,7 @@ var teamEchoEventKinds = map[string]bool{
 	team.EventRunCompleted:       true,
 	team.EventRunFailed:          true,
 	team.EventRunCancelled:       true,
+	team.EventRunOutcomeUnknown:  true,
 	team.EventRunPaused:          true,
 	team.EventWorkspaceLost:      true,
 }
@@ -3081,6 +3082,8 @@ func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) str
 		return "运行失败"
 	case team.EventRunCancelled:
 		return "运行已取消"
+	case team.EventRunOutcomeUnknown:
+		return "运行结束，有任务结果待核查"
 	case team.EventRunPaused:
 		return "运行已暂停"
 	case team.EventWorkspaceLost:

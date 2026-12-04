@@ -140,3 +140,15 @@ func TestDisplayStopReasonTranslatesMachinePrefixes(t *testing.T) {
 		t.Fatalf("从未派发的任务不可核查: %v", ids)
 	}
 }
+
+// 「结果待核查」终局落事件：通知按「等待处理」发出，journal 重建能还原终局。
+func TestOutcomeUnknownRunEmitsTerminalEvent(t *testing.T) {
+	if kind := RunNotificationKindOfStatus(RunOutcomeUnknown); kind != "waiting_input" {
+		t.Fatalf("结果待核查应按等待处理通知: %q", kind)
+	}
+	run := &Run{ID: "run-u", Status: RunDispatching}
+	applyJournalEventToRun(run, newEvent("run-u", EventRunOutcomeUnknown, "runner", map[string]any{}))
+	if run.Status != RunOutcomeUnknown {
+		t.Fatalf("重建应还原结果待核查终局: %s", run.Status)
+	}
+}
