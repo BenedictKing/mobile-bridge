@@ -361,7 +361,7 @@ func (c *cliRuntime) disconnected(process *acp.Process) {
 			session.ReplyEpoch = ""
 			if c.daemon {
 				c.detachedLocked(session)
-				session.Error = "桌面共享运行时已断开，请重新接入实时控制"
+				session.Error = "共享运行时已断开，请重新接入实时控制"
 			} else {
 				session.Error = "Codex CLI 连接已断开，正在重新接入原运行时"
 			}

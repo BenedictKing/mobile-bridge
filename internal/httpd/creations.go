@@ -354,14 +354,14 @@ func (c *creations) executionEntryLocked(id string) *creationEntry {
 
 func (c *creations) executionForTarget(id string) string {
 	if c == nil {
-		return "desktop"
+		return ""
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry := c.executionEntryLocked(id); entry != nil {
 		return entry.Execution
 	}
-	return "desktop"
+	return ""
 }
 
 func (c *creations) setTargetExecution(id, cwd, execution string) error {

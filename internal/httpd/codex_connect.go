@@ -14,6 +14,7 @@ import (
 
 var errDesktopOffline = errors.New("桌面 App 实时连接不可用")
 var errDesktopNotFollowing = errors.New("桌面 App 尚未接管此聊天，请在桌面打开后重新连接")
+var errTerminalOffline = errors.New("终端 Codex CLI 暂未接入实时控制，可在终端继续")
 
 func codexReplyID(value any) string {
 	switch id := value.(type) {
@@ -41,14 +42,19 @@ func (s *Server) watchCodexForWrite(threadID string) (*codex.Session, error) {
 	default:
 		return session, err
 	}
-	if s.Store != nil && s.Codex.DesktopDaemonAvailable() {
+	if s.Store != nil {
 		rollout, readErr := s.Store.SavedRollout(threadID)
-		if readErr != nil {
-			return session, readErr
+		if s.Codex.DesktopDaemonAvailable() {
+			if readErr != nil {
+				return session, readErr
+			}
+			live, followErr := s.Codex.FollowDesktopDaemon(threadID, rollout.WorkingDirectory())
+			if !errors.Is(followErr, codex.ErrDesktopDaemonNotLoaded) && !errors.Is(followErr, os.ErrNotExist) && !errors.Is(followErr, syscall.ECONNREFUSED) {
+				return live, followErr
+			}
 		}
-		live, followErr := s.Codex.FollowDesktopDaemon(threadID, rollout.WorkingDirectory())
-		if !errors.Is(followErr, codex.ErrDesktopDaemonNotLoaded) && !errors.Is(followErr, os.ErrNotExist) && !errors.Is(followErr, syscall.ECONNREFUSED) {
-			return live, followErr
+		if rollout != nil && s.codexExecutionTarget(threadID, rollout) == "terminal" {
+			return session, errTerminalOffline
 		}
 	}
 	return session, err

@@ -63,7 +63,7 @@ func (s *SessionStore) unindexedRollout(id string, indexed *jsoncompat.Object, a
 	// Only retain the metadata needed to read history. session_meta can also
 	// contain long instruction blocks unrelated to the conversation listing.
 	row := jsoncompat.NewObject()
-	for _, key := range []string{"id", "cwd", "title", "name", "model", "model_provider"} {
+	for _, key := range []string{"id", "cwd", "title", "name", "model", "model_provider", "originator", "source"} {
 		if value, ok := meta.MustGet(key).(string); ok {
 			row.Set(key, value)
 		}

@@ -1470,8 +1470,8 @@ func (h *handler) createResponse(id, kind, title, cwd string) *jsoncompat.Object
 	result.Set("host", "local")
 	if kind == "" || kind == "codex" {
 		result.Set("agent", "codex")
-		h.server.annotateCodexExecution(id, result)
-		if h.server.codexExecutionTarget(id) == "cli" {
+		h.server.annotateCodexExecution(id, result, nil)
+		if result.MustGet("executionTarget") == "cli" {
 			result.Set("opened", false)
 			result.Set("message", "聊天已创建，由网关 Codex CLI 执行；发送消息后开始任务")
 			return result

@@ -7,17 +7,30 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/model"
+	"github.com/BenedictKing/mobile-bridge/internal/store"
 )
 
-func (s *Server) codexExecutionTarget(id string) string {
+func (s *Server) codexExecutionTarget(id string, rollout *store.SavedRollout) string {
 	if s.Codex != nil && s.Codex.IsCLI(id) {
 		return "cli"
 	}
-	return s.Creations.executionForTarget(id)
+	if target := s.Creations.executionForTarget(id); target != "" {
+		return target
+	}
+	if s.Codex != nil && s.Codex.ExecutionOwner(id) == "desktop" && !s.Codex.DesktopDaemonAttached(id) {
+		return "desktop"
+	}
+	if rollout == nil && s.Store != nil {
+		rollout, _ = s.Store.SavedRollout(id)
+	}
+	if rollout != nil && rollout.TerminalCLI() {
+		return "terminal"
+	}
+	return "desktop"
 }
 
-func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object) {
-	target := s.codexExecutionTarget(id)
+func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object, rollout *store.SavedRollout) {
+	target := s.codexExecutionTarget(id, rollout)
 	view.Set("executionTarget", target)
 	view.Set("desktopQueueAvailable", s.Codex != nil && target == "desktop")
 	view.Set("executionSwitchSupported", codex.CLISupported())
@@ -26,6 +39,9 @@ func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object) {
 		owner = s.Codex.ExecutionOwner(id)
 		if s.Codex.DesktopDaemonAttached(id) {
 			view.Set("executionTransport", "sharedDaemon")
+			if target == "terminal" {
+				owner = "terminal"
+			}
 		}
 	}
 	view.Set("executionOwner", owner)
@@ -110,7 +126,7 @@ func (h *handler) handleCodexExecution(id string, write bool) {
 		}
 		body := raw.(*jsoncompat.Object)
 		if stringField(body, "action") == "openDesktop" {
-			if h.server.Store == nil || h.server.codexExecutionTarget(id) != "desktop" {
+			if h.server.Store == nil || h.server.codexExecutionTarget(id, nil) != "desktop" {
 				h.fail(http.StatusConflict, errorBody("请先把这条聊天交给桌面执行"))
 				return
 			}
@@ -138,6 +154,6 @@ func (h *handler) handleCodexExecution(id string, write bool) {
 		}
 	}
 	result := jsoncompat.NewObject()
-	h.server.annotateCodexExecution(id, result)
+	h.server.annotateCodexExecution(id, result, nil)
 	h.output(http.StatusOK, result, contentTypeJSON, "")
 }

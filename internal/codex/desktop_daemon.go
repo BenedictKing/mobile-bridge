@@ -9,7 +9,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
-var ErrDesktopDaemonNotLoaded = errors.New("共享桌面运行时未加载该聊天")
+var ErrDesktopDaemonNotLoaded = errors.New("共享运行时未加载该聊天")
 var errNativeRouteChanged = errors.New("会话控制连接已改变，请重新连接")
 
 func newCLIRuntime(b *Bridge, daemon bool) *cliRuntime {
@@ -94,7 +94,7 @@ func (b *Bridge) FollowDesktopDaemon(id, cwd string) (*Session, error) {
 	}
 	thread, _ := read.MustGet("thread").(*jsoncompat.Object)
 	if thread == nil || thread.MustGet("id") != id || !cliPathEqual(cliText(thread.MustGet("cwd")), cwd) {
-		return nil, errors.New("共享桌面运行时返回的聊天或目录不匹配")
+		return nil, errors.New("共享运行时返回的聊天或目录不匹配")
 	}
 	if !daemonThreadLoaded(thread) {
 		return nil, ErrDesktopDaemonNotLoaded

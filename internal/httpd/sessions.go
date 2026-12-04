@@ -1507,7 +1507,7 @@ func (h *handler) historicalTimeline(threadID, action string, query map[string][
 	view.Set("hostLabel", "此电脑")
 	view.Set("agent", "codex")
 	view.Set("capabilities", h.server.codexCapabilitiesFor(threadID))
-	h.server.annotateCodexExecution(threadID, view)
+	h.server.annotateCodexExecution(threadID, view, nil)
 	h.server.codexSubagentView(threadID, view)
 
 	slot := h.server.projectionSlotFor(threadID)

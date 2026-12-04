@@ -133,7 +133,7 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 			metadata.Set("hostLabel", "此电脑")
 			metadata.Set("agent", "codex")
 			metadata.Set("capabilities", s.codexCapabilitiesFor(threadID))
-			s.annotateCodexExecution(threadID, metadata)
+			s.annotateCodexExecution(threadID, metadata, rollout)
 			metadata.Set("connecting", false)
 			metadata.Set("activating", false)
 			metadata.Set("loadingHistory", false)

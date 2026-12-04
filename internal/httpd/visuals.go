@@ -45,9 +45,6 @@ func (s *Server) enrichTimeline(threadID string, view *jsoncompat.Object, result
 	}
 	if meta, ok := result.MustGet("meta").(*jsoncompat.Object); ok {
 		meta.Set("migration", s.migrationMeta(threadID))
-		if stringField(view, "agent") == "codex" {
-			s.annotateCodexExecution(threadID, meta)
-		}
 	}
 	cwd := viewCwd(view)
 	files := s.artifactFiles(threadID, view, cwd)

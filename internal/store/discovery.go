@@ -446,6 +446,20 @@ func (r *SavedRollout) WorkingDirectory() string {
 	return cwd
 }
 
+// TerminalCLI identifies the saved client, independently of the app-server
+// transport. The shared daemon can record a terminal client with source=vscode.
+func (r *SavedRollout) TerminalCLI() bool {
+	switch r.meta.MustGet("originator") {
+	case "codex-tui", "codex_exec", "codex_cli_rs":
+		return true
+	case nil, "":
+		source := r.meta.MustGet("source")
+		return source == "cli" || source == "exec"
+	default:
+		return false
+	}
+}
+
 func (s *SessionStore) historySource(threadID string, allowSubagent bool) (*jsoncompat.Object, string, error) {
 	paths, err := s.databasePaths()
 	if errors.Is(err, errNoSessionIndex) {

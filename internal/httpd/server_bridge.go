@@ -458,7 +458,7 @@ func (s *Server) savedCodexView(threadID string, history *jsoncompat.Object) *js
 	view.Set("hostLabel", "此电脑")
 	view.Set("agent", "codex")
 	view.Set("capabilities", s.codexCapabilitiesFor(threadID))
-	s.annotateCodexExecution(threadID, view)
+	s.annotateCodexExecution(threadID, view, nil)
 	s.codexSubagentView(threadID, view)
 	s.annotateSourceMaintenance(threadID, view)
 	return view
@@ -563,7 +563,7 @@ func (s *Server) liveViewForBridge(threadID string) (*jsoncompat.Object, bool) {
 	view.Set("hostLabel", "此电脑")
 	view.Set("agent", "codex")
 	view.Set("capabilities", s.codexCapabilitiesFor(threadID))
-	s.annotateCodexExecution(threadID, view)
+	s.annotateCodexExecution(threadID, view, nil)
 	s.annotateSourceMaintenance(threadID, view)
 	return view, true
 }

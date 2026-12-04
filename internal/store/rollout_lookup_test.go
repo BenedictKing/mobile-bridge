@@ -17,22 +17,36 @@ func TestUnindexedRolloutChecksSavedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "rollout-2026-11-28T00-00-00-"+id+".jsonl")
-	write := func(identity, source string) {
+	write := func(identity, originator, source string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"id":"`+identity+`","source":`+source+`,"cwd":"/work","originator":"Codex Desktop"}}`+"\n"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"id":"`+identity+`","source":`+source+`,"cwd":"/work","originator":"`+originator+`"}}`+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(id, `"vscode"`)
+	write(id, "codex-tui", `"vscode"`)
 	history, err := st.HistoryFor(id, nil)
 	if err != nil || history.MustGet("cwd") != "/work" {
 		t.Fatalf("history %v %v", history, err)
 	}
-	write("different", `"cli"`)
+	rollout, err := st.SavedRollout(id)
+	if err != nil || !rollout.TerminalCLI() {
+		t.Fatalf("lost terminal CLI metadata without an index: %v", err)
+	}
+	write(id, "", `"cli"`)
+	rollout, err = st.SavedRollout(id)
+	if err != nil || !rollout.TerminalCLI() {
+		t.Fatalf("legacy terminal CLI source not recognized: %v", err)
+	}
+	write(id, "Codex Desktop", `"exec"`)
+	rollout, err = st.SavedRollout(id)
+	if err != nil || rollout.TerminalCLI() {
+		t.Fatalf("transport source overrode desktop originator: %v", err)
+	}
+	write("different", "codex-tui", `"cli"`)
 	if _, err := st.HistoryFor(id, nil); err == nil {
 		t.Fatal("accepted wrong session header")
 	}
-	write(id, `{"subagent":"review"}`)
+	write(id, "Codex Desktop", `{"subagent":"review"}`)
 	if _, err := st.HistoryFor(id, nil); err == nil {
 		t.Fatal("accepted subagent as user chat")
 	}

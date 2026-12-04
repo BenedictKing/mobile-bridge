@@ -3,6 +3,7 @@
 package httpd
 
 import (
+	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -97,6 +98,65 @@ func TestDesktopHistoryGetWithoutOwnerRemainsReadable(t *testing.T) {
 	}
 }
 
+func TestTerminalCLIExecutionFromSharedDaemonMetadata(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, false)
+	const id = "6aaaaaaa-1111-4222-8333-444455556666"
+	db, err := sql.Open("sqlite", filepath.Join(f.env.bridge.Home, "state_1.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("UPDATE threads SET id = ?, originator = 'codex-tui', source = 'vscode' WHERE id = ?", id, f.env.threadID)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.threadID = id
+	base := "/api/sessions/" + id
+	for _, suffix := range []string{"", "/timeline", "/execution"} {
+		response := f.env.request(http.MethodGet, base+suffix, "")
+		body := response.Body.String()
+		if response.Code != http.StatusOK || !strings.Contains(body, `"executionTarget": "terminal"`) ||
+			!strings.Contains(body, `"executionOwner": ""`) || !strings.Contains(body, `"desktopQueueAvailable": false`) {
+			t.Fatalf("%s did not identify the terminal chat: %d %s", suffix, response.Code, body)
+		}
+	}
+	for action, payload := range map[string]string{
+		"execution": `{"action":"openDesktop"}`, "reconnect": `{"activate":true}`,
+		"send": `{"id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","text":"draft"}`,
+	} {
+		response := f.env.request(http.MethodPost, base+"/"+action, payload)
+		if response.Code != http.StatusConflict || action != "execution" && !strings.Contains(response.Body.String(), errTerminalOffline.Error()) {
+			t.Fatalf("%s did not preserve the terminal route: %d %s", action, response.Code, response.Body.String())
+		}
+	}
+	if f.env.bridge.IsCLI(id) || f.resumes.Load() != 0 || f.sends.Load() != 0 {
+		t.Fatal("unattached terminal chat acquired a gateway writer")
+	}
+
+	f.loaded.Store(true)
+	socket := filepath.Join(f.env.bridge.Home, "app-server-control", "app-server-control.sock")
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.env.bridge.CLIPath, socket); err != nil {
+		t.Fatal(err)
+	}
+	if live := f.env.request(http.MethodPost, base+"/reconnect", `{"activate":true}`); live.Code != http.StatusOK {
+		t.Fatalf("could not attach to the loaded terminal chat: %s", live.Body.String())
+	}
+	state := f.env.request(http.MethodGet, base+"/execution", "")
+	if !strings.Contains(state.Body.String(), `"executionOwner": "terminal"`) ||
+		!strings.Contains(state.Body.String(), `"executionTransport": "sharedDaemon"`) || f.resumes.Load() != 1 || f.sends.Load() != 0 {
+		t.Fatalf("shared attachment changed the execution route: %s", state.Body.String())
+	}
+	if err := f.env.server.Creations.setTargetExecution(id, f.cwd, "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if target := f.env.server.codexExecutionTarget(id, nil); target != "desktop" {
+		t.Fatalf("saved handoff should supersede terminal origin, got %q", target)
+	}
+}
+
 func TestCLIWriterConflictKeepsDesktopRoute(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	f.writerBusy.Store(true)
@@ -104,7 +164,7 @@ func TestCLIWriterConflictKeepsDesktopRoute(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "另一个 Codex 应用占用") {
 		t.Fatalf("missing writer conflict: %d %s", response.Code, response.Body.String())
 	}
-	if f.env.bridge.IsCLI(f.env.threadID) || f.env.server.Creations.executionForTarget(f.env.threadID) != "desktop" || f.sends.Load() != 0 {
+	if f.env.bridge.IsCLI(f.env.threadID) || f.env.server.codexExecutionTarget(f.env.threadID, nil) != "desktop" || f.sends.Load() != 0 {
 		t.Fatal("failed handoff changed execution routing or sent a message")
 	}
 }

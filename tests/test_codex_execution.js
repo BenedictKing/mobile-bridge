@@ -25,6 +25,17 @@ test('execution target stays visible without implying a connected writer',()=>{
   assert.equal(nodes.get('execution-switch').textContent,'交给桌面执行');
 });
 
+test('terminal Codex CLI keeps its label and hands off to the gateway',async()=>{
+  const {context,nodes,calls}=fixture();
+  context.state.executionTarget='terminal';
+  context.renderExecutionState(context.state);
+  assert.equal(nodes.get('chat-context').textContent,'Project · 终端 Codex CLI');
+  assert.match(nodes.get('execution-status').textContent,/终端 Codex CLI.*未连接/);
+  assert.equal(nodes.get('execution-switch').textContent,'交给网关执行');
+  await nodes.get('execution-switch').onclick();
+  assert.equal(calls[0].payload.target,'cli');
+});
+
 test('handoff sends only the execution operation and preserves the message draft',async()=>{
   const {context,nodes,calls}=fixture();
   context.$('message').value='unsent draft';
