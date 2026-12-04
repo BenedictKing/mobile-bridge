@@ -856,6 +856,9 @@ class TeamSettingsDialog{
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members',{method:'POST',body:{id,agent,role,name,version:this.team.version}}));
   }
   async removeMember(memberID){
+    // 移除前确认：成员会话本身保留，但团队不再派活给它；团队仍有未结束的 Run 时服务端会拒绝。
+    const member=(this.team.members||[]).find(row=>row.id===memberID);
+    if(!window.confirm(t_safe('移除成员后团队不再派活给它（成员会话本身保留，可重新添加）。确认移除？')+'\n'+(member?.name||memberID)))return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID)+'?version='+this.team.version,{method:'DELETE'}));
   }
   async mutate(operation){

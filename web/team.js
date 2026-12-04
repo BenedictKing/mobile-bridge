@@ -2617,7 +2617,7 @@ class TeamRunScreen{
      内联错误风格落在任务卡内。 */
   async cleanupTaskWorkspace(task){
     const t=BridgeI18n.t;
-    if(!window.confirm(t('将删除该任务的独立 worktree（有未提交改动时会拒绝并保留）。确认清理？')))return;
+    if(!window.confirm(t('将删除该任务的独立 worktree 目录：有未提交改动、或提交未保存到任何分支时会拒绝并保留；分支上的提交会保留，需要时自行合并。确认清理？')))return;
     const entry=this.taskCleanup.get(task.id)||{busy:false,error:'',done:false};
     if(entry.busy)return;
     entry.busy=true;entry.error='';

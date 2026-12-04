@@ -473,3 +473,28 @@ func TestFingerprintCachesByCwdAndMtime(t *testing.T) {
 		t.Fatalf("超过 30 秒应重新计算: %d", fingerprinter.computeCalls)
 	}
 }
+
+// 分离 HEAD 且提交不在任何分支上的 worktree：清理会让这些提交再也找不到，必须拒绝；
+// 建分支保存后可以清理。
+func TestWorkspaceAdapterCleanupGuardsDetachedCommits(t *testing.T) {
+	_, worktree := newGitWorktreeFixture(t, "wt-detached")
+	registry := filepath.Join(t.TempDir(), "team-workspaces.json")
+	writeRegistry(t, registry, map[string]teamWorkspaceEntry{"wt-1": {Path: worktree}})
+	adapter := NewTeamWorkspaceAdapter(registry)
+	runGitTestCommand(t, worktree, "checkout", "-q", "--detach")
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("成果\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, worktree, "add", ".")
+	runGitTestCommand(t, worktree, "-c", "user.email=team@test", "-c", "user.name=team test", "commit", "-qm", "detached work")
+	if err := adapter.Cleanup("wt-1"); err == nil || !strings.Contains(err.Error(), "不在任何分支上") {
+		t.Fatalf("分离 HEAD 上未保存的提交应拒绝清理: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "work.txt")); err != nil {
+		t.Fatalf("拒绝时工作区应保留: %v", err)
+	}
+	runGitTestCommand(t, worktree, "branch", "saved-work")
+	if err := adapter.Cleanup("wt-1"); err != nil {
+		t.Fatalf("提交已保存到分支后应可清理: %v", err)
+	}
+}

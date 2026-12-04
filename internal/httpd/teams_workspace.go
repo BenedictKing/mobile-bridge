@@ -124,8 +124,28 @@ func (a teamWorkspaceAdapter) Cleanup(workspaceID string) error {
 	if !ok || strings.TrimSpace(entry.Path) == "" {
 		return fmt.Errorf("工作区未注册：%s", workspaceID)
 	}
+	if err := guardDetachedCommits(entry.Path); err != nil {
+		return err
+	}
 	_, err = gitWorkspaceOutput(entry.Path, "worktree", "remove", entry.Path)
 	return err
+}
+
+// guardDetachedCommits 拒绝清理「HEAD 分离且当前提交不在任何本地分支上」的 worktree：
+// 这类提交只被 worktree 自己的 HEAD 引用，删除 worktree 后就再也找不到（git 不会
+// 拦截）。有分支的 worktree 清理只删目录，分支上的提交保留。
+func guardDetachedCommits(path string) error {
+	if _, err := gitWorkspaceOutput(path, "symbolic-ref", "-q", "HEAD"); err == nil {
+		return nil // 在分支上：提交随分支保留。
+	}
+	branches, err := gitWorkspaceOutput(path, "for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/heads")
+	if err != nil {
+		return fmt.Errorf("无法确认工作区提交是否已保存到分支，已保留工作区：%w", err)
+	}
+	if strings.TrimSpace(branches) == "" {
+		return errors.New("工作区处于分离 HEAD，当前提交不在任何分支上，清理后将无法找回：请先在该目录执行 git branch <分支名> 保存改动，再清理")
+	}
+	return nil
 }
 
 // gitWorkspaceOutput 在 dir 下执行固定 argv 的 git 子命令（绝不过 shell），
