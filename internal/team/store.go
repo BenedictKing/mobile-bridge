@@ -764,11 +764,13 @@ func applyJournalEventToRun(run *Run, event *Event) {
 	case EventTaskPlanned:
 		task.WorkflowID = payloadString(event.Payload, "workflowId")
 		task.GoalFeedback = payloadBool(event.Payload, "goalFeedback")
-		if task.WorkflowID != "" || task.GoalFeedback {
+		if task.WorkflowID != "" || task.GoalFeedback || payloadString(event.Payload, "sourceTaskId") != "" {
 			task.ExecutionThreadID = payloadString(event.Payload, "executionThreadId")
 			task.WorkspaceID = payloadString(event.Payload, "workspaceId")
 			task.WorkspaceMode = payloadString(event.Payload, "workspaceMode")
-			task.WriteLock = payloadString(event.Payload, "writeLock")
+		}
+		if lock := payloadString(event.Payload, "writeLock"); lock != "" {
+			task.WriteLock = lock
 		}
 		if raw, exists := event.Payload["swarmTask"]; exists {
 			data, _ := json.Marshal(treeToGo(raw))

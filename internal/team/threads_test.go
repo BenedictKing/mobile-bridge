@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -118,6 +120,40 @@ func TestLeadControlAndSelfDelegatedExecutionUseSeparateSessions(t *testing.T) {
 	if provisioner.calls != 1 {
 		t.Fatalf("Run 的 Lead 执行会话应只创建一次，calls=%d", provisioner.calls)
 	}
+}
+
+func TestLeadControlFileEditRequiresCorrectedDelegation(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.resolver.setSession("s-dev", newFakeSession("s-dev", "/tmp/dev"))
+	h.team.Policy.AutoDispatch = true
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.service.CreateConversationRun(h.team, "control-edit", "补上错误态", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, sent := h.waitForSubmission(t, "s-lead", "主控回合")
+	reply := `<team-actions>{"actions":[{"type":"delegate","sourceTaskId":"lead","round":1,"member":"dev","task":"补上错误态"}]}</team-actions>`
+	h.queue.setStatus("s-lead", id, SubStatusAccepted, "")
+	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/tmp/lead", func(view *acpview.View) {
+		view.BeginTurn(sent)
+		view.OnUpdate(toolCallUpdate("Edit", rawInputOf([2]string{"file_path", "src/app.go"})))
+		view.OnUpdate(agentChunk(reply))
+		view.EndTurn("end_turn")
+	}))
+	repair := h.waitForNthSubmission(t, "s-lead", 2, "主控纠正派发")
+	if !strings.Contains(repair.text, "先核对当前工作区") || !strings.Contains(repair.text, leadControlInstruction) {
+		t.Fatalf("纠正派发应要求执行者核对已有改动: %s", repair.text)
+	}
+	if touched := h.taskOf(run.ID, "lead").ResultDetail; touched == nil || touched.FileSummary != "src/app.go" {
+		t.Fatalf("主控回合的编辑证据应保留: %+v", touched)
+	}
+	if entries := h.queue.entriesFor("s-dev"); len(entries) != 0 {
+		t.Fatalf("带违规的动作不能直接派发: %+v", entries)
+	}
+	h.completeSubmission("s-lead", repair.submissionID, repair.text, strings.Replace(reply, `"sourceTaskId":"lead"`, `"sourceTaskId":"actfix-lead-1"`, 1))
+	h.waitForSubmission(t, "s-dev", "纠正后派给执行会话")
 }
 
 // 契约①：成员首派即绑定线程——每成员一条、任务携带线程归属、journal 先落

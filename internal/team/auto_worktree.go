@@ -42,6 +42,18 @@ func IsAutoWorkspaceTask(task *Task) bool {
 		strings.HasPrefix(task.WorkspaceID, autoWorkspacePrefix)
 }
 
+// autoWorkspaceOwnerID returns the task whose provisioning key created this workspace.
+// Directed follow-ups carry the original workspace ID and use that same session key.
+func autoWorkspaceOwnerID(run *Run, task *Task) string {
+	for i := range run.Tasks {
+		candidate := &run.Tasks[i]
+		if candidate.WorkspaceID == task.WorkspaceID && autoWorkspaceID(candidate.ID) == task.WorkspaceID {
+			return candidate.ID
+		}
+	}
+	return task.ID
+}
+
 // normalizeAutoWorkspace 把计划里的 workspaceId:"auto" 规范化为 isolated 任务
 // 与确定性注册键；未请求自动供给时不改动输入。policy 关闭时返回错误。
 func normalizeAutoWorkspace(policy TeamPolicy, taskID, workspaceMode, workspaceID string) (string, string, error) {

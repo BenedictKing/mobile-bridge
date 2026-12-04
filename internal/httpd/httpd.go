@@ -1432,11 +1432,12 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 					// projectKey 维持按工作目录（新建聊天与预热按它分桶），
 					// groupKey/groupName 才是列表分组身份：落在桌面项目根
 					// 目录下的会话与其他 Agent 合到同一组。
-					groupKey, groupName := groupIdentity(projects, "", cwd, false)
+					groupKey, groupName, groupCwd := groupIdentity(projects, "", cwd, false)
 					item.Set("projectKey", "local|"+projectKey)
 					item.Set("projectName", projectName)
 					item.Set("groupKey", groupKey)
 					item.Set("groupName", groupName)
+					item.Set("groupCwd", groupCwd)
 					item.Set("recency", acpRecencyOf(row))
 					item.Set("connected", false)
 					sessions.Items = append(sessions.Items, item)

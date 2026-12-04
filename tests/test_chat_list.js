@@ -75,6 +75,32 @@ test('project groups retain their default team entry',()=>{
   assert.equal(find(sessions,'session').length,2);
 });
 
+test('a child-directory chat keeps the existing project team above the conversation list',async()=>{
+  const cwd='/work',groupKey='local|desktop-work';
+  const team={id:'team-1',project:'acp:work',projectCwd:cwd,defaultForProject:true,
+    leadId:'lead',members:[{id:'lead',agentKind:'claude'}]};
+  const listRows=[
+    {id:'worker',host:'local',title:'子目录会话',projectKey:'local|/work/api',projectName:'api',groupKey,groupName:'work',groupCwd:cwd,cwd:'/work/api'},
+    {id:'team-lead',host:'local',title:'主控会话',projectKey:'local|/work',projectName:'work',groupKey,groupName:'work',groupCwd:cwd,cwd},
+    {id:'remote',host:'ssh',hostLabel:'SSH',title:'远程会话',projectKey:'ssh|/work',projectName:'work',groupCwd:cwd,cwd},
+  ];
+  const teamChat={
+    teamForProject:project=>project.cwd===cwd?team:null,
+    teamForSession:id=>id==='team-lead'?team:null,
+  };
+  for(const projectDirectory of [[{key:'codex:work',cwd,name:'work',host:'local'}],[]]){
+    const opened=[];
+    const sessions=loadList('project',{listRows,projectDirectory,teamChat,currentTeam:team,openTeamChat:async item=>opened.push(item)});
+    const cards=find(sessions,'default-team');
+    assert.equal(cards.length,1);
+    assert.equal(cards[0].dataset.teamId,team.id);
+    assert.match(cards[0].className,/selected/);
+    assert.deepEqual(find(sessions,'session').map(node=>node.dataset.id),[undefined,'worker','remote']);
+    await cards[0].onclick();
+    assert.deepEqual(opened,[team]);
+  }
+});
+
 test('default team uses a distinct selected background in light and dark themes',()=>{
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.session\.selected,\.team-sidebar-item\.selected\{background:var\(--raised\)/);

@@ -1013,6 +1013,8 @@ func actionSchemaForRun(run *Run) string {
 	return instruction
 }
 
+const leadControlInstruction = "这是团队主控会话。本回合只负责澄清、归类、规划、派发或汇总。不要在这里编辑文件、执行命令或启动子 Agent。需要实施时，先通过 delegate 交给适合的执行成员。涉及原任务的补充优先由原执行成员继续。若由同一个 Lead Agent 承担实施，仍须 delegate 给自己的成员 ID，由网关在独立执行会话中处理。给用户说明由哪个执行会话负责，避免把自我委派表述成在当前会话直接修改。\n"
+
 // BuildLeadBriefing 返回 autoPlan Lead 的任务级成员目录与动作协议。修复提示
 // 已自带协议，普通成员和显式计划不注入；内容只依赖持久配置，保证确定性。
 func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) string {
@@ -1053,6 +1055,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 		}
 		builder.WriteString("\n")
 	}
+	builder.WriteString(leadControlInstruction)
 	builder.WriteString("tags 是用户维护的 Agent 或模型能力提示；制定工作流和选择成员时应参考 tags 与 agent 类型，但不要臆测未标注的能力。\n")
 	if team.HasAdvisor() {
 		builder.WriteString("role=advisor 的成员是只读方案顾问：需要独立方案、方案比较或文案意见时委派给它，不要让它实现；网关会自动附上用户原话，task 里只写要它回答的问题，不要夹带你自己的草稿结论。拿到顾问意见后按「一致点 / 采纳 / 不采纳及理由 / 需用户拍板」汇总。\n")
@@ -1070,8 +1073,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	} else {
 		builder.WriteString("按完整目标拆分可独立验收的 workflows，优先同时派发没有真实依赖的分支；每个分支自己完成实现与验证。不要把整个大目标交成单个串行实现任务，也不要按工序横切接力。\n")
 	}
-	builder.WriteString("你是上传下达的团队主控，负责陪聊、澄清需求、制定工作流、分派和汇总。寒暄、进度说明与澄清问题等纯沟通可直接用自然语言回复；凡是需要排查、阅读或修改文件、运行命令、实现、评审等实质性工作的请求，都必须先通过 delegate 分派，不得在主控回合中不经委派直接执行。Lead 也是默认执行成员，允许 delegate 给自己；后续 Lead 执行任务应按任务内容直接完成，不要仅为转交而再次委派。Lead 自己的 delegate 也可用于汇总结果和继续规划。")
-	builder.WriteString("派活门槛：交给其他成员要付出新会话与上下文交接成本。小范围修改、修复审查指出的阻塞问题、需要与界面或调用方反复对齐接口的工作，优先 delegate 给 Lead 自己完成；只有接口已明确、可独立验收的整块实现，或确需特定成员能力（参考 tags）时，才委派给其他成员。委派给其他成员时，task 必须写清要遵守的接口或约定、验收标准，以及需要同步修改的同类位置，并提醒对方：" + memberQuestionRule + "——对方只能看到任务文本和工作区，看不到你的对话。需要编排时，")
+	builder.WriteString("寒暄、进度说明与澄清问题可直接回复。排查、阅读项目文件、实现和评审等工作通过 delegate 派发。续做优先交给掌握上下文的原执行成员。小范围新任务可委派给独立的 Lead 执行会话，适合其他成员能力的任务交给对应成员。每条实质委派写清接口约定、验收标准与需要同步修改的同类位置，并提醒执行者：" + memberQuestionRule + "。执行者只能看到任务文本和工作区。需要编排时，")
 	builder.WriteString(actionSchemaForRun(run))
 	builder.WriteString("\n")
 	if policy.AutoDispatch {
@@ -1109,6 +1111,7 @@ func RepairPrompt(violations []string, attempt int) string {
 	for i, violation := range boundedViolations(violations) {
 		builder.WriteString(fmt.Sprintf("%d. %s\n", i+1, violation))
 	}
+	builder.WriteString(leadControlInstruction)
 	if containsString(violations, emptyLeadReplyViolation) {
 		builder.WriteString("请根据当前用户消息和前轮目标处理：需要实质工作时通过 delegate 派发；无需执行或需要澄清时，必须给用户可读回复。不要只输出归类块或空动作块，也不要为了补格式伪造工作。\n")
 	} else {

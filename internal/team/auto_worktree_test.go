@@ -91,7 +91,8 @@ func TestAutoWorktreeDispatchProvisionsSessionAndBaseline(t *testing.T) {
 	auto := &autoTestWorkspaces{adapter: adapter, main: filepath.Join(filepath.Dir(worktree), "main"),
 		root: filepath.Join(filepath.Dir(worktree), "auto"), tt: t}
 	h.service.Workspaces = auto
-	h.service.ExecutionSessions = &fakeExecutionSessionProvisioner{resolver: h.resolver, sessions: map[string]string{}}
+	sessions := &fakeExecutionSessionProvisioner{resolver: h.resolver, sessions: map[string]string{}}
+	h.service.ExecutionSessions = sessions
 	h.team.Policy.AutoWorktree = true
 	h.team.ProjectCwd = auto.main
 	// 派发主体从 store 重读团队：策略与主区目录必须落回 store。
@@ -118,6 +119,22 @@ func TestAutoWorktreeDispatchProvisionsSessionAndBaseline(t *testing.T) {
 	waitFor(t, "自动 worktree 写锁", func() bool { return h.service.locks.Holder(path) == "iso" })
 	if got := h.resolver.Cwd(sessionID); got != path {
 		t.Fatalf("执行会话应开在自动副本里: %q 期望 %q", got, path)
+	}
+	if _, _, err := h.service.FollowUpConversationRun(h.team, run.ID, "follow-up", "补齐错误态", nil, "iso"); err != nil {
+		t.Fatal(err)
+	}
+	original := h.queue.entriesFor(sessionID)[0]
+	h.completeSubmission(sessionID, original.submissionID, original.text, "已实现")
+	h.waitForNthSubmission(t, sessionID, 2, "定向追问进入原自动 worktree 执行会话")
+	follow := h.taskOf(run.ID, "follow-up")
+	if follow.ExecutionThreadID != task.ExecutionThreadID || follow.WorkspaceID != task.WorkspaceID || follow.DispatchSessionID != sessionID {
+		t.Fatalf("追问没有复用原任务的线程、会话和工作区: %+v", follow)
+	}
+	auto.mu.Lock()
+	calls = auto.calls
+	auto.mu.Unlock()
+	if calls != 1 || sessions.calls != 1 {
+		t.Fatalf("追问不应重新供给: worktrees=%d sessions=%d", calls, sessions.calls)
 	}
 }
 

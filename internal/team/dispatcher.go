@@ -51,7 +51,11 @@ func executionThreadIDForTask(task *Task) string {
 	if task.ExecutionThreadID != "" {
 		return task.ExecutionThreadID
 	}
-	return ExecutionThreadIDForContext(task.MemberID, task.ExecutionContext)
+	id := ExecutionThreadIDForContext(task.MemberID, task.ExecutionContext)
+	if IsAutoWorkspaceTask(task) {
+		return id + "_" + task.WorkspaceID
+	}
+	return id
 }
 
 func taskProviderSessionID(run *Run, task *Task, member *TeamMember) string {

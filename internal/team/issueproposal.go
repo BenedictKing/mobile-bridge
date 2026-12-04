@@ -498,7 +498,7 @@ func (l *InputLedger) IssueAssociationBriefing(teamID, inputID string) string {
 		builder.WriteString("这是从既有团队对话离线整理的历史原话。只归类主题，不要重新执行、委派或修改原要求。必须只输出 team-issues 归类块，不要输出 team-actions。\n")
 	} else {
 		builder.WriteString("[Team issue routing]\n")
-		builder.WriteString("这是新收到的用户输入。你是团队主控，必须先判断每个原文片段应关联已有 Issue、创建新 Issue、无需建项，或需要澄清。归类提案在本轮必须输出，不能只在自然语言里描述关联结果。\n")
+		builder.WriteString("这是新收到的用户输入。先判断每个片段应关联已有 Issue、创建新 Issue、无需建项，还是需要澄清。归类提案必须用 team-issues 输出。需要修改时，关联提案后用 team-actions 把实施派给执行会话，本回合只做关联和派发。\n")
 	}
 	builder.WriteString("输出一个 team-issues JSON 块。格式：\n")
 	builder.WriteString("<team-issues>\n")

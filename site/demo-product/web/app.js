@@ -236,8 +236,8 @@ function defaultTeamLeadLabel(team,project){
   const lead=(team?.members||[]).find(member=>member.id===team.leadId);
   return lead?BridgeI18n.agentLabel(lead.agentKind):BridgeI18n.agentLabel(project.agent);
 }
-function renderDefaultTeam(project){
-  const team=teamChat?.teamForProject(project),selected=team&&currentTeam?.id===team.id;
+function renderDefaultTeam(project,team){
+  const selected=team&&currentTeam?.id===team.id;
   const button=el('button','session default-team'+(selected?' selected':''));
   button.dataset.project=project.key;if(team)button.dataset.teamId=team.id;
   const title=el('strong','',t('项目团队'));
@@ -246,7 +246,7 @@ function renderDefaultTeam(project){
   meta.append(el('span','session-project',project.name+' · '+t('主控 ')+defaultTeamLeadLabel(team,project)));
   meta.append(el('time','',team?'':t('待创建')));
   button.append(title,meta);
-  button.onclick=()=>openDefaultTeam(project).catch(error=>toast(error.message));
+  button.onclick=()=>(team?openTeamChat(team):openDefaultTeam(project)).catch(error=>toast(error.message));
   return button;
 }
 async function openDefaultTeam(project){
@@ -278,6 +278,24 @@ async function removeProjectGroup(project,button,groupKey){
   finally{button.disabled=false;}
 }
 function chatProjectCwd(chat){return projectCwdKey({cwd:chat.cwd||chat.projectKey.slice(chat.projectKey.indexOf('|')+1)});}
+function projectTeamEntries(){
+  const entries=new Map();
+  for(const chat of listRows){
+    if(chat.host!=='local')continue;
+    const groupKey=chat.groupKey||chat.projectKey;
+    const groupCwd=chat.groupCwd??chat.cwd??chat.projectKey.slice(chat.projectKey.indexOf('|')+1);
+    const cwd=groupCwd?projectCwdKey({cwd:groupCwd}):'';
+    if(cwd&&hiddenProjectCwds.has(cwd))continue;
+    const project=projectDirectory.find(row=>(!row.host||row.host==='local')&&
+      ((chat.groupCwd===undefined&&row.key===chat.projectKey)||(cwd&&projectCwdKey(row)===cwd)));
+    const team=teamChat?.teamForProject(project||{key:chat.projectKey,cwd});
+    if(!project&&!team?.defaultForProject)continue;
+    if(!entries.has(groupKey)||(!entries.get(groupKey).team&&team)){
+      entries.set(groupKey,{project:project||{key:team.project,name:chat.groupName||chat.projectName},team});
+    }
+  }
+  return entries;
+}
 // 详情里的正式标题优先于列表接口从首条消息提取的兜底；列表刷新后也用
 // 当前已加载标题校正，避免轮询把可读标题重新覆盖成终端输出等内容。
 function syncCurrentListTitle(view){
@@ -291,6 +309,7 @@ function renderList(){
   const grouped=listMode==='project';
   $('sessions').replaceChildren();
   const groups=new Map(), totals=new Map(), shown=new Map();
+  const teamEntries=grouped?projectTeamEntries():new Map();
   const now=Date.now();
   for(const chat of listRows){
     const team=chat.host==='local'?teamChat?.teamForSession(chat.id):null;
@@ -299,10 +318,11 @@ function renderList(){
       // 分组身份用后端 groupKey：Codex 桌面项目与其根目录下其他 Agent 的
       // 会话合为一个组；旧数据没有 groupKey 时退回 projectKey。
       const groupKey=chat.groupKey||chat.projectKey, groupName=chat.groupName||chat.projectName;
-      // 团队入口只使用项目目录中的完整记录；移除则可直接按会话目录隐藏，
-      // 让超出最近项目窗口的本地会话组也能从列表移除。
-      const cwd=chat.cwd||chat.projectKey.slice(chat.projectKey.indexOf('|')+1),project=chat.host==='local'?projectDirectory.find(row=>row.key===chat.projectKey||row.cwd===cwd):null;
-      const removable=project||(chat.host==='local'&&cwd?{key:chat.projectKey,cwd}:null);
+      const entry=teamEntries.get(groupKey);
+      const cwd=chat.cwd||chat.projectKey.slice(chat.projectKey.indexOf('|')+1);
+      const removable=chat.host==='local'&&cwd
+        ?projectDirectory.find(row=>(!row.host||row.host==='local')&&(row.key===chat.projectKey||row.cwd===cwd))||{key:chat.projectKey,cwd}
+        :null;
       if(!groups.has(groupKey)){
         const details=el('details','project-group');
         details.open=localStorage.getItem('group:'+groupKey)!=='closed';
@@ -323,11 +343,11 @@ function renderList(){
         summary.append(add);
         details.append(summary);
         details.ontoggle=()=>localStorage.setItem('group:'+groupKey,details.open?'open':'closed');
-        if(project)details.append(renderDefaultTeam(project));
+        if(entry)details.append(renderDefaultTeam(entry.project,entry.team));
         groups.set(groupKey,details);$('sessions').append(details);
       }
       parent=groups.get(groupKey);
-      if(project&&team&&teamChat?.teamForProject(project)?.id===team.id)continue;
+      if(team&&entry?.team?.id===team.id)continue;
       totals.set(groupKey,(totals.get(groupKey)||0)+1);
       if((shown.get(groupKey)||0)>=(projectGroupLimits.get(groupKey)||PROJECT_GROUP_PAGE))continue;
       shown.set(groupKey,(shown.get(groupKey)||0)+1);

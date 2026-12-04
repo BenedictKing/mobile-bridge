@@ -65,7 +65,7 @@ func TestDecorateCodexRowMatchesAssignmentRootsAndFallbacks(t *testing.T) {
 
 	assigned := row(map[string]any{"id": "assigned", "cwd": "/somewhere/else", "updated_at": int64(100)})
 	decorateCodexRow(projects, assigned)
-	if assigned.MustGet("projectName") != "alpha" || assigned.MustGet("projectKey") != "local|p1" {
+	if assigned.MustGet("projectName") != "alpha" || assigned.MustGet("projectKey") != "local|p1" || assigned.MustGet("groupCwd") != "/tmp/x/a" {
 		t.Fatalf("assigned row: %s", jsoncompat.EncodePythonDefault(assigned))
 	}
 	if assigned.MustGet("recency").(json.Number).String() != "100000" {
@@ -75,7 +75,7 @@ func TestDecorateCodexRowMatchesAssignmentRootsAndFallbacks(t *testing.T) {
 	// Longest root wins over the shorter /tmp/x/a prefix.
 	nested := row(map[string]any{"id": "nested", "cwd": "/tmp/x/a/nested/deep", "updated_at_ms": int64(5)})
 	decorateCodexRow(projects, nested)
-	if nested.MustGet("projectName") != "beta" || nested.MustGet("hostLabel") != "此电脑" {
+	if nested.MustGet("projectName") != "beta" || nested.MustGet("hostLabel") != "此电脑" || nested.MustGet("groupCwd") != "/tmp/x/a/nested" {
 		t.Fatalf("nested row: %s", jsoncompat.EncodePythonDefault(nested))
 	}
 	if nested.MustGet("recency").(json.Number).String() != "5" {
@@ -117,25 +117,25 @@ func TestGroupIdentityForNonCodexAgents(t *testing.T) {
 	projects := readLocalProjects(home)
 
 	// 根目录下的会话（任意 Agent）并入对应桌面项目组。
-	if key, name := groupIdentity(projects, "kimi-1", "/tmp/x/a/deep", false); key != "local|p1" || name != "alpha" {
-		t.Fatalf("root-matched: key=%s name=%s", key, name)
+	if key, name, root := groupIdentity(projects, "kimi-1", "/tmp/x/a/deep", false); key != "local|p1" || name != "alpha" || root != "/tmp/x/a" {
+		t.Fatalf("root-matched: key=%s name=%s root=%s", key, name, root)
 	}
 	// 嵌套根取最长匹配，与 codex 侧一致。
-	if key, name := groupIdentity(projects, "kimi-1", "/tmp/x/a/nested/deep", false); key != "local|p2" || name != "beta" {
+	if key, name, _ := groupIdentity(projects, "kimi-1", "/tmp/x/a/nested/deep", false); key != "local|p2" || name != "beta" {
 		t.Fatalf("nested: key=%s name=%s", key, name)
 	}
 	// 非 codex 行不读线程归属：同 id 走 codex 路径才会得到 p1。
-	if key, _ := groupIdentity(projects, "assigned", "/somewhere/else", false); key != "local|/somewhere/else" {
+	if key, _, _ := groupIdentity(projects, "assigned", "/somewhere/else", false); key != "local|/somewhere/else" {
 		t.Fatalf("assignment must not leak: %s", key)
 	}
-	if key, _ := groupIdentity(projects, "assigned", "/somewhere/else", true); key != "local|p1" {
+	if key, _, _ := groupIdentity(projects, "assigned", "/somewhere/else", true); key != "local|p1" {
 		t.Fatalf("codex assignment should win: %s", key)
 	}
 	// 不在任何根下：规范化 cwd（去掉尾斜杠）独立成组。
-	if key, name := groupIdentity(projects, "kimi-1", "/tmp/z/other/", false); key != "local|/tmp/z/other" || name != "other" {
+	if key, name, _ := groupIdentity(projects, "kimi-1", "/tmp/z/other/", false); key != "local|/tmp/z/other" || name != "other" {
 		t.Fatalf("fallback: key=%s name=%s", key, name)
 	}
-	if key, name := groupIdentity(projects, "kimi-1", "", false); key != "local|unassigned" || name != "未归类" {
+	if key, name, _ := groupIdentity(projects, "kimi-1", "", false); key != "local|unassigned" || name != "未归类" {
 		t.Fatalf("empty cwd: key=%s name=%s", key, name)
 	}
 }
@@ -168,21 +168,21 @@ func TestReadLocalProjectsPrefersAppServerTables(t *testing.T) {
 	projects := readLocalProjects(home)
 
 	// 子目录会话（任意 Agent）按 sqlite 新根并入同一组。
-	if key, _ := groupIdentity(projects, "claude-1", "/new/ccx/backend-go", false); key != "local|app-new" {
+	if key, _, _ := groupIdentity(projects, "claude-1", "/new/ccx/backend-go", false); key != "local|app-new" {
 		t.Fatalf("subdirectory should join new root: %s", key)
 	}
-	if key, _ := groupIdentity(projects, "claude-2", "/new/ccx", false); key != "local|app-new" {
+	if key, _, _ := groupIdentity(projects, "claude-2", "/new/ccx", false); key != "local|app-new" {
 		t.Fatalf("root should join new project: %s", key)
 	}
 	// JSON 旧归属换算成 app-server id；sqlite threads.project_id 优先。
-	if key, _ := groupIdentity(projects, "old-thread", "/elsewhere", true); key != "local|app-old" {
+	if key, _, _ := groupIdentity(projects, "old-thread", "/elsewhere", true); key != "local|app-old" {
 		t.Fatalf("legacy assignment should remap: %s", key)
 	}
-	if key, _ := groupIdentity(projects, "moved-thread", "/elsewhere", true); key != "local|app-new" {
+	if key, _, _ := groupIdentity(projects, "moved-thread", "/elsewhere", true); key != "local|app-new" {
 		t.Fatalf("sqlite assignment should win: %s", key)
 	}
 	// 旧路径下的会话仍归旧项目，与 Codex 自身数据一致。
-	if key, _ := groupIdentity(projects, "x", "/old/ccx/sub", false); key != "local|app-old" {
+	if key, _, _ := groupIdentity(projects, "x", "/old/ccx/sub", false); key != "local|app-old" {
 		t.Fatalf("old root keeps old project: %s", key)
 	}
 }

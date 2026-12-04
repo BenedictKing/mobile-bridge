@@ -1614,7 +1614,12 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	// 写任务在此创建/找回独立工作区，再走独立执行会话。注册表未登记即待供给；
 	// 用户手工键未注册仍是后面的确定性失败。创建幂等由端口保证，失败按确定
 	// 性错误落账，绝不盲目重建或退回共享工作区。
-	if IsAutoWorkspaceTask(task) {
+	autoWorkspace := IsAutoWorkspaceTask(task)
+	autoOwner := ""
+	if autoWorkspace {
+		autoOwner = autoWorkspaceOwnerID(run, task)
+	}
+	if autoOwner == task.ID {
 		provisioner, ok := s.Workspaces.(WorkspaceProvisioner)
 		if !ok || s.ExecutionSessions == nil {
 			s.failDispatch(state, runID, taskID, "自动 worktree 需要工作区供给与独立执行会话能力，当前网关未装配")
@@ -1635,7 +1640,7 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		cwd = ""
 	}
 	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "") && s.ExecutionSessions != nil
-	if IsAutoWorkspaceTask(task) {
+	if autoWorkspace {
 		independentExecution = true
 	}
 	if swarmReviewArtifact(run, task.ID) != nil {
@@ -1649,6 +1654,10 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		independentExecution = true
 	}
 	if independentExecution {
+		if s.ExecutionSessions == nil {
+			s.failDispatch(state, runID, taskID, "独立执行会话能力未就绪")
+			return
+		}
 		executionCwd := cwd
 		if task.WorkspaceMode == WorkspaceIsolatedWorktree {
 			if s.Workspaces == nil {
@@ -1677,9 +1686,9 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		if run.Swarm != nil && swarmWorker(team, task) {
 			provisionRunID += "-" + task.ID
 		}
-		if IsAutoWorkspaceTask(task) {
+		if autoWorkspace {
 			// 每个自动 worktree 一个独立执行会话（同一成员多个隔离任务不串 cwd）。
-			provisionRunID += "-" + task.ID
+			provisionRunID += "-" + autoOwner
 		}
 		providerSessionID, createErr = s.ExecutionSessions.EnsureExecutionSession(team.ID, provisionRunID, member, executionCwd)
 		if createErr != nil {
@@ -2916,6 +2925,9 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 			if len(violations) == 0 && len(actions) == 0 && ResultDisplayText(fullText) == "" && (task == nil || !task.GoalFeedback) {
 				violations = append(violations, emptyLeadReplyViolation)
 			}
+		}
+		if task != nil && task.ExecutionContext == ExecutionContextLeadControl && result != nil && result.FileSummary != "" {
+			violations = append(violations, "主控回合记录到文件编辑。保留已发生的改动，通过 delegate 让执行会话先核对当前工作区，再完成剩余任务。")
 		}
 		if s.inputs != nil {
 			if task != nil {

@@ -86,7 +86,7 @@ func (s *Service) FollowUpConversationRun(team *Team, runID, taskID, goal string
 		}
 		if sourceTaskID != "" {
 			source := findTaskIn(fresh, sourceTaskID)
-			task.WorkflowID, task.ExecutionThreadID = source.WorkflowID, source.ExecutionThreadID
+			task.WorkflowID, task.ExecutionThreadID = source.WorkflowID, executionThreadIDForTask(source)
 			task.WorkspaceID, task.WorkspaceMode, task.WriteLock = source.WorkspaceID, source.WorkspaceMode, source.WriteLock
 		}
 		task.InputHash = InputHashFor(&task, PolicyDigest(team.Policy), "")
@@ -111,6 +111,10 @@ func (s *Service) FollowUpConversationRun(team *Team, runID, taskID, goal string
 			payload["sourceTaskId"] = sourceTaskID
 			payload["prompt"] = task.Prompt
 			payload["dependsOn"] = append([]string(nil), task.DependsOn...)
+			payload["executionThreadId"] = task.ExecutionThreadID
+			payload["workspaceId"] = task.WorkspaceID
+			payload["workspaceMode"] = task.WorkspaceMode
+			payload["writeLock"] = task.WriteLock
 		}
 		addWorkflowTaskPayload(payload, &task)
 		events := []*Event{newEvent(runID, EventTaskPlanned, "user", payload)}

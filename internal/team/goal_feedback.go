@@ -18,7 +18,7 @@ func goalPlanningBriefing(team *Team, run *Run, task *Task) string {
 	definition := planningDefinition{Criteria: run.Planning.Criteria, Workflows: run.Planning.Workflows}
 	raw, _ := json.Marshal(definition)
 	briefing := goalPlanningInstruction + fmt.Sprintf("完整本轮目标：%s\n当前评估轮次 %d/%d；既有冻结规划：%s\n", run.Goal, run.Planning.Iteration, run.Planning.MaxIterations, raw)
-	briefing += "聊天窗口的新输入由你自动归集：先按 team-issues 关联原事项，再结合已有 workflow 的标题与任务定位相关分支，使用其 workflowId 派发具体补充工作；只有独立交付才新建 workflow。用户补充条件可在 plan.criteria 末尾追加，必须完整保留已有条件。不要要求用户填写完成条件或反馈表。\n"
+	briefing += "聊天窗口的新输入由你自动归集：先按 team-issues 关联原事项，再结合已有 workflow 的标题与任务定位相关分支。续做沿用原 workflowId 和可继续执行的原成员，这样会复用原执行对话。只有独立交付才新建 workflow。用户补充条件可在 plan.criteria 末尾追加，必须完整保留已有条件。不要要求用户填写完成条件或反馈表。\n"
 	if task.GoalFeedback {
 		briefing += goalFeedbackInstruction + "\n[Execution facts]\n"
 		var facts strings.Builder

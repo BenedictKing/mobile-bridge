@@ -143,39 +143,40 @@ func legacyProjectIDs(root *jsoncompat.Object) map[string]string {
 // match mirrors decorate()'s selection: an explicit assignment wins (when the
 // project still exists), else the longest root whose normalized form is the
 // cwd or a prefix of it.
-func (p *localProjects) match(sessionID, cwd string) (string, bool) {
+func (p *localProjects) match(sessionID, cwd string) (string, string, bool) {
 	if id := p.assignments[sessionID]; id != "" {
 		if _, known := p.names[id]; known {
-			return id, true
+			roots := p.roots[id]
+			root := matchingProjectRoot(roots, strings.TrimRight(cwd, "/"))
+			if root == "" && len(roots) == 1 {
+				root = roots[0]
+			}
+			return id, root, true
 		}
 	}
-	return p.matchRoots(cwd)
-}
-
-// matchRoots is match() without the codex thread-assignment shortcut, so
-// non-codex agents join a desktop project only by working directory.
-func (p *localProjects) matchRoots(cwd string) (string, bool) {
-	id, _, ok := p.rootFor(cwd)
-	return id, ok
+	return p.rootFor(cwd)
 }
 
 // rootFor 额外返回命中的根目录本身，供项目选择器把子目录会话归到项目根。
 func (p *localProjects) rootFor(cwd string) (string, string, bool) {
 	normalized := strings.TrimRight(cwd, "/")
-	best, bestLen, bestRoot := "", -1, ""
+	best, bestRoot := "", ""
 	for id, roots := range p.roots {
-		for _, root := range roots {
-			if root == "" {
-				continue
-			}
-			if normalized == root || strings.HasPrefix(normalized, root+"/") {
-				if len(root) > bestLen {
-					best, bestLen, bestRoot = id, len(root), root
-				}
-			}
+		if root := matchingProjectRoot(roots, normalized); len(root) > len(bestRoot) {
+			best, bestRoot = id, root
 		}
 	}
 	return best, bestRoot, best != ""
+}
+
+func matchingProjectRoot(roots []string, cwd string) string {
+	best := ""
+	for _, root := range roots {
+		if len(root) > len(best) && (cwd == root || strings.HasPrefix(cwd, root+"/")) {
+			best = root
+		}
+	}
+	return best
 }
 
 // groupIdentity resolves the list-grouping fields (groupKey/groupName): codex
@@ -183,18 +184,23 @@ func (p *localProjects) rootFor(cwd string) (string, string, bool) {
 // desktop-project root path alone, so sessions working in the same directory
 // share one group no matter which agent owns them. Sessions outside every
 // root fall back to the normalized working directory.
-func groupIdentity(projects *localProjects, sessionID, cwd string, byAssignment bool) (string, string) {
+func groupIdentity(projects *localProjects, sessionID, cwd string, byAssignment bool) (key, name, groupCwd string) {
+	groupCwd = strings.TrimRight(cwd, "/")
+	if groupCwd == "" && cwd != "" {
+		groupCwd = "/"
+	}
 	projectKey, projectName := strings.TrimRight(cwd, "/"), projectBaseName(cwd)
 	if projects != nil {
-		var projectID string
+		var projectID, root string
 		var ok bool
 		if byAssignment {
-			projectID, ok = projects.match(sessionID, cwd)
+			projectID, root, ok = projects.match(sessionID, cwd)
 		} else {
-			projectID, ok = projects.matchRoots(cwd)
+			projectID, root, ok = projects.rootFor(cwd)
 		}
 		if ok {
 			projectKey, projectName = projectID, projects.names[projectID]
+			groupCwd = root
 		}
 	}
 	if projectKey == "" {
@@ -203,7 +209,7 @@ func groupIdentity(projects *localProjects, sessionID, cwd string, byAssignment 
 	if projectName == "" {
 		projectName = "未归类"
 	}
-	return "local|" + projectKey, projectName
+	return "local|" + projectKey, projectName, groupCwd
 }
 
 // codexListTitle uses the saved display name before the first-message title,
@@ -223,12 +229,13 @@ func decorateCodexRow(projects *localProjects, row *jsoncompat.Object) {
 	row.Set("title", codexListTitle(row))
 	cwd, _ := row.MustGet("cwd").(string)
 	id, _ := row.MustGet("id").(string)
-	key, name := groupIdentity(projects, id, cwd, true)
+	key, name, groupCwd := groupIdentity(projects, id, cwd, true)
 	row.Set("hostLabel", "此电脑")
 	row.Set("projectKey", key)
 	row.Set("projectName", name)
 	row.Set("groupKey", key)
 	row.Set("groupName", name)
+	row.Set("groupCwd", groupCwd)
 	row.Set("recency", recencyOf(row))
 }
 
