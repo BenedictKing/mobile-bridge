@@ -70,18 +70,27 @@ test('finished goals offer a one-click confirmation; supplements still go throug
         continue;
       }
       if(executionStatus!=='completed'){assert.equal(buttons.length,0);assert.equal(panel.querySelectorAll('textarea').length,0);continue;}
-      assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues','Close tracking','Confirm close']);
+      assert.deepEqual(buttons.map(button=>button.textContent),['Confirm requirements are met','Still has issues','Add acceptance criteria','Close tracking','Save criteria','Confirm close']);
       await buttons[0].listeners.click();
       assert.equal(sent.length,1);
       assert.deepEqual({...sent[0],id:undefined},{action:'assess',version:7,goalRevision:1,scopeId:scope.id,scopeHash:'scope',evidenceHash:'evidence',reason:'',states:{original:'met'},id:undefined});
       assert.match(sent[0].id,/^[0-9a-f-]{36}$/);
       buttons[1].listeners.click();assert.equal(feedback,1);
-      // 关闭追踪必须记录原因，报文 action=close。
+      // 补充验收条件：报文 action=define，保留原始条件与检查要求，只追加新条件。
       buttons[2].listeners.click();
-      await buttons[3].listeners.click();assert.equal(sent.length,1,'empty reason must not submit');
-      panel.querySelectorAll('textarea')[0].value='需求取消';
-      await buttons[3].listeners.click();
-      assert.equal(sent[1].action,'close');assert.equal(sent[1].reason,'需求取消');assert.equal(sent[1].scopeId,scope.id);
+      await buttons[4].listeners.click();assert.equal(sent.length,1,'empty criteria must not submit');
+      panel.querySelectorAll('textarea')[0].value='补充条件 A\n\n补充条件 B';
+      await buttons[4].listeners.click();
+      assert.equal(sent.length,2);
+      assert.equal(sent[1].action,'define');
+      assert.deepEqual(sent[1].contract,{deliverableKind:'result',criteria:[{id:'original',text:'原始要求'},{id:'user-2',text:'补充条件 A'},{id:'user-3',text:'补充条件 B'}],verify:{requirement:'auto',reason:''},review:{requirement:'auto',reason:''}});
+      assert.equal(sent[1].scopeId,scope.id);
+      // 关闭追踪必须记录原因，报文 action=close。
+      buttons[3].listeners.click();
+      await buttons[5].listeners.click();assert.equal(sent.length,2,'empty reason must not submit');
+      panel.querySelectorAll('textarea').at(-1).value='需求取消';
+      await buttons[5].listeners.click();
+      assert.equal(sent[2].action,'close');assert.equal(sent[2].reason,'需求取消');assert.equal(sent[2].scopeId,scope.id);
     }
   }
   const blocked=renderTeamGoalReview(feedbackOutcome({canConfirm:false}),{submit:async()=>({})});

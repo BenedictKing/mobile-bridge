@@ -45,6 +45,11 @@ func RunWaitingAction(run *Run) WaitingAction {
 	if strings.HasPrefix(run.StopReason, swarmUnpassedStopReason) {
 		return set("inspect", "处理 Swarm 检查阻塞后继续", "swarm_unpassed")
 	}
+	// 重启对账发现的记录不一致（输入哈希漂移、计划外任务）不会靠继续自动
+	// 修复：漂移任务已 stopped，继续只会按现状收尾。明确指向修订 Run。
+	if strings.Contains(run.StopReason, "输入哈希与派发记录不一致") || strings.Contains(run.StopReason, "对账发现计划外任务") {
+		return set("revise", "创建修订 Run 重新执行", "recovery_drift")
+	}
 	if strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
 		// 目标循环停靠：按原因给出可直接执行的下一步，而不是泛化的「查看阻塞原因」。
 		switch DisplayStopReason(run.StopReason) {

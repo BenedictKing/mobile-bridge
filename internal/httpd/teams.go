@@ -3969,7 +3969,7 @@ func parseTeamPolicy(raw any, base team.TeamPolicy) (team.TeamPolicy, error) {
 		case team.WorkspaceShared:
 			policy.WorkspaceMode = text
 		case team.WorkspaceIsolatedWorktree:
-			return base, errors.New("独立工作区在后续阶段提供")
+			return base, errors.New("团队级独立工作区暂未开放；请保持 shared，或在主控 delegate / 显式计划中为单个任务使用 workspaceId:\"auto\"")
 		default:
 			return base, fmt.Errorf("工作区模式无效：%s", text)
 		}

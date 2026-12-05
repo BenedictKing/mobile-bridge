@@ -199,6 +199,31 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
       actions.append(confirm);
     }
     if(feedback){const more=node('button',t('还有问题'));more.type='button';more.addEventListener('click',feedback);actions.append(more);}
+    // 补充验收条件（goal-review define）：只追加，不删改已有条件；保存后服务端
+    // 重置逐项结论，需重新确认。报文保留原有验证/审查要求，不在此降级。
+    const defineForm=node('div',undefined,'team-goal-define');defineForm.hidden=true;
+    if(reviewable){
+      defineForm.append(node('p',t('已有条件不能删除或缩小；每行一条新条件，保存后需重新确认结果。'),'muted'));
+      const defineText=node('textarea');defineText.rows=3;defineText.value='';defineText.placeholder=t('每行一条新的验收条件');
+      const defineSubmit=node('button',t('保存验收条件'));defineSubmit.type='button';
+      defineSubmit.addEventListener('click',()=>{
+        const additions=defineText.value.split('\n').map(line=>line.trim()).filter(Boolean);
+        if(!additions.length){error.textContent=t('请填写要补充的验收条件');return;}
+        const contract=outcome.contract,criteria=contract.criteria.map(item=>({id:item.id,text:item.text}));
+        const used=new Set(criteria.map(item=>item.id));
+        additions.forEach(textValue=>{
+          let serial=criteria.length+1,id=`user-${serial}`;
+          while(used.has(id)){serial++;id=`user-${serial}`;}
+          used.add(id);criteria.push({id,text:textValue});
+        });
+        const check=check=>({requirement:check.requirement,reason:check.reason||''});
+        send(defineSubmit,{action:'define',contract:{deliverableKind:contract.deliverableKind||'result',criteria,verify:check(contract.verify),review:check(contract.review)}},'已更新验收条件，请重新确认结果');
+      });
+      defineForm.append(defineText,defineSubmit);
+      const define=node('button',t('补充验收条件'));define.type='button';
+      define.addEventListener('click',()=>{defineForm.hidden=!defineForm.hidden;if(!defineForm.hidden)defineText.focus?.();});
+      actions.append(define);
+    }
     // 关闭追踪：结果不再推进时（不做了、已另行处理）结束目标追踪，必须记录原因。
     const closeForm=node('div',undefined,'team-goal-close');closeForm.hidden=true;
     const reason=node('textarea');reason.rows=2;reason.maxLength=2000;reason.value='';reason.placeholder=t('关闭原因');
@@ -211,7 +236,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
     const close=node('button',t('关闭追踪'));close.type='button';
     close.addEventListener('click',()=>{closeForm.hidden=!closeForm.hidden;if(!closeForm.hidden)reason.focus?.();});
     actions.append(close);
-    box.append(actions,closeForm);
+    box.append(actions,defineForm,closeForm);
     if(reviewable&&!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
     box.append(notice,error);
   }
@@ -2371,6 +2396,10 @@ class TeamRunScreen{
       // 直接说明要在团队聊天发送补充需求以启动修订 Run。
       if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
         box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
+      }else if(this.detail.nextAction?.reasonCode==='recovery_drift'){
+        // 重启对账发现的记录不一致（waiting.go recovery_drift）：漂移任务已停止，
+        // 「继续」只按现状收尾，不能修复；引导修订 Run 重新执行。
+        box.append(this.node('span',t('对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。'),'muted team-resume-hint'));
       }else if(this.detail.nextAction?.reasonCode==='actions_pending'){
         // 自动派发关闭时主控的提议等确认（waiting.go actions_pending）：在下方提议卡逐条处理，
         // 决定后 Run 自动继续；「继续」只会再次停靠，不提供。

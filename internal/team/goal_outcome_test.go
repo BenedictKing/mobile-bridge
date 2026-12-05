@@ -439,6 +439,9 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeMemberDisabled}}}, "member_disabled", "configure"},
 		{Run{Tasks: []Task{{Status: TaskStopped, Outcome: OutcomeWorkspaceUnresolvable}}}, "workspace_unresolvable", "inspect"},
 		{Run{Tasks: []Task{{Status: TaskStopped, StopReason: workspaceLostStopReason}}}, "workspace_lost", "revise"},
+		// 重启对账的记录不一致：继续不会修复，指向修订 Run。
+		{Run{StopReason: "任务 impl 输入哈希与派发记录不一致，需修订计划"}, "recovery_drift", "revise"},
+		{Run{StopReason: "对账发现计划外任务 ghost，需人工确认"}, "recovery_drift", "revise"},
 		// 目标循环停靠按原因给出可执行的下一步：到上限只能修订，自动派发关闭去设置，其余按主控阻塞处理。
 		{Run{StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason}, "goal_loop_capped", "revise"},
 		{Run{StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason}, "goal_loop_capped", "revise"},
