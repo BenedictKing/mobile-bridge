@@ -123,6 +123,18 @@ func (h *handler) acceptTeamInputWithOptions(teamRow *team.Team, threadID, input
 	return input, duplicate, nil
 }
 
+func teamNewIssue(body *jsoncompat.Object) (bool, error) {
+	raw, present := body.Get("teamNewIssue")
+	if !present {
+		return false, nil
+	}
+	selected, ok := raw.(bool)
+	if !ok {
+		return false, &teamInputError{http.StatusBadRequest, "teamNewIssue 必须是布尔值"}
+	}
+	return selected, nil
+}
+
 // outputQueuedTeamInput 输出受理结果（202）：先持久化再返回——runIds 恒为
 // 空数组，路由结果是后续投影（阶段 2 起填充）。
 func (h *handler) outputQueuedTeamInput(input *team.TeamInput, duplicate bool) {
@@ -284,6 +296,9 @@ func teamQueueInputProject(input *team.TeamInput) *jsoncompat.Object {
 	if input.ReferencedIssueID != "" {
 		object.Set("referencedIssueId", input.ReferencedIssueID)
 	}
+	if input.NewIssue {
+		object.Set("newIssue", true)
+	}
 	if input.WaitingReason != "" {
 		object.Set("waitingReason", input.WaitingReason)
 	}
@@ -322,7 +337,7 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 	object := teamQueueInputProject(input)
 	// 停靠且无路由意图的输入等用户选归属：直出可追加的活跃 Run（对话式单
 	// 模式），前端据此给出选择入口（POST .../retarget）。
-	if input.QueueStatus == team.InputWaitingInput && input.RouteStatus == "" && h.server.TeamStore != nil {
+	if input.QueueStatus == team.InputWaitingInput && input.RouteStatus == "" && !input.NewIssue && h.server.TeamStore != nil {
 		choices := &jsoncompat.Array{}
 		for _, run := range h.server.TeamStore.RunsByTeam(input.TeamID) {
 			if team.RunTerminal(run.Status) || run.IsIssueClassificationOnly() || !run.AutoPlan || run.Mode != team.ModeSingle {
@@ -435,6 +450,8 @@ func (h *handler) failTeamInputError(err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, team.ErrConflictingIssueIntent):
+		h.fail(http.StatusBadRequest, errorBody(err.Error()))
 	case errors.Is(err, team.ErrInputContentMismatch),
 		errors.Is(err, team.ErrVersionConflict),
 		errors.Is(err, team.ErrInputNotQueued):
@@ -535,6 +552,9 @@ func (h *handler) handleTeamInputRevise(teamID, inputID string) {
 	if reviseErr != nil {
 		h.failTeamInputError(reviseErr)
 		return
+	}
+	if h.server.TeamQueueAutoRoute && h.server.Teams != nil {
+		h.server.Teams.PumpRouting()
 	}
 	result := h.teamInputProject(input)
 	if duplicate {
@@ -653,8 +673,11 @@ func (h *handler) handleTeamInputResolveClarification(teamID, inputID string) {
 
 // handleTeamInputRevokeRoute 撤销未落成的路由意图，允许人工确认后重新规划。
 func (h *handler) handleTeamInputRevokeRoute(teamID, inputID string) {
-	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
-		return ledger.RevokeRoutingIntent(teamID, inputID, opID, version)
+	h.teamInputQueueOp(teamID, inputID, func(_ *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		if h.server.Teams == nil {
+			return nil, false, &teamInputError{http.StatusConflict, "当前网关未启用团队调度"}
+		}
+		return h.server.Teams.RevokeInputRoute(teamID, inputID, opID, version)
 	})
 }
 

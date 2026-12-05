@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -123,8 +124,9 @@ const StopReasonVerifyFailed = "verify_failed"
 // 闸门执行的环境归因（run_verify 事件的 reason 字段；ExitCode=-1 的两种
 // 「命令未给出退出码」情形与正常非零退出码区分开）。
 const (
-	verifyReasonCwdUnresolved = "cwd_unresolved"
-	verifyReasonTimeout       = "timeout"
+	verifyReasonCwdUnresolved    = "cwd_unresolved"
+	verifyReasonTimeout          = "timeout"
+	verifyReasonWorkspaceChanged = "workspace_changed"
 )
 
 // 闸门执行的界（§6.4.1/§10.3）。
@@ -173,29 +175,26 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // 超限标 truncated），outputHead 截 2048 字节（按 UTF-8 边界回退）。超时归
 // exit=-1 + reason=timeout（已捕获的部分输出仍随结果返回）。不持任何锁，
 // 由闸门 goroutine 在锁外调用。
-func (s *Service) executeVerifyCommand(teamID string, argv []string) verifyOutcome {
+func (s *Service) executeVerifyCommand(run *Run) verifyOutcome {
 	started := time.Now()
+	argv := run.VerifyCommand
 	timeout := s.verifyTimeout
 	if timeout <= 0 {
 		timeout = defaultVerifyTimeout
 	}
-	dir := ""
-	if team := s.store.Team(teamID); team != nil && team.LeadID != "" {
-		if member := memberOf(team, team.LeadID); member != nil {
-			dir = s.resolver.Cwd(member.SessionID)
-		}
-	}
-	if dir == "" {
+	dir, workspaceID, workspaceErr := s.verifyDirectory(run)
+	if workspaceErr != nil {
 		return verifyOutcome{
 			result: VerifyResult{
 				ExitCode:   -1,
-				OutputHead: "无法解析 Lead 会话的工作目录，验证命令未执行",
+				OutputHead: workspaceErr.Error(),
 				FinishedAt: time.Now(),
 			},
 			reason:     verifyReasonCwdUnresolved,
 			durationMs: int(time.Since(started).Milliseconds()),
 		}
 	}
+	beforeHead, beforeContent := s.verifyFingerprint(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -225,13 +224,11 @@ func (s *Service) executeVerifyCommand(teamID string, argv []string) verifyOutco
 		merged += stderr.buf.String()
 	}
 	head, headTruncated := truncateUTF8(merged, verifyHeadBytes)
-	// 版本绑定（阶段 5，§6）：验证结论只对执行时的工作区版本有效——best-
-	// effort 记录指纹（未装配端口/非 git 目录留空，不阻断闸门本身）。
-	bindHead, bindDiff := "", ""
-	if s.Fingerprints != nil {
-		if fpHead, fpDiff, fpErr := s.Fingerprints.Fingerprint(dir); fpErr == nil {
-			bindHead, bindDiff = fpHead, fpDiff
-		}
+	bindHead, bindDiff := s.verifyFingerprint(dir)
+	if exitCode == 0 && (beforeHead != bindHead || beforeContent != bindDiff || workspaceID != "" && bindDiff == "") {
+		exitCode, reason = -1, verifyReasonWorkspaceChanged
+		head = "验证期间工作区内容发生变化或无法核对，请在工作区稳定后重新验证。"
+		bindHead, bindDiff = "", ""
 	}
 	return verifyOutcome{
 		result: VerifyResult{
@@ -241,10 +238,89 @@ func (s *Service) executeVerifyCommand(teamID string, argv []string) verifyOutco
 			FinishedAt:   time.Now(),
 			HeadRevision: bindHead,
 			DiffHash:     bindDiff,
+			WorkspaceID:  workspaceID,
 		},
 		reason:     reason,
 		durationMs: int(time.Since(started).Milliseconds()),
 	}
+}
+
+// verifyDirectory 选择待交付内容所在目录，不用主区通过代替独立副本的验证。
+func (s *Service) verifyDirectory(run *Run) (path, workspaceID string, err error) {
+	team := s.store.Team(run.TeamID)
+	shared := false
+	for i := range run.Tasks {
+		task := &run.Tasks[i]
+		if task.Status != TaskCompleted || !swarmWorker(team, task) {
+			continue
+		}
+		if task.WorkspaceMode != WorkspaceIsolatedWorktree {
+			shared = true
+			continue
+		}
+		if task.WorkspaceID == "" || workspaceID != "" && workspaceID != task.WorkspaceID {
+			return "", "", errors.New("无法确定唯一的交付工作区，请集成各份改动后再验证")
+		}
+		workspaceID = task.WorkspaceID
+	}
+	if workspaceID != "" {
+		if shared {
+			return "", "", errors.New("本轮改动分布在主区和独立工作区，请集成各份改动后再验证")
+		}
+		if s.Workspaces != nil {
+			if path, err = s.Workspaces.Resolve(workspaceID); err == nil && path != "" {
+				return path, workspaceID, nil
+			}
+		}
+		return "", workspaceID, fmt.Errorf("无法解析交付工作区 %s，验证命令未执行", workspaceID)
+	}
+	if team != nil {
+		if member := memberOf(team, team.LeadID); member != nil {
+			if path := s.resolver.Cwd(member.SessionID); path != "" {
+				return path, "", nil
+			}
+		}
+	}
+	return "", "", errors.New("无法解析 Lead 会话的工作目录，验证命令未执行")
+}
+
+func (s *Service) verifyFingerprint(path string) (head, content string) {
+	if s.Fingerprints == nil {
+		return "", ""
+	}
+	if fresh, ok := s.Fingerprints.(WorkspaceFreshFingerprinter); ok {
+		head, content, _ = fresh.FingerprintFresh(path, nil)
+	} else {
+		head, content, _ = s.Fingerprints.Fingerprint(path)
+	}
+	return head, content
+}
+
+type verificationTask struct {
+	id, status, submissionID string
+}
+
+func verificationTasks(tasks []Task) []verificationTask {
+	var result []verificationTask
+	for _, task := range tasks {
+		if !task.GoalFeedback && !task.Reduction {
+			result = append(result, verificationTask{task.ID, task.Status, task.SubmissionID})
+		}
+	}
+	return result
+}
+
+func (s *Service) verifyWorkspaceUnchanged(run *Run) bool {
+	verify := run.Verify
+	if verify.DiffHash == "" {
+		return verify.WorkspaceID == "" // 兼容未绑定工作区的普通验证。
+	}
+	path, workspaceID, err := s.verifyDirectory(run)
+	if err != nil || workspaceID != verify.WorkspaceID {
+		return false
+	}
+	_, content := s.verifyFingerprint(path)
+	return content == verify.DiffHash
 }
 
 // truncateUTF8 按 UTF-8 边界把 text 截到 limit 字节以内（多字节字符不从中间
@@ -301,17 +377,16 @@ func (s *Service) ensureVerifyGateLocked(state *runState, run *Run) {
 // 续跑窗口里结算、或 verify_failed 停靠后追加任务又跑完）→ 清掉旧结果重新验证，绝不按
 // 未通过的结果收尾为 completed。返回 true 表示不得直接终局。
 func (s *Service) verifyGateHoldsCompletionLocked(state *runState, run *Run) bool {
-	if len(run.VerifyCommand) == 0 || run.Verify != nil && run.Verify.ExitCode == 0 {
+	if len(run.VerifyCommand) == 0 || run.Verify != nil && run.Verify.ExitCode == 0 && s.verifyWorkspaceUnchanged(run) {
 		return false
 	}
 	if run.Verify != nil {
 		if err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
-			if terminalRun(fresh.Status) || fresh.Status == RunPaused || fresh.Status == RunWaitingInput || fresh.Status == RunReducing ||
-				fresh.Verify == nil || fresh.Verify.ExitCode == 0 {
+			if fresh.Status != RunDispatching || fresh.Verify == nil {
 				return nil, false
 			}
 			fresh.Verify = nil
-			return nil, true // 纯状态推进：复验事实由新的 run_verify 事件记账。
+			return nil, true
 		}); err != nil {
 			log.Printf("team run %s 清除过期验证结果失败，下轮重试: %v", run.ID, err)
 			return true
@@ -329,13 +404,12 @@ func (s *Service) verifyGateHoldsCompletionLocked(state *runState, run *Run) boo
 // exec 在锁外执行（最长 verifyTimeout），绝不占用 state.mu。
 func (s *Service) launchVerifyGateLocked(state *runState, run *Run) {
 	state.gateLaunched = true
-	runID, teamID := run.ID, run.TeamID
-	argv := append([]string(nil), run.VerifyCommand...)
+	tasks := verificationTasks(run.Tasks)
 	go func() {
-		outcome := s.executeVerifyCommand(teamID, argv)
+		outcome := s.executeVerifyCommand(run)
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		s.settleVerifyGateLocked(state, runID, outcome)
+		s.settleVerifyGateLocked(state, run.ID, tasks, outcome)
 	}()
 }
 
@@ -344,11 +418,15 @@ func (s *Service) launchVerifyGateLocked(state *runState, run *Run) {
 // 语义）；否则 commitRun 落 VerifyResult + run_verify 事件，再按结果判定。
 // 记账失败（磁盘故障等）复位 gateLaunched，让循环的 RunReducing 分支重跑
 // 闸门（验证命令可安全重复执行）。
-func (s *Service) settleVerifyGateLocked(state *runState, runID string, outcome verifyOutcome) {
+func (s *Service) settleVerifyGateLocked(state *runState, runID string, tasks []verificationTask, outcome verifyOutcome) {
 	state.gateLaunched = false
 	run := s.store.Run(runID)
 	if run == nil || terminalRun(run.Status) {
 		return // run 已被并发取消/删除：闸门结果丢弃。
+	}
+	if !slices.Equal(tasks, verificationTasks(run.Tasks)) {
+		s.wakeLocked(state)
+		return
 	}
 	payload := map[string]any{
 		"exitCode":   jsoncompat.Num(outcome.result.ExitCode),
@@ -364,6 +442,9 @@ func (s *Service) settleVerifyGateLocked(state *runState, runID string, outcome 
 	}
 	if outcome.result.DiffHash != "" {
 		payload["diffHash"] = outcome.result.DiffHash
+	}
+	if outcome.result.WorkspaceID != "" {
+		payload["workspaceId"] = outcome.result.WorkspaceID
 	}
 	if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
 		if terminalRun(fresh.Status) || fresh.Verify != nil {
@@ -390,6 +471,15 @@ func (s *Service) settleVerifyGateLocked(state *runState, runID string, outcome 
 func (s *Service) applyVerifyVerdictLocked(state *runState, runID string) {
 	run := s.store.Run(runID)
 	if run == nil || run.Verify == nil || run.Status != RunReducing {
+		return
+	}
+	if run.Verify.ExitCode == 0 && !s.verifyWorkspaceUnchanged(run) {
+		if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
+			fresh.Verify = nil
+			return nil, true
+		}); err != nil {
+			log.Printf("team run %s 清除过期验证结果失败: %v", runID, err)
+		}
 		return
 	}
 	if run.Planning != nil && len(run.Planning.Criteria) > 0 && (run.Verify.ExitCode != 0 || run.Planning.Status != "complete") {

@@ -48,6 +48,10 @@ func (s *Service) FollowUpConversationRun(team *Team, runID, taskID, goal string
 	duplicate := false
 	var decisionErr error
 	err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
+		if fresh.TeamID != team.ID {
+			decisionErr = fmt.Errorf("%w: run=%s", ErrNotFound, runID)
+			return nil, false
+		}
 		if terminalRun(fresh.Status) {
 			decisionErr = fmt.Errorf("%w: 当前状态 %s", ErrRunFinished, fresh.Status)
 			return nil, false

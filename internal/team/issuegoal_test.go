@@ -46,7 +46,7 @@ func TestIssueGoalPersistsReplaysAndDeletesWithIssue(t *testing.T) {
 	if got == nil || got.EvidenceHash != "run-evidence" || got.WorkspaceHead != "head-1" || got.Contract.Criteria[0].State != "met" {
 		t.Fatalf("快照+journal 重放丢失事项目标: %+v", got)
 	}
-	if err := restored.MarkRoutingIntent("team-1", input.ID, "new_task", "run-1", "lead", ""); err != nil {
+	if _, err := restored.MarkRoutingIntent(restored.Get("team-1", input.ID), "new_task", "run-1", "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := restored.MarkRouted("team-1", input.ID, "new_task", "run-1", "lead"); err != nil {

@@ -112,7 +112,33 @@ func (s *Service) queueBudgetState(team *Team) (bool, string) {
 // routeOneInput 推进单条输入：意图 → 创建/追加 → 确认。返回是否在本轮
 // 确认 routed（停靠/幂等跳过返回 false）。
 func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded bool, budgetReason string) bool {
+	s.inputRouteMu.Lock()
+	defer s.inputRouteMu.Unlock()
 	return s.routeInput(team, input, budgetExceeded, budgetReason, false)
+}
+
+// RevokeInputRoute 和路由执行互斥，不能在任务已建好、确认尚未落账时撤销。
+func (s *Service) RevokeInputRoute(teamID, inputID, opID string, version uint64) (*TeamInput, bool, error) {
+	s.inputRouteMu.Lock()
+	defer s.inputRouteMu.Unlock()
+	input := s.inputs.Get(teamID, inputID)
+	if input != nil && input.RouteStatus != "" {
+		materialized := false
+		switch input.RouteStatus {
+		case "follow_up":
+			materialized = s.followUpMaterialized(input.TargetRunID, input.TargetTaskID)
+		case "planned":
+			for _, target := range plannedRouteTargets(input) {
+				materialized = materialized || s.store.Run(target.runID) != nil
+			}
+		default:
+			materialized = s.store.Run(input.TargetRunID) != nil
+		}
+		if materialized && input.QueueStatus != InputRouted {
+			return nil, false, fmt.Errorf("%w：目标已创建，不能撤销，请等待路由对账", ErrInputNotQueued)
+		}
+	}
+	return s.inputs.RevokeRoutingIntent(teamID, inputID, opID, version)
 }
 
 // routeInput 是 routeOneInput 的主体；retried 表示本轮已因意图过时重新决定过一次，
@@ -138,9 +164,12 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 		}
 		referenced := s.referencedIssueRoute(team, input, runs, active)
 		switch {
+		case input.NewIssue:
+			kind, runID, taskID, parentRunID = "new_task", input.ID, "lead", ""
+			sourceTaskID = ""
 		case input.ExplicitTarget && input.TargetTaskID != "" && input.TargetRunID != "":
 			targetRun := s.store.Run(input.TargetRunID)
-			if targetRun == nil || findTaskIn(targetRun, input.TargetTaskID) == nil {
+			if targetRun == nil || targetRun.TeamID != team.ID || terminalRun(targetRun.Status) || findTaskIn(targetRun, input.TargetTaskID) == nil {
 				waitReason = "追问目标不存在，请刷新 Run 后重新选择任务"
 				break
 			}
@@ -157,7 +186,7 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 			// 用户为停靠输入选定的归属 Run（InputLedger.Retarget）。
 			targetRun := s.store.Run(input.TargetRunID)
 			switch {
-			case targetRun == nil || terminalRun(targetRun.Status):
+			case targetRun == nil || targetRun.TeamID != team.ID || terminalRun(targetRun.Status):
 				waitReason = "选择的 Run 已结束或不存在，请重新选择归属"
 			case goalLoopRequiresAmend(targetRun, team.Policy):
 				kind, runID, taskID, parentRunID = "amend", input.ID, "lead", targetRun.ID
@@ -194,7 +223,7 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 		}
 	}
 	if waitReason != "" {
-		if err := s.inputs.MarkWaitingInput(team.ID, input.ID, waitReason); err != nil {
+		if err := s.inputs.MarkWaitingInput(input, waitReason); err != nil && !errors.Is(err, ErrVersionConflict) {
 			log.Printf("team %s 输入 %s 停靠记账失败: %v", team.ID, input.ID, err)
 		}
 		return false
@@ -203,18 +232,21 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 	// 时间（计量由 RoutePendingInputs 预计算复用）。旧路径（budgetUnits）
 	// 语义不变。
 	if budgetExceeded {
-		if err := s.inputs.MarkWaitingInput(team.ID, input.ID, budgetReason); err != nil {
+		if err := s.inputs.MarkWaitingInput(input, budgetReason); err != nil && !errors.Is(err, ErrVersionConflict) {
 			log.Printf("team %s 输入 %s 停靠记账失败: %v", team.ID, input.ID, err)
 		}
 		return false
 	}
 	// ① 意图先持久化（同意图幂等；queued/waiting → routing）。
-	if err := s.inputs.MarkRoutingIntent(team.ID, input.ID, kind, runID, taskID, parentRunID, sourceTaskID); err != nil {
-		log.Printf("team %s 输入 %s 路由意图落账失败: %v", team.ID, input.ID, err)
+	claimed, err := s.inputs.MarkRoutingIntent(input, kind, runID, taskID, parentRunID, sourceTaskID)
+	if err != nil {
+		if !errors.Is(err, ErrVersionConflict) {
+			log.Printf("team %s 输入 %s 路由意图落账失败: %v", team.ID, input.ID, err)
+		}
 		return false
 	}
 	// ② 幂等创建 Run/Task（确定性 ID：重放命中既有 Run/Task）。
-	input.SourceTaskID = sourceTaskID
+	input = claimed
 	createErr := s.materializeRoute(team, input, kind, runID, taskID, parentRunID)
 	if createErr != nil && kind == "follow_up" && s.followUpMaterialized(runID, taskID) {
 		// 追加任务早已落账（例如落账后崩溃、Run 随后结束）：按已完成路由确认。
@@ -226,7 +258,7 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 			// 意图已过时且没有副作用：释放意图并按当前 Run 状态立即重新决定一次
 			// （目标 Run 已结束 → 修订；父 Run 恢复执行 → 追加），不再按旧意图永久
 			// 重试。只在归属确实会变化时释放，避免同一决定反复落账。
-			if err := s.inputs.ReleaseRoutingIntent(team.ID, input.ID, waitReason); err != nil {
+			if err := s.inputs.ReleaseRoutingIntent(input, waitReason); err != nil {
 				log.Printf("team %s 输入 %s 释放路由意图失败: %v", team.ID, input.ID, err)
 				return false
 			}
@@ -235,7 +267,7 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 			}
 			return false
 		}
-		if err := s.inputs.MarkWaitingInput(team.ID, input.ID, waitReason); err != nil {
+		if err := s.inputs.MarkWaitingInput(input, waitReason); err != nil && !errors.Is(err, ErrVersionConflict) {
 			log.Printf("team %s 输入 %s 停靠记账失败: %v", team.ID, input.ID, err)
 		}
 		return false
@@ -246,7 +278,7 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 	}
 	for _, target := range targets {
 		if err := s.validateRouteTarget(team.ID, kind, target.runID, target.taskID, parentRunID); err != nil {
-			if waitErr := s.inputs.MarkWaitingInput(team.ID, input.ID, err.Error()); waitErr != nil {
+			if waitErr := s.inputs.MarkWaitingInput(input, err.Error()); waitErr != nil && !errors.Is(waitErr, ErrVersionConflict) {
 				log.Printf("team %s 输入 %s 停靠记账失败: %v", team.ID, input.ID, waitErr)
 			}
 			return false

@@ -298,7 +298,7 @@ func TestInputLedgerCloneCopiesNestedSlices(t *testing.T) {
 	if _, _, err := ledger.Revise("team-1", "in-clone", "op-clone", "修订", []string{"att-2"}, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.MarkRoutingIntent("team-1", "in-clone", "new_task", "run-clone", "lead", ""); err != nil {
+	if _, err := ledger.MarkRoutingIntent(ledger.Get("team-1", "in-clone"), "new_task", "run-clone", "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.MarkRouted("team-1", "in-clone", "new_task", "run-clone", "lead"); err != nil {
@@ -332,10 +332,10 @@ func TestInputLedgerRevokeRoutingIntentIsAuditedAndIdempotent(t *testing.T) {
 	if _, _, err := ledger.Accept("team-1", "in-revoke", "正文", nil, "digest", 8); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.MarkRoutingIntent("team-1", "in-revoke", "amend", "run-new", "lead", "run-parent"); err != nil {
+	if _, err := ledger.MarkRoutingIntent(ledger.Get("team-1", "in-revoke"), "amend", "run-new", "lead", "run-parent"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.MarkWaitingInput("team-1", "in-revoke", "目标已失效"); err != nil {
+	if err := ledger.MarkWaitingInput(ledger.Get("team-1", "in-revoke"), "目标已失效"); err != nil {
 		t.Fatal(err)
 	}
 	input := ledger.Get("team-1", "in-revoke")
@@ -348,7 +348,7 @@ func TestInputLedgerRevokeRoutingIntentIsAuditedAndIdempotent(t *testing.T) {
 	if err != nil || !duplicate || replay.Version != revoked.Version {
 		t.Fatalf("撤销重放应幂等: %+v duplicate=%v err=%v", replay, duplicate, err)
 	}
-	if err := ledger.MarkRoutingIntent("team-1", "in-revoke", "new_task", "run-replanned", "lead", ""); err != nil {
+	if _, err := ledger.MarkRoutingIntent(ledger.Get("team-1", "in-revoke"), "new_task", "run-replanned", "lead", ""); err != nil {
 		t.Fatalf("撤销后应允许重新规划: %v", err)
 	}
 }

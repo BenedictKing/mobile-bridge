@@ -32,6 +32,22 @@ function find(node,cls){const rows=[];const visit=current=>{if(current.className
 function text(node){return node.textContent+node.children.map(text).join('');}
 function flush(){return new Promise(resolve=>setImmediate(resolve));}
 
+test('new issue is team-scoped, replaces the reference, and resets on acknowledgement',()=>{
+  const {setTeamIssueReference,setTeamNewIssue,confirmTeamInputDestination}=require('../web/team-chat.js');
+  setTeamIssueReference('new-issue-team',{id:'old-issue',title:'旧事项'});
+  setTeamNewIssue('new-issue-team',true);
+  const submission=teamSubmissionFields('new-issue-team');
+  assert.equal(submission.teamNewIssue,true);
+  assert.equal(submission.teamIssueId,undefined);
+  assert.equal(teamSubmissionFields('other-team').teamNewIssue,undefined);
+  confirmTeamInputDestination(submission);
+  assert.equal(teamSubmissionFields('new-issue-team').teamNewIssue,undefined);
+  setTeamNewIssue('new-issue-team',true);
+  setTeamIssueReference('new-issue-team',{id:'old-issue',title:'旧事项'});
+  assert.equal(teamSubmissionFields('new-issue-team').teamIssueId,'old-issue');
+  assert.equal(teamSubmissionFields('new-issue-team').teamNewIssue,undefined);
+});
+
 const teams=[{id:'team-1',name:'食材团队',leadId:'lead',members:[
   {id:'lead',sessionId:'sess-lead',agentKind:'kimi',name:'负责人'},
   {id:'dev',sessionId:'sess-dev',agentKind:'zcode',name:'前端'},

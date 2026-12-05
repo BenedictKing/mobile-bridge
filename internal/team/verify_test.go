@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ---- 白名单校验（ValidateVerifyCommand）----
@@ -117,6 +119,55 @@ func readVerifyInvocations(t *testing.T, path string) [][]string {
 		invocations = append(invocations, current)
 	}
 	return invocations
+}
+
+func TestVerifyGateRechecksAfterChatAddsWork(t *testing.T) {
+	h, _ := newVerifyHarness(t)
+	t.Setenv("VERIFY_EXIT", "7")
+	run := &Run{
+		ID: uuid.NewString(), TeamID: h.team.ID, Goal: "原目标", Status: RunPaused, Mode: ModeSingle, AutoPlan: true, Round: 1,
+		Tasks:         []Task{{ID: "lead", MemberID: "lead", ExecutionContext: ExecutionContextLeadControl, Status: TaskCompleted}},
+		VerifyCommand: []string{"make", "check"}, Verify: &VerifyResult{ExitCode: 0, FinishedAt: time.Now()},
+	}
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	followID := ConversationTaskID("new-work")
+	if _, _, err := h.service.FollowUpConversationRun(h.team, run.ID, followID, "补充任务", nil); err != nil {
+		t.Fatal(err)
+	}
+	if h.store.Run(run.ID).Verify != nil || findEvent(t, h.journal, run.ID, EventRunVerifyInvalidated) == nil {
+		t.Fatal("追加工作后必须清除旧验证并落账")
+	}
+	sub, sent := h.waitForSubmission(t, "s-lead", "补充任务")
+	h.completeSubmission("s-lead", sub, sent, "补充完成。"+leadActionReply(`{"actions":[]}`))
+	waitFor(t, "复验失败后停靠", func() bool {
+		fresh := h.store.Run(run.ID)
+		return fresh.Status == RunWaitingInput && fresh.Verify != nil && fresh.Verify.ExitCode == 7
+	})
+	if calls := readVerifyInvocations(t, os.Getenv("VERIFY_ARGV_FILE")); len(calls) != 1 {
+		t.Fatalf("追加后的检查应运行一次: %v", calls)
+	}
+}
+
+func TestVerifyRunsInDeliveryWorktreeAndRejectsMixedTargets(t *testing.T) {
+	h := newDispatchHarness(t)
+	dir := t.TempDir()
+	h.service.Workspaces = &stubWorkspaceAdapter{path: dir}
+	h.service.Fingerprints = &fakeFingerprint{head: "head", diff: "contents"}
+	run := &Run{TeamID: h.team.ID, VerifyCommand: []string{"make", "check"}, Tasks: []Task{{ID: "write", MemberID: "dev", Status: TaskCompleted, WorkspaceMode: WorkspaceIsolatedWorktree, WorkspaceID: "deliverable"}}}
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte("check:\n\t@echo worktree-verified\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := h.service.executeVerifyCommand(run).result
+	if got.ExitCode != 0 || got.WorkspaceID != "deliverable" || !strings.Contains(got.OutputHead, "worktree-verified") {
+		t.Fatalf("应验证独立副本，不应在主区执行：%+v", got)
+	}
+	run.Tasks = append(run.Tasks, Task{ID: "shared", MemberID: "dev", Status: TaskCompleted})
+	got = h.service.executeVerifyCommand(run).result
+	if got.ExitCode != -1 || !strings.Contains(got.OutputHead, "集成各份改动") {
+		t.Fatalf("无唯一交付目录时不能拿主区的通过结论代替：%+v", got)
+	}
 }
 
 // newVerifyHarness 装配闸门基座：注入伪 make、Lead 会话 cwd 指向真实目录

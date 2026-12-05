@@ -198,6 +198,12 @@ func FinalGoalResult(run *Run) *GoalResultRef {
 	}
 	var candidates []*Task
 	var reduction *Task
+	previews := map[string]bool{}
+	for _, action := range run.PendingActions {
+		if action.Type == ActionTypeDelegate || action.Type == ActionTypeRequestContext {
+			previews[firstNonEmpty(action.ProposalTaskID, action.SourceTaskID)] = true
+		}
+	}
 	for i := range run.Tasks {
 		task := &run.Tasks[i]
 		text := task.Result
@@ -207,6 +213,9 @@ func FinalGoalResult(run *Run) *GoalResultRef {
 		isReview := task.Review != nil && *task.Review || task.ResultDetail != nil && task.ResultDetail.ReviewVerdict != ""
 		if task.Status != TaskCompleted || task.IssueClassificationOnly || isReview || strings.TrimSpace(ResultDisplayText(text)) == "" {
 			continue
+		}
+		if !task.Reduction && (task.ExecutionContext == ExecutionContextLeadControl && previews[task.ID] || strings.HasPrefix(task.ID, actionRepairPrefix)) {
+			continue // 派发预览、协议纠错不属于交付结果。
 		}
 		candidates = append(candidates, task)
 		if task.Reduction {
@@ -416,6 +425,14 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 	out.Contract = automaticGoalContract(out.Contract)
 	out.Contract = withSwarmCriteria(run, scope, out.Contract)
 	out.Contract.Verify, out.Contract.Review = goalCheckEvidence(run, teamRow, out.Contract)
+	if run.Status == RunCompleted && out.Result == nil {
+		for _, action := range run.PendingActions {
+			if action.Type == ActionTypeDelegate && action.Status == ActionStatusRejected {
+				out.Reason = "本轮派发提议未执行，没有可验收的交付结果。"
+				break
+			}
+		}
+	}
 	if run.Status == RunCancelled && !preserveAssessment {
 		out.Status, out.Label, out.Reason = "cancelled", GoalOutcomeLabel("cancelled"), "本次执行已取消，已有结果保留。"
 		if run.StopReason != "" {

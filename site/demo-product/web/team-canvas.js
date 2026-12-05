@@ -596,6 +596,18 @@ class TeamCanvasController{
       });
       reply.addEventListener('pointerdown',event=>event.stopPropagation());
       card.append(reply);
+      // 已在后续消息里澄清：原消息不再停在「需要澄清」。
+      if(input.associationStatus==='clarification'){
+        const resolved=this.button(this.t('标记已澄清'),'plain team-canvas-resolve-input',event=>{event.stopPropagation();this.inputAction(input,'resolve-clarification');});
+        resolved.addEventListener('pointerdown',event=>event.stopPropagation());
+        card.append(resolved);
+      }
+    }
+    // 归类失败：重新交给主控归类（原先失败后只能删除或修改原文）。
+    if(input.associationStatus==='failed'&&!choosing){
+      const retry=this.button(this.t('重新归类'),'plain team-canvas-retry-input',event=>{event.stopPropagation();this.inputAction(input,'retry-classification');});
+      retry.addEventListener('pointerdown',event=>event.stopPropagation());
+      card.append(retry);
     }
     button.setAttribute('aria-label','#'+index+' · '+(input.text||this.t('附件消息'))+' · '+relation);
     card.addEventListener('click',event=>{
@@ -627,7 +639,14 @@ class TeamCanvasController{
     if(!window.confirm(this.t('删除这条消息？Run 执行记录保留。')+'\n'+(input.text||this.t('附件消息'))))return;
     button.disabled=true;
     try{
-      await this.request('/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId||input.id),{method:'DELETE',body:{version:input.version}});
+      const path='/api/teams/'+encodeURIComponent(team.id)+'/inputs/'+encodeURIComponent(input.inputId||input.id);
+      let version=input.version;
+      // 仍在排队或尚未确定归属的停靠消息不能直接删除：先取消（尚未派发），再删除。
+      if(input.queueStatus==='queued'||input.queueStatus==='waiting_input'&&!input.routeStatus){
+        const cancelled=await this.request(path+'/cancel',{method:'POST',body:{id:teamUUID(),version}});
+        version=cancelled?.version??version;
+      }
+      await this.request(path,{method:'DELETE',body:{version}});
       if(this.current?.id!==team.id)return;
       this.notify?.(this.t('消息已删除'));await this.refresh(true);
     }catch(error){if(this.current?.id===team.id)this.error.textContent=error.message||this.t('删除消息失败');}
@@ -736,6 +755,8 @@ class TeamCanvasController{
     this.applyTransform();
   }
   openDetail(issue,trigger,selection=null){
+    // 选中事项即在输入框挂上引用（team-chat.js setTeamIssueReference）。
+    if(typeof setTeamIssueReference==='function'&&!issue.scheduled)setTeamIssueReference(this.current?.id,issue);
     const run=(issue.runs||[])[0]||null;
     this.openLiveDetail({issue,run,trigger,selection});
     const requestToken=this.detailRequestToken,teamID=this.current?.id;
@@ -862,6 +883,7 @@ class TeamCanvasController{
         }
       }
       await this.request(path,{method:'DELETE',body:{}});
+      if(typeof clearTeamIssueReference==='function')clearTeamIssueReference(team.id,issue.id);
       if(this.current?.id!==team.id)return;
       if(this.detailIssue?.id===issue.id)this.closeDetail();
       this.notify?.(this.t('事项及关联对话已删除'));

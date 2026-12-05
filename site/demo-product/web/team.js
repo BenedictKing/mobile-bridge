@@ -31,9 +31,23 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 停靠类 outcome（runner.go blockedStopReason）：Run/任务的 stopReason 是服务端中文整句。中文界面
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
+const TEAM_STOP_REASON_PREFIXES={verify_failed:'验证未通过',budget_exhausted:'预算已用完'};
+/* 团队策略中可就地修改的数值项（服务端 teamPolicyIntFields 同口径的下限）。 */
+const TEAM_POLICY_FIELDS=[
+  {key:'budgetUnits',min:0,label:'预算',note:'按任务派发次数计量；0 表示只统计、不因预算暂停。'},
+  {key:'maxParallelTasks',min:1,label:'最大并行任务',note:'团队同时执行的任务数上限。'},
+  {key:'maxTasksPerRun',min:1,label:'单个 Run 任务上限',note:'达到上限后自动续做停止，需在团队聊天发送补充需求启动修订 Run。'},
+  {key:'maxActiveRuns',min:0,label:'同时活跃 Run 上限',note:'超出时新 Run 的任务排队等待；0 表示不限。'},
+  {key:'queueDispatchBudget',min:0,label:'24 小时队列派发上限',note:'用完后新消息停靠到额度重置；0 表示不限。'},
+  {key:'maxPendingInputs',min:0,label:'排队消息上限',note:'超出时拒绝新消息；0 表示不限。'},
+];
 function teamRunStopReasonText(run){
-  const t=BridgeI18n.t,reason=String(run&&run.stopReason||'');
+  // goal_loop: 前缀只供服务端识别续做语义（goal_feedback.go GoalLoopStopPrefix），不展示。
+  const t=BridgeI18n.t,reason=String(run&&run.stopReason||'').replace(/^goal_loop: /,'');
   if(reason.startsWith('verify_failed')&&run?.delivery?.verify?.status==='unknown')return t('检查验证环境并重新验证');
+  // verify_failed / budget_exhausted 前缀供服务端路由续跑语义（goal_feedback.go DisplayStopReason 同口径），展示时换成中文。
+  const prefix=Object.keys(TEAM_STOP_REASON_PREFIXES).find(key=>reason.startsWith(key));
+  if(prefix)return t(TEAM_STOP_REASON_PREFIXES[prefix])+reason.slice(prefix.length);
   if(!BridgeI18n.language||BridgeI18n.language()==='zh')return reason;
   const task=(run&&run.tasks||[]).find(x=>x.status==='stopped'&&TEAM_BLOCKED_OUTCOMES.has(x.outcome)&&reason.startsWith('任务 '+x.id+' 停靠：'));
   if(task)return t('任务 ')+task.id+t(' 停靠：')+t(TEAM_TASK_OUTCOME_LABELS[task.outcome])+t('（处理账号或配置后可继续）');
@@ -76,7 +90,7 @@ function teamUUID(){
   return Date.now().toString(16)+'-'+Math.random().toString(16).slice(2)+'-'+Math.random().toString(16).slice(2,10);
 }
 const TEAM_RUN_STATUS_LABELS={created:'已受理',dispatching:'执行中',collecting:'收集结果中',reducing:'收口中',completed:'执行结束',waiting_input:'等待处理',paused:'已暂停',failed:'执行失败',cancelled:'已取消',stopped:'已停止',outcome_unknown:'执行结果待核查'};
-const TEAM_TASK_STATUS_LABELS={planned:'已规划',ready:'就绪',dispatching:'派发中',running:'运行中',completed:'已完成',failed:'已失败',cancelled:'已取消',outcome_unknown:'结果未知',stopped:'已停止'};
+const TEAM_TASK_STATUS_LABELS={planned:'已规划',ready:'就绪',dispatching:'派发中',running:'运行中',completed:'已完成',failed:'已失败',cancelled:'已取消',outcome_unknown:'结果未知',stopped:'已停止',update_pending:'等待原任务中断'};
 const TEAM_TERMINAL_RUN_STATUSES=new Set(['completed','failed','cancelled','stopped','outcome_unknown']);
 /* 闭环契约（docs/team-dashboard-design.md §4）：Run 状态分组与轻量摘要派生。
    currentOwner/lastUpdate/nextAction/delivery 全部由服务端投影（teams.go
@@ -88,6 +102,8 @@ function teamRunGroup(status){
   if(status&&typeof status==='object'){
     const run=status;status=run.status;
     if(status==='completed'&&run.outcome&&!run.outcome.closed&&run.outcome.status!=='satisfied')return 'attention';
+    // 失败、结果未知的 Run 关闭目标追踪后不再需要处理。
+    if(run.outcome?.closed&&TEAM_TERMINAL_RUN_STATUSES.has(status))return 'terminal';
     // 执行中但成员请求在等用户（提问、输入、未被 Jev 放行的权限卡）。
     if(run.nextAction?.kind==='answer'||run.nextAction?.kind==='approve_actions')return 'attention';
   }
@@ -141,8 +157,10 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const box=node('section',undefined,'team-goal-review');
   const reviewable=!executionStatus||executionStatus==='completed';
-  if(!reviewable&&!outcome.result?.text){box.hidden=true;return box;}
-  if(reviewable||outcome.result?.text)box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
+  // 未正常完成的终局（失败、停止、结果未知）不能确认，但可以关闭追踪，结束「需要处理」。
+  const ended=['failed','stopped','outcome_unknown'].includes(executionStatus);
+  if(!reviewable&&!ended&&!outcome.closed&&!outcome.result?.text){box.hidden=true;return box;}
+  box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
   if(outcome.result?.text){
     const result=node('details',undefined,'team-goal-result');result.open=true;
     result.append(node('summary',t(reviewable?'最终结果':'已有结果')));
@@ -161,7 +179,9 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const labels={passed:'已通过',failed:'未通过',pending:'待执行',stale:'证据已过期',unknown:'未取得结论',not_configured:'未配置'};
   const checks=[['验证',outcome.contract?.verify],['审查',outcome.contract?.review]].filter(([,check])=>check&&(check.requirement==='required'||check.status!=='not_configured'));
   if(checks.length)box.append(node('p',checks.map(([label,check])=>t(label)+' · '+(check.requirement==='not_required'?t('本次不需要')+' · '+(check.reason||''):t(labels[check.status]||'未配置'))).join(' / '),'muted'));
-  if(submit&&reviewable&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
+  // 未有效通过的检查给出具体原因（如审查结论过期、未绑定工作区版本），告诉用户下一步。
+  for(const [,check] of checks)if(check.requirement!=='not_required'&&check.status!=='passed'&&check.reason)box.append(node('p',check.reason,'muted'));
+  if(submit&&(reviewable||ended)&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
     const actions=node('div',undefined,'team-run-actions team-goal-actions'),notice=node('p','','muted'),error=node('p','','error');
     // 同一请求签名沿用同一操作 ID：失败重试由服务端幂等处理。
     const send=async(control,fields,done)=>{
@@ -173,9 +193,11 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
       try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t(done);updated?.(result);}
       catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));control.disabled=false;}
     };
-    const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
-    confirm.addEventListener('click',()=>{if(!confirm.disabled)send(confirm,{action:'assess',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))},'已确认结果符合要求');});
-    actions.append(confirm);
+    if(reviewable){
+      const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
+      confirm.addEventListener('click',()=>{if(!confirm.disabled)send(confirm,{action:'assess',states:Object.fromEntries(outcome.contract.criteria.map(item=>[item.id,'met']))},'已确认结果符合要求');});
+      actions.append(confirm);
+    }
     if(feedback){const more=node('button',t('还有问题'));more.type='button';more.addEventListener('click',feedback);actions.append(more);}
     // 关闭追踪：结果不再推进时（不做了、已另行处理）结束目标追踪，必须记录原因。
     const closeForm=node('div',undefined,'team-goal-close');closeForm.hidden=true;
@@ -190,7 +212,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
     close.addEventListener('click',()=>{closeForm.hidden=!closeForm.hidden;if(!closeForm.hidden)reason.focus?.();});
     actions.append(close);
     box.append(actions,closeForm);
-    if(!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
+    if(reviewable&&!outcome.canConfirm)box.append(node('p',t('当前结果或必要检查尚未就绪，暂不能确认。'),'muted'));
     box.append(notice,error);
   }
   if(!outcome.closed)box.append(node('p',t('补充需求请在团队聊天中发送，AI 会归集到对应工作流。'),'muted'));
@@ -1215,9 +1237,13 @@ class TeamsPanel{
     management.append(manageLabel);
     const manageActions=this.node('div',undefined,'team-actions team-management-actions');
     manageActions.append(runsBtn);
-    manageActions.append(this.button(t('预算'),()=>{
+    manageActions.append(this.button(t('策略'),()=>{
       if(this.policyEdit===team.id)this.policyEdit=null;
-      else{this.policyEdit=team.id;this.policyBudgetValue=typeof budget==='number'?String(budget):'0';}
+      else{
+        this.policyEdit=team.id;
+        this.policyDraft={autoDispatch:policy.autoDispatch===true};
+        for(const field of TEAM_POLICY_FIELDS)this.policyDraft[field.key]=String(policy[field.key]??field.min);
+      }
       this.render();
     }));
     manageActions.append(this.button(this.scheduleOpen.has(team.id)?t('收起定时'):t('定时运行'),()=>{
@@ -1264,32 +1290,48 @@ class TeamsPanel{
     }
     return box;
   }
-  /* ---- 预算策略编辑（§11.7）----
-     内联一行数字输入（照重命名的就地编辑惯例）：0=只统计（Run 不因预算停靠，
-     仍计数展示）；保存 PATCH {policy:{budgetUnits},version}——版本冲突等错误
-     经 send() 落面板顶部 this.error，与重命名先例一致。 */
+  /* ---- 团队策略编辑（§11.7）----
+     预算、并发、单 Run 任务上限、活跃 Run 上限、队列派发预算、排队消息上限与自动派发
+     都可就地修改（原先只有预算可改，界面提示却让用户「调整」其余几项）。保存只提交
+     有变化的字段：PATCH {policy:{...},version}，校验与版本冲突的中文错误由服务端透出。 */
   renderPolicyEdit(team){
     const t=BridgeI18n.t;
-    const box=this.node('div',undefined,'team-policy-edit');
-    const input=document.createElement('input');
-    input.type='number';input.min='0';input.step='1';
-    input.value=this.policyBudgetValue;
-    input.oninput=()=>{this.policyBudgetValue=input.value;};
-    const save=this.button(t('保存预算'),async()=>{
-      const value=Number(this.policyBudgetValue);
-      if(!Number.isInteger(value)||value<0){
-        this.notice='';this.error=t('预算需为不小于 0 的整数（0=只统计）。');
-        this.render();
-        return;
+    const policy=team.policy||{},draft=this.policyDraft||{};
+    const wrap=this.node('div',undefined,'team-policy-edit-wrap');
+    for(const field of TEAM_POLICY_FIELDS){
+      const row=this.node('label',undefined,'team-policy-edit');
+      const input=document.createElement('input');
+      input.type='number';input.min=String(field.min);input.step='1';
+      input.value=draft[field.key]??'';
+      input.oninput=()=>{draft[field.key]=input.value;};
+      row.append(this.node('span',t(field.label)),input);
+      wrap.append(row,this.node('p',t(field.note),'muted team-budget-note'));
+    }
+    const auto=this.node('label',undefined,'team-policy-edit');
+    const autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.checked=draft.autoDispatch===true;
+    autoInput.onchange=()=>{draft.autoDispatch=autoInput.checked;};
+    auto.append(autoInput,this.node('span',t('自动派发（关闭时主控提议的派发需逐条批准）')));
+    wrap.append(auto);
+    const save=this.button(t('保存策略'),async()=>{
+      const changes={};
+      for(const field of TEAM_POLICY_FIELDS){
+        const value=Number(draft[field.key]);
+        if(!Number.isInteger(value)||value<field.min){
+          this.notice='';this.error=t(field.label)+t('需为不小于 ')+field.min+t(' 的整数。');
+          this.render();
+          return;
+        }
+        if(value!==policy[field.key])changes[field.key]=value;
       }
-      const result=await this.send('PATCH','/api/teams/'+encodeURIComponent(team.id),{policy:{budgetUnits:value},version:team.version});
-      if(result){this.policyEdit=null;await this.notify(t('预算策略已保存。'));}
+      if(draft.autoDispatch!==(policy.autoDispatch===true))changes.autoDispatch=draft.autoDispatch===true;
+      if(!Object.keys(changes).length){this.policyEdit=null;this.render();return;}
+      const result=await this.send('PATCH','/api/teams/'+encodeURIComponent(team.id),{policy:changes,version:team.version});
+      if(result){this.policyEdit=null;await this.notify(t('团队策略已保存。'));}
     });
     const cancel=this.button(t('取消'),()=>{this.policyEdit=null;this.render();});
-    box.append(input,save,cancel);
-    const note=this.node('p',t('按任务派发次数计量；0 表示只统计、不因预算暂停。'),'muted team-budget-note');
-    const wrap=this.node('div',undefined,'team-policy-edit-wrap');
-    wrap.append(box,note);
+    const actions=this.node('div',undefined,'team-policy-edit');
+    actions.append(save,cancel);
+    wrap.append(actions);
     return wrap;
   }
   /* ---- 定时运行（§12 阶段四工作项 1 的配置入口）----
@@ -1335,6 +1377,11 @@ class TeamsPanel{
     const last=teamTimeText(cfg.lastRunAt);
     if(last)bits.push(t('上次 ')+last);
     box.append(this.node('p',bits.join(' · '),'team-schedule-summary'));
+    // 最近一次没有按计划触发的原因（创建失败、放弃触发点、团队忙跳过、自动停用）：原先只写日志。
+    if(cfg.lastNotice){
+      const at=teamTimeText(cfg.lastNoticeAt);
+      box.append(this.node('p',(at?at+' · ':'')+cfg.lastNotice,'error team-schedule-notice'));
+    }
     if(cfg.lastRunId){
       const lastBtn=this.button(t('上次 Run：')+cfg.lastRunId);
       lastBtn.className='task-dep-chip';
@@ -2193,6 +2240,9 @@ class TeamRunScreen{
       this.pruneQuestionState(questions);
       body.append(this.renderQuestions(questions));
     }
+    // 未决问题达上限：成员会话里还有请求没进团队界面，明确告诉用户去哪处理。
+    const capped=detail.cappedQuestions&&typeof detail.cappedQuestions==='object'?Object.entries(detail.cappedQuestions):[];
+    for(const [taskId,count] of capped)body.append(this.node('p',t('任务 ')+taskId+t(' 还有 ')+count+t(' 个成员请求未显示：每个任务最多同时显示 3 个，回答已有问题后会自动出现，也可以到成员会话直接处理。'),'muted'));
     // Lead 动作预览（§5.2/§11）：任务列表上方展示三态（proposed/executed/
     // rejected），拒绝原因与派生任务引用从 detail 读（run 级事件不留 payload）。
     const pendingActions=detail.pendingActions;
@@ -2282,7 +2332,7 @@ class TeamRunScreen{
     if(tasks.some(task=>task.status==='stopped'&&task.outcome==='workspace_unresolvable'))parts.push(t('执行环境未就绪：按任务里的原因处理后再继续。'));
     if(tasks.some(task=>task.status==='stopped'&&task.stopReason==='工作区丢失或基线变更，任务已停靠'))parts.push(t('工作区已丢失：继续不会重建工作区，依赖它的任务会终止；请先恢复工作区，或创建修订 Run 重新执行。'));
     if(tasks.some(task=>task.status==='outcome_unknown'))parts.push(t('结果未知任务已核查，不再重发；继续可继续的分支。'));
-    if(tasks.some(task=>task.status==='failed'))parts.push(t('失败的任务不会重试，依赖它的分支会终止。'));
+    if(tasks.some(task=>task.status==='failed'))parts.push(t('失败的任务不会重试，依赖它的分支会终止；需要重跑时创建修订 Run，已完成的任务直接复用结果。'));
     return parts.join(' ')||t('继续会派发剩余可运行的任务。');
   }
   // 停靠任务引用、且当前处于下线状态的成员（去重）。
@@ -2306,22 +2356,39 @@ class TeamRunScreen{
     const status=this.detail.status;
     const stopReason=this.detail.stopReason||'';
     if((status==='outcome_unknown'||status==='waiting_input')&&(this.detail.tasks||[]).some(task=>task.status==='outcome_unknown')){
-      box.append(this.node('span',t('先打开原会话核查，再重新读取完成结果；不会重发任务。'),'muted team-resume-hint'));
-      box.append(this.button(t('核查原会话结果'),()=>this.postAction('recheck')));
+      // 只对可核查的任务给核查入口（recheck.go RecheckableTask）：主控控制回合、从未派发的
+      // 任务核查必然无结果。旧服务端不带 recheckableTaskIds 时保持原行为。
+      const recheckable=Array.isArray(this.detail.recheckableTaskIds)?this.detail.recheckableTaskIds.length>0:true;
+      if(recheckable){
+        box.append(this.node('span',t('先打开原会话核查，再重新读取完成结果；不会重发任务。'),'muted team-resume-hint'));
+        box.append(this.button(t('核查原会话结果'),()=>this.postAction('recheck')));
+      }else{
+        box.append(this.node('span',t('结果未知的任务无法自动核查：请打开原会话确认，再选择继续（不再重发）或取消。'),'muted team-resume-hint'));
+      }
     }
     if(status==='waiting_input'){
-      const hint=this.resumeHint();
-      if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
-      // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
-      for(const member of this.disabledBlockingMembers()){
-        box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+      // 目标续做已到上限（waiting.go goal_loop_capped）：Resume 必然被拒，不给「继续」，
+      // 直接说明要在团队聊天发送补充需求以启动修订 Run。
+      if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
+        box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
+      }else if(this.detail.nextAction?.reasonCode==='actions_pending'){
+        // 自动派发关闭时主控的提议等确认（waiting.go actions_pending）：在下方提议卡逐条处理，
+        // 决定后 Run 自动继续；「继续」只会再次停靠，不提供。
+        box.append(this.node('span',t('主控提议的动作等待你确认：在下方提议卡逐条批准或拒绝，处理后 Run 会自动继续。'),'muted team-resume-hint'));
+      }else{
+        const hint=this.resumeHint();
+        if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
+        // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
+        for(const member of this.disabledBlockingMembers()){
+          box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+        }
+        // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
+        const verifyFailed=stopReason.startsWith('verify_failed');
+        const resume=this.button(verifyFailed?t('重新验证'):t('继续'),async()=>{
+          await this.postAction('resume');
+        });
+        box.append(resume);
       }
-      // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
-      const verifyFailed=stopReason.startsWith('verify_failed');
-      const resume=this.button(verifyFailed?t('重新验证'):t('继续'),async()=>{
-        await this.postAction('resume');
-      });
-      box.append(resume);
     }
     if(status==='paused'){
       // 暂停态（阶段四）：同一 resume 端点恢复（契约 waiting_input|paused→200）。
@@ -2344,6 +2411,7 @@ class TeamRunScreen{
     }
     // 修订 Run（§10.2 amend）：从当前 Run detail 预填三段流对话框，任何状态
     // 都可派生修订（典型时点是终态看完结果后决定下一步）。
+    if(status==='failed')box.append(this.node('span',t('失败的任务不会自动重试：创建修订 Run 会复用已完成任务的结果，只重跑失败与未执行的部分。'),'muted team-resume-hint'));
     box.append(this.button(t('创建修订 Run'),()=>this.openAmend()));
     if(this.actionNotice)box.append(this.node('span',this.actionNotice,'team-notice'));
     if(this.actionError)box.append(this.node('span',this.actionError,'error'));
@@ -2479,8 +2547,11 @@ class TeamRunScreen{
         // 清理是用户显式触发的删除（§6.4 红线：编排器绝不自动清理）；脏区被
         // 服务端拒绝（409）时就地展示原因，改动保留。
         const cleanupButton=this.button(t('清理工作区'),()=>this.cleanupTaskWorkspace(task));
-        cleanupButton.disabled=!!(cleanup&&cleanup.busy);
+        const inUse=!TEAM_TERMINAL_RUN_STATUSES.has(this.detail.status);
+        cleanupButton.disabled=inUse||!!cleanup?.busy;
+        if(inUse)cleanupButton.title=t('Run 结束后才能清理工作区');
         actions.append(cleanupButton);
+        if(!inUse)card.append(this.node('p',t('交接改动：在原会话提交到分支，再在目标分支合并。合并前请保留此工作区。'),'muted'));
       }
     }
     if(actions.childNodes.length)card.append(actions);
@@ -2552,7 +2623,7 @@ class TeamRunScreen{
      内联错误风格落在任务卡内。 */
   async cleanupTaskWorkspace(task){
     const t=BridgeI18n.t;
-    if(!window.confirm(t('将删除该任务的独立 worktree（有未提交改动时会拒绝并保留）。确认清理？')))return;
+    if(!window.confirm(t('将删除该任务的独立 worktree 目录：有未提交改动、或提交未保存到任何分支时会拒绝并保留；分支上的提交会保留，需要时自行合并。确认清理？')))return;
     const entry=this.taskCleanup.get(task.id)||{busy:false,error:'',done:false};
     if(entry.busy)return;
     entry.busy=true;entry.error='';

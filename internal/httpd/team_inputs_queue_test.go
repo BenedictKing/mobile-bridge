@@ -240,6 +240,23 @@ func TestTeamInputsQueueSessionSendGate(t *testing.T) {
 	}
 }
 
+func TestNewIssueAcceptedFromBothTeamChatEntrances(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	const queuedID = "a6666666-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	const sendID = "a7777777-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	queued := env.postQueuedTeamInput(teamID, fmt.Sprintf(`{"id":%q,"text":"新事项 A","queueVersion":"2","teamNewIssue":true}`, queuedID))
+	sent := env.request(http.MethodPost, "/api/sessions/"+env.sessionID+"/send?host=local", fmt.Sprintf(`{"id":%q,"teamId":%q,"text":"新事项 B","mode":"send","teamQueueVersion":"2","teamNewIssue":true}`, sendID, teamID))
+	if queued.Code != http.StatusAccepted || sent.Code != http.StatusAccepted {
+		t.Fatalf("两个入口都应把新事项受理到队列: %s / %s", queued.Body.String(), sent.Body.String())
+	}
+	for _, id := range []string{queuedID, sendID} {
+		if input := env.server.TeamInputs.Get(teamID, id); input == nil || !input.NewIssue || !input.IssueRouting {
+			t.Fatalf("缺少新事项标记: %+v", input)
+		}
+	}
+}
+
 func TestTeamInputsQueueSurvivesGatewayRestart(t *testing.T) {
 	dataDir := t.TempDir()
 	env := newTeamIntegrationEnv(t, dataDir)
@@ -333,7 +350,7 @@ func TestTeamInputsQueueCrossTeamIDConflictAndRevokeRoute(t *testing.T) {
 	if response := env.request(http.MethodGet, "/api/teams/"+teamTwo+"/inputs", ""); strings.Contains(response.Body.String(), inputID) {
 		t.Fatalf("异 Team 列表不得包含输入: %s", response.Body.String())
 	}
-	if err := env.server.TeamInputs.MarkRoutingIntent(teamOne, inputID, "amend", "new-run", "lead", "fixed-parent"); err != nil {
+	if _, err := env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamOne, inputID), "amend", "new-run", "lead", "fixed-parent"); err != nil {
 		t.Fatal(err)
 	}
 	response := env.request(http.MethodPost, "/api/teams/"+teamOne+"/inputs/"+inputID+"/revoke-route",

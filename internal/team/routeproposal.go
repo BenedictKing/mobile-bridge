@@ -24,6 +24,9 @@ func (l *InputLedger) ProposeRoute(teamID, inputID, opID string, items []WorkIte
 	if input.Version != expectedVersion {
 		return nil, false, ErrVersionConflict
 	}
+	if input.ExplicitTarget || input.NewIssue {
+		return nil, false, fmt.Errorf("%w：不能改写用户指定的路由", ErrInputNotQueued)
+	}
 	if len(items) == 0 || items[0].RunID == "" || len(items[0].TaskIDs) == 0 {
 		return nil, false, errors.New("路由提案缺少工作项或目标")
 	}

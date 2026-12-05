@@ -2547,8 +2547,11 @@ class TeamRunScreen{
         // 清理是用户显式触发的删除（§6.4 红线：编排器绝不自动清理）；脏区被
         // 服务端拒绝（409）时就地展示原因，改动保留。
         const cleanupButton=this.button(t('清理工作区'),()=>this.cleanupTaskWorkspace(task));
-        cleanupButton.disabled=!!(cleanup&&cleanup.busy);
+        const inUse=!TEAM_TERMINAL_RUN_STATUSES.has(this.detail.status);
+        cleanupButton.disabled=inUse||!!cleanup?.busy;
+        if(inUse)cleanupButton.title=t('Run 结束后才能清理工作区');
         actions.append(cleanupButton);
+        if(!inUse)card.append(this.node('p',t('交接改动：在原会话提交到分支，再在目标分支合并。合并前请保留此工作区。'),'muted'));
       }
     }
     if(actions.childNodes.length)card.append(actions);

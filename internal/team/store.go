@@ -745,7 +745,10 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			// 版本绑定（阶段 5）：验证结论的工作区指纹随重建恢复。
 			verify.HeadRevision = payloadString(event.Payload, "headRevision")
 			verify.DiffHash = payloadString(event.Payload, "diffHash")
+			verify.WorkspaceID = payloadString(event.Payload, "workspaceId")
 			run.Verify = verify
+		case EventRunVerifyInvalidated:
+			run.Verify = nil
 		case EventRunCollaborationPattern:
 			if pattern := payloadString(event.Payload, "collaborationPattern"); ValidDeclaredCollaborationPattern(pattern) {
 				run.CollaborationPattern = pattern
@@ -759,18 +762,19 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			actionKey := payloadString(event.Payload, "actionKey")
 			if actionKey != "" {
 				rebuilt := Action{
-					WorkflowID:   payloadString(event.Payload, "workflowId"),
-					WorkspaceID:  payloadString(event.Payload, "workspaceId"),
-					Type:         payloadString(event.Payload, "type"),
-					SourceTaskID: payloadString(event.Payload, "sourceTaskId"),
-					Round:        payloadInt(event.Payload, "round"),
-					Member:       payloadString(event.Payload, "member"),
-					Task:         payloadString(event.Payload, "taskHead"),
-					FromTaskID:   payloadString(event.Payload, "fromTaskId"),
-					WriteLock:    payloadString(event.Payload, "writeLock"),
-					Key:          payloadString(event.Payload, "key"),
-					ActionKey:    actionKey,
-					Status:       ActionStatusProposed,
+					WorkflowID:     payloadString(event.Payload, "workflowId"),
+					WorkspaceID:    payloadString(event.Payload, "workspaceId"),
+					Type:           payloadString(event.Payload, "type"),
+					SourceTaskID:   payloadString(event.Payload, "sourceTaskId"),
+					ProposalTaskID: payloadString(event.Payload, "taskId"),
+					Round:          payloadInt(event.Payload, "round"),
+					Member:         payloadString(event.Payload, "member"),
+					Task:           payloadString(event.Payload, "taskHead"),
+					FromTaskID:     payloadString(event.Payload, "fromTaskId"),
+					WriteLock:      payloadString(event.Payload, "writeLock"),
+					Key:            payloadString(event.Payload, "key"),
+					ActionKey:      actionKey,
+					Status:         ActionStatusProposed,
 				}
 				rebuilt.DependsOn = payloadStrings(event.Payload, "dependsOn")
 				rebuilt.ReviewOf = payloadStrings(event.Payload, "reviewOf")

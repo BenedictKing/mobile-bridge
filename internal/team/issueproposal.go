@@ -158,6 +158,9 @@ func validateIssueProposal(proposal *IssueProposal, input *TeamInput, teamID str
 			segment.IssueID = issueStableID(teamID, input.ID, input.Revision, segment.NewIssueTitle)
 			linked = true
 		case IssueSegmentLink:
+			if input.NewIssue {
+				return nil, "", fmt.Errorf("第 %d 个片段不得关联旧事项：用户选择了新事项", index+1)
+			}
 			existing := issues[segment.IssueID]
 			if segment.IssueID == "" || existing == nil || existing.TeamID != teamID || segment.NewIssueTitle != "" {
 				return nil, "", fmt.Errorf("第 %d 个关联片段引用了不存在或不属于当前团队的 Issue", index+1)
@@ -541,6 +544,10 @@ func (l *InputLedger) IssueAssociationBriefing(teamID, inputID string) string {
 	builder.WriteString("原始输入全文（片段区间以此文本的 Unicode rune 索引为准）：\n")
 	builder.WriteString(input.Text)
 	builder.WriteString("\n")
+	if input.NewIssue {
+		builder.WriteString("用户明确选择了新事项。实质工作用 create 新建，信息不足用 clarify；不得用 link 关联旧事项。\n")
+		return builder.String()
+	}
 	existing := []*Issue{}
 	for _, issueID := range l.issuesOrder {
 		if issue := l.issues[issueID]; issue != nil && issue.TeamID == teamID {

@@ -20,7 +20,7 @@ func seedReferencedIssue(t *testing.T, h *actionsExecHarness, runID string) stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.MarkRoutingIntent(h.team.ID, "seed", "follow_up", runID, ConversationTaskID("seed"), ""); err != nil {
+	if _, err := ledger.MarkRoutingIntent(ledger.Get(h.team.ID, "seed"), "follow_up", runID, ConversationTaskID("seed"), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.MarkRouted(h.team.ID, "seed", "follow_up", runID, ConversationTaskID("seed")); err != nil {
@@ -82,5 +82,31 @@ func TestUnknownReferencedIssueIsIgnored(t *testing.T) {
 	}
 	if input.ReferencedIssueID != "" {
 		t.Fatalf("不存在的事项引用应被忽略: %+v", input)
+	}
+}
+
+func TestNewIssueStartsIndependentRunAndCannotLinkOldIssue(t *testing.T) {
+	h := newRouterHarness(t)
+	saveActiveAutoRun(t, h, "old", RunWaitingInput)
+	oldIssue := seedReferencedIssue(t, h, "old")
+	l := h.service.inputs
+	input, _, err := l.AcceptWithOptions(h.team.ID, "independent", "独立事项", nil, "policy", 64, InputAcceptOptions{NewIssue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.service.RoutePendingInputs(h.team.ID) != 1 {
+		t.Fatal("独立事项应直接路由，不等待已有 Run")
+	}
+	got := h.store.Run(input.ID)
+	if got == nil || got.ParentRunID != "" || findTaskIn(h.store.Run("old"), ConversationTaskID(input.ID)) != nil {
+		t.Fatalf("新事项继承了旧 Run：%+v", got)
+	}
+	replayed := LoadInputLedger("", l.journal)
+	if !replayed.Get(h.team.ID, input.ID).NewIssue {
+		t.Fatal("journal 重建后丢失新事项选择")
+	}
+	proposal := &IssueProposal{InputID: input.ID, Revision: 1, Segments: []IssueProposalSegment{{Action: IssueSegmentLink, IssueID: oldIssue, Source: "full"}}}
+	if _, _, err := replayed.ApplyIssueProposal(h.team.ID, "wrong-link", proposal); err == nil || !strings.Contains(err.Error(), "用户选择了新事项") {
+		t.Fatalf("主控不得把新事项塞回旧事项：%v", err)
 	}
 }

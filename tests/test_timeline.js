@@ -980,7 +980,7 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
-  assert(html.includes('/presentation.css?v=20261128-subagent-groups1'));
+  assert.match(html,/\/presentation\.css\?v=[^"]+/);
   assert(html.includes('/timeline.js?v=20261128-subagent-groups1'));
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
   assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);

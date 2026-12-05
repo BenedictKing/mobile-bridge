@@ -40,7 +40,7 @@ func TestTaskViewListCheckAndWorkItem(t *testing.T) {
 	if _, _, err := h.service.inputs.Accept(h.team.ID, "input-view", "需求", nil, "digest", 8); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "input-view", "follow_up", "run-live", "task-live", ""); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "input-view"), "follow_up", "run-live", "task-live", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.service.inputs.MarkRouted(h.team.ID, "input-view", "follow_up", "run-live", "task-live"); err != nil {

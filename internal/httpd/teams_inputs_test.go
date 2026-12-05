@@ -236,7 +236,7 @@ func TestTeamIssueListProjectsPersistedInputLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runID = "run-issue-evidence"
-	if err := env.server.TeamInputs.MarkRoutingIntent(teamID, input.ID, "new_task", runID, "lead", ""); err != nil {
+	if _, err := env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamID, input.ID), "new_task", runID, "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.server.TeamInputs.MarkRouted(teamID, input.ID, "new_task", runID, "lead"); err != nil {
@@ -342,7 +342,7 @@ func TestTeamIssueDeleteRejectsActiveRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runID = "run-issue-active"
-	if err := env.server.TeamInputs.MarkRoutingIntent(teamID, input.ID, "new_task", runID, "lead", ""); err != nil {
+	if _, err := env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamID, input.ID), "new_task", runID, "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.server.TeamInputs.MarkRouted(teamID, input.ID, "new_task", runID, "lead"); err != nil {
@@ -394,7 +394,7 @@ func TestTeamIssueDeleteRejectsSharedActiveRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runID = "run-issue-shared"
-	if err := env.server.TeamInputs.MarkRoutingIntent(teamID, input.ID, "new_task", runID, "lead", ""); err != nil {
+	if _, err := env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamID, input.ID), "new_task", runID, "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.server.TeamInputs.MarkRouted(teamID, input.ID, "new_task", runID, "lead"); err != nil {

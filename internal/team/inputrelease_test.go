@@ -6,12 +6,58 @@ import (
 	"testing"
 )
 
+func TestRouterDoesNotMaterializeStaleInputVersion(t *testing.T) {
+	h := newRouterHarness(t)
+	h.acceptInput(t, "revised", "请保留旧实现")
+	l := h.service.inputs
+	stale := l.Get(h.team.ID, "revised")
+	if _, _, err := l.Revise(h.team.ID, stale.ID, "edit", "请替换旧实现", nil, stale.Version); err != nil {
+		t.Fatal(err)
+	}
+	if h.service.routeOneInput(h.team, stale, false, "") || h.store.Run(stale.ID) != nil {
+		t.Fatal("旧版本不能创建 Run")
+	}
+	if h.service.RoutePendingInputs(h.team.ID) != 1 || h.store.Run(stale.ID).Goal != "请替换旧实现" {
+		t.Fatal("下一轮必须按新版路由")
+	}
+}
+
+func TestRouterPreservesExplicitChoiceWhenTargetEnds(t *testing.T) {
+	h := newRouterHarness(t)
+	saveActiveAutoRun(t, h, "selected", RunDispatching)
+	saveActiveAutoRun(t, h, "unrelated", RunWaitingInput)
+	h.acceptInput(t, "reply", "给我选中的 Run")
+	l := h.service.inputs
+	if err := l.MarkWaitingInput(l.Get(h.team.ID, "reply"), "请选择归属"); err != nil {
+		t.Fatal(err)
+	}
+	parked := l.Get(h.team.ID, "reply")
+	selected, _, err := l.Retarget(h.team.ID, parked.ID, "choose", "selected", parked.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.MarkRoutingIntent(selected, "follow_up", "selected", ConversationTaskID(selected.ID), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.Cancel("selected"); err != nil {
+		t.Fatal(err)
+	}
+	if h.service.RoutePendingInputs(h.team.ID) != 0 {
+		t.Fatal("不能自动追加到无关 Run")
+	}
+	// 只从 journal 恢复也应保留用户的选择，等待重选或取消。
+	replayed := LoadInputLedger("", l.journal).Get(h.team.ID, "reply")
+	if replayed.QueueStatus != InputWaitingInput || !replayed.ExplicitTarget || replayed.TargetRunID != "selected" || replayed.RouteStatus != "" {
+		t.Fatalf("用户选择丢失: %+v", replayed)
+	}
+}
+
 // 意图已固定为追加到 run-a，run-a 随后结束且追加任务从未落账：释放意图并改为修订。
 func TestRouterReleasesFollowUpIntentWhenTargetRunFinished(t *testing.T) {
 	h := newRouterHarness(t)
 	saveActiveAutoRun(t, h, "run-a", RunCompleted)
 	h.acceptInput(t, "in-x", "还有一点")
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "in-x", "follow_up", "run-a", ConversationTaskID("in-x"), ""); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "in-x"), "follow_up", "run-a", ConversationTaskID("in-x"), ""); err != nil {
 		t.Fatal(err)
 	}
 	// 同一轮内释放过时意图并立即重新决定（重启后路由轮询未必运行，不能等下一轮）。
@@ -33,7 +79,7 @@ func TestRouterConfirmsFollowUpAlreadyMaterializedInFinishedRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.acceptInput(t, "in-x", "还有一点")
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "in-x", "follow_up", "run-a", taskID, ""); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "in-x"), "follow_up", "run-a", taskID, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.service.RoutePendingInputs(h.team.ID)

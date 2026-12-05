@@ -325,6 +325,13 @@ main{background:var(--page);overflow:hidden}
 .goal-toggle{display:flex;align-items:center;justify-content:center;gap:5px;flex:none;min-height:38px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:transparent;color:var(--green);font-size:12px;white-space:nowrap}
 .goal-toggle svg{width:16px;height:16px;flex:none}
 .skill-pill{background:var(--soft);color:var(--green);font-size:12px;min-height:28px}
+.team-compose-route{display:flex;align-items:center;gap:8px;min-width:0;margin:0 0 6px}
+#team-compose-new-issue{flex:none;min-height:28px;padding:0 10px;border-radius:15px;background:transparent;color:var(--muted);font-size:12px}
+#team-compose-new-issue[aria-pressed=true]{background:var(--soft);color:var(--green);border-color:currentColor}
+.team-issue-reference{display:inline-flex;align-items:center;gap:2px;min-width:0;padding:0 0 0 10px;border-radius:15px;background:var(--soft);color:var(--green);font-size:12px;min-height:28px}
+.team-issue-reference>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-issue-reference>button{flex:none;min-width:28px;min-height:28px;padding:0 8px;border:0;background:none;color:inherit;font-size:15px;line-height:1}
+@media(max-width:720px){#team-compose-new-issue,.team-issue-reference>button{min-height:40px}.team-issue-reference>button{min-width:40px}}
 .composer.read-only textarea{background:var(--surface);color:var(--muted)}
 .attachment-list{display:flex;flex-wrap:wrap;gap:8px;max-height:150px;overflow:auto;padding:4px 0 8px}
 .attachment-chip{display:flex;align-items:center;gap:8px;max-width:100%;padding:8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface)}
@@ -1094,8 +1101,11 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 .team-live-selection>p{margin:5px 0;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .team-live-relation-line{display:flex;align-items:flex-start;flex-wrap:wrap;gap:4px;margin:6px 0;font-size:11px;line-height:1.6}
 .team-live-related-task{padding:3px 6px;border:1px solid var(--line);border-radius:var(--r-xs);font-size:11px;text-align:left}
-.team-live-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:9px}
-.team-live-actions .plain{min-height:36px;padding:6px 8px;font-size:11px}
+.team-live-actions{display:flex;align-items:center;flex-wrap:wrap;gap:2px 16px;margin-top:6px}
+.team-live-actions .plain{min-height:28px;padding:4px 0;font-size:11px}
+/* 选中区后紧跟 Run 级操作时，收拢两行操作之间的空白。 */
+.team-live-selection:has(>.team-live-actions){padding-bottom:2px}
+.team-live-selection+.team-live-actions{margin-top:0}
 @media(min-width:1400px){
   .team-canvas-viewport.detail-docked .team-canvas-stage{right:var(--team-canvas-detail-size)}
   .team-canvas-viewport.detail-docked .team-canvas-detail{box-shadow:none}
@@ -1104,7 +1114,7 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
   .team-canvas-current-run{max-width:104px;padding:0 6px;font-size:9px}
   .team-live-member-select{min-height:44px}
   .team-live-member-open{min-width:44px;min-height:44px}
-  .team-live-actions .plain{min-height:44px}
+  .team-live-actions .plain{min-height:40px}
 }
 @media(max-width:390px){.team-canvas-current-run{max-width:88px}}
 

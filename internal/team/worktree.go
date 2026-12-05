@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 )
 
 // TaskDiff 返回任务工作区相对基线的有界 diff（§6.4 规则 6：并行 worktree
@@ -60,9 +61,36 @@ func (s *Service) CleanupWorkspace(runID, taskID string) error {
 	if s.Workspaces == nil {
 		return ErrWorkspacesUnavailable
 	}
+	if err := s.workspaceCleanupBlock(task.WorkspaceID); err != nil {
+		return err
+	}
 	if err := s.Workspaces.Cleanup(task.WorkspaceID); err != nil {
 		s.recordWorkspaceCleanupFailed(runID, taskID, task.WorkspaceID, err)
 		return err
+	}
+	return nil
+}
+
+func (s *Service) workspaceCleanupBlock(workspaceID string) error {
+	path, _ := s.Workspaces.Resolve(workspaceID)
+	if path != "" && s.locks.Holder(path) != "" {
+		return errors.New("工作区仍在执行任务，任务结束后才能清理")
+	}
+	for _, run := range s.store.Runs() {
+		if terminalRun(run.Status) {
+			continue
+		}
+		for _, task := range run.Tasks {
+			if task.WorkspaceMode != WorkspaceIsolatedWorktree || task.WorkspaceID == "" {
+				continue
+			}
+			if task.WorkspaceID == workspaceID {
+				return errors.New("工作区仍被未结束的 Run 使用，Run 结束后才能清理")
+			}
+			if other, err := s.Workspaces.Resolve(task.WorkspaceID); err == nil && path != "" && filepath.Clean(other) == filepath.Clean(path) {
+				return errors.New("工作区仍被未结束的 Run 使用，Run 结束后才能清理")
+			}
+		}
 	}
 	return nil
 }

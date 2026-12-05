@@ -302,7 +302,8 @@ func TestVerifyGateBindsWorkspaceVersion(t *testing.T) {
 	})
 	_ = run
 	// 直调闸门执行体：不依赖 fold 时序。
-	outcome := h.service.executeVerifyCommand(h.team.ID, []string{"echo", "ok"})
+	run.VerifyCommand = []string{"echo", "ok"}
+	outcome := h.service.executeVerifyCommand(run)
 	if outcome.result.HeadRevision != "vh1" || outcome.result.DiffHash != "vd1" {
 		t.Fatalf("验证结果应携带工作区绑定: %+v", outcome.result)
 	}

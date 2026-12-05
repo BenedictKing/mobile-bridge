@@ -2187,10 +2187,26 @@ func TestTeamsTaskWorkspaceCleanup(t *testing.T) {
 	env.server.Teams.Workspaces = env.server.TeamWorkspaceRegistry
 	teamID := env.seedRunTeam(t)
 
-	// 干净 worktree：200 {ok:true}，目录被 git 删除。
-	cleanRun := env.createRun(t, teamID, `{"goal":"清理","mode":"pipeline","plan":[
-		{"id":"iso","memberId":"lead","prompt":"p","workspaceMode":"isolated_worktree","workspaceId":"wt-clean"}]}`)
+	// 固定 Run 状态；本测试只验证清理，不让派发循环抢先改变它。
+	seedCleanupRun := func(runID, status, workspaceID string) {
+		t.Helper()
+		if err := env.store.SaveRun(&team.Run{
+			ID: runID, TeamID: teamID, Status: status,
+			Tasks: []team.Task{{ID: "iso", MemberID: "lead", Status: team.TaskCompleted, WorkspaceID: workspaceID, WorkspaceMode: team.WorkspaceIsolatedWorktree}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const cleanRun = "11111111-1111-4111-8111-111111111111"
+	seedCleanupRun(cleanRun, team.RunPaused, "wt-clean")
 	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+cleanRun+"/tasks/iso/workspace/cleanup", `{}`)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "未结束的 Run") {
+		t.Fatalf("未结束的 Run 应拒绝清理: %d %s", response.Code, response.Body.String())
+	}
+	if _, err := env.server.Teams.Cancel(cleanRun); err != nil {
+		t.Fatal(err)
+	}
+	response = env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+cleanRun+"/tasks/iso/workspace/cleanup", `{}`)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"ok"`) {
 		t.Fatalf("干净清理应 200: %d %s", response.Code, response.Body.String())
 	}
@@ -2199,8 +2215,8 @@ func TestTeamsTaskWorkspaceCleanup(t *testing.T) {
 	}
 
 	// 脏 worktree：409 且落 workspace_cleanup_failed 事件。
-	dirtyRun := env.createRun(t, teamID, `{"goal":"脏区","mode":"pipeline","plan":[
-		{"id":"iso","memberId":"lead","prompt":"p","workspaceMode":"isolated_worktree","workspaceId":"wt-dirty"}]}`)
+	const dirtyRun = "22222222-2222-4222-8222-222222222222"
+	seedCleanupRun(dirtyRun, team.RunCompleted, "wt-dirty")
 	if err := os.WriteFile(filepath.Join(dirty, "a.txt"), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

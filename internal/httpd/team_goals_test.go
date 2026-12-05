@@ -26,7 +26,7 @@ func TestRunGoalReviewScopesAndIssueResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = env.server.TeamInputs.MarkRoutingIntent(teamID, input.ID, "new_task", runID, "lead", ""); err != nil {
+	if _, err = env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamID, input.ID), "new_task", runID, "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err = env.server.TeamInputs.MarkRouted(teamID, input.ID, "new_task", runID, "lead"); err != nil {
@@ -121,12 +121,12 @@ func TestRunGoalReviewScopesAndIssueResolution(t *testing.T) {
 		if acceptErr != nil {
 			t.Fatal(acceptErr)
 		}
-		_, _, acceptErr = env.server.TeamInputs.ApplyIssueProposal(teamID, "link-"+runID, &team.IssueProposal{InputID: followUp.ID, Revision: 1,
+		followUp, _, acceptErr = env.server.TeamInputs.ApplyIssueProposal(teamID, "link-"+runID, &team.IssueProposal{InputID: followUp.ID, Revision: 1,
 			Segments: []team.IssueProposalSegment{{Action: team.IssueSegmentLink, IssueID: goal.Scope.ID, SourceStart: 0, SourceEnd: len([]rune(text))}}})
 		if acceptErr != nil {
 			t.Fatal(acceptErr)
 		}
-		if acceptErr = env.server.TeamInputs.MarkRoutingIntent(teamID, followUp.ID, "follow_up", runID, "lead", ""); acceptErr != nil {
+		if _, acceptErr = env.server.TeamInputs.MarkRoutingIntent(followUp, "follow_up", runID, "lead", ""); acceptErr != nil {
 			t.Fatal(acceptErr)
 		}
 		if acceptErr = env.server.TeamInputs.MarkRouted(teamID, followUp.ID, "follow_up", runID, "lead"); acceptErr != nil {

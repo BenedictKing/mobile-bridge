@@ -293,11 +293,25 @@ func (s *Service) goalWorkspaceEvidenceError(run *Run, contract GoalContract) (s
 		return "", "", nil
 	}
 	teamRow := s.store.Team(run.TeamID)
-	if s.Fingerprints == nil || teamRow == nil || teamRow.ProjectCwd == "" {
+	if s.Fingerprints == nil || teamRow == nil {
 		return "", "", goalInvalid("无法核对检查结果所对应的当前工作区版本")
 	}
-	head, diff, err := s.Fingerprints.Fingerprint(teamRow.ProjectCwd)
-	if err != nil {
+	dir := teamRow.ProjectCwd
+	if contract.Verify.Requirement == "required" && run.Verify != nil && run.Verify.WorkspaceID != "" {
+		var err error
+		if s.Workspaces == nil {
+			return "", "", goalInvalid("无法解析验证记录对应的独立工作区")
+		}
+		dir, err = s.Workspaces.Resolve(run.Verify.WorkspaceID)
+		if err != nil {
+			return "", "", goalInvalid("无法解析验证记录对应的独立工作区")
+		}
+	}
+	if dir == "" {
+		return "", "", goalInvalid("无法核对检查结果所对应的当前工作区版本")
+	}
+	head, diff := s.verifyFingerprint(dir)
+	if diff == "" {
 		return "", "", goalInvalid("读取当前工作区版本失败，请重新验证")
 	}
 	if contract.Verify.Requirement == "required" && (run.Verify == nil || run.Verify.DiffHash != diff) {

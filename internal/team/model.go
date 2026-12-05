@@ -111,7 +111,8 @@ const (
 	// EventRunVerify 是确定性验证闸门的执行事实（§6.4.1，阶段二）：payload
 	// {exitCode, durationMs, outputHead, truncated[, reason]}，run 级事件（无
 	// taskId）；VerifyResult 随 Run 快照持久化，resume 复验后再次落账。
-	EventRunVerify = "run_verify"
+	EventRunVerify            = "run_verify"
+	EventRunVerifyInvalidated = "run_verify_invalidated"
 	// 阶段三 Lead 自动动作的事件（§5.1/§10.3）：action_proposed 是合法动作
 	// 入账事实（payload {taskId, index, actionKey, type, round, member?,
 	// taskHead?, fromTaskId?}，IdempotencyKey=actionKey）——由 actions.go 在
@@ -433,6 +434,7 @@ type VerifyResult struct {
 	// 结论只对同一工作区版本有效；空=未绑定（未装配指纹端口）。
 	HeadRevision string `json:"headRevision,omitempty"`
 	DiffHash     string `json:"diffHash,omitempty"`
+	WorkspaceID  string `json:"workspaceId,omitempty"`
 
 	extra *jsoncompat.Object
 }
@@ -559,17 +561,18 @@ type TaskResult struct {
 // 动作的幂等键（team:{t}:run:{r}:action:{sourceTaskID}:{round}:{index}）；
 // Reason 在 rejected 时非空。
 type Action struct {
-	WorkflowID   string `json:"workflowId,omitempty"`
-	WorkspaceID  string `json:"workspaceId,omitempty"`
-	Type         string `json:"type"`
-	SourceTaskID string `json:"sourceTaskId"`
-	Round        int    `json:"round"`
-	Member       string `json:"member,omitempty"`
-	Task         string `json:"task,omitempty"`
-	Phase        string `json:"phase,omitempty"`
-	FromTaskID   string `json:"fromTaskId,omitempty"`
-	WriteLock    string `json:"writeLock,omitempty"`
-	Review       *bool  `json:"review,omitempty"`
+	WorkflowID     string `json:"workflowId,omitempty"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	Type           string `json:"type"`
+	SourceTaskID   string `json:"sourceTaskId"`
+	ProposalTaskID string `json:"proposalTaskId,omitempty"`
+	Round          int    `json:"round"`
+	Member         string `json:"member,omitempty"`
+	Task           string `json:"task,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	FromTaskID     string `json:"fromTaskId,omitempty"`
+	WriteLock      string `json:"writeLock,omitempty"`
+	Review         *bool  `json:"review,omitempty"`
 	// Key 是同批次局部别名（docs/team-demand-queue-plan.md §4，阶段 2）：
 	// 供同批 dependsOn 引用；网关解析全部提案后映射到确定性派生任务 ID。
 	// 空=不参与同批依赖。
@@ -696,6 +699,7 @@ var runKnownFields = map[string]bool{
 
 var verifyResultKnownFields = map[string]bool{
 	"exitCode": true, "outputHead": true, "truncated": true, "finishedAt": true,
+	"headRevision": true, "diffHash": true, "workspaceId": true,
 }
 
 var taskKnownFields = map[string]bool{
@@ -974,6 +978,9 @@ func (a *Action) jsonObject() *jsoncompat.Object {
 	object := jsoncompat.NewObject()
 	object.Set("type", a.Type)
 	object.Set("sourceTaskId", a.SourceTaskID)
+	if a.ProposalTaskID != "" {
+		object.Set("proposalTaskId", a.ProposalTaskID)
+	}
 	object.Set("round", jsoncompat.Num(a.Round))
 	if a.Member != "" {
 		object.Set("member", a.Member)
@@ -1413,6 +1420,9 @@ func (v *VerifyResult) jsonObject() *jsoncompat.Object {
 	}
 	if v.DiffHash != "" {
 		object.Set("diffHash", v.DiffHash)
+	}
+	if v.WorkspaceID != "" {
+		object.Set("workspaceId", v.WorkspaceID)
 	}
 	mergeExtras(object, v.extra)
 	return object

@@ -201,7 +201,7 @@ func TestRouterResumesRoutingAfterRestart(t *testing.T) {
 	h.service.SetInputs(ledger)
 	h.acceptInput(t, "in-crash", "崩溃前接受的输入")
 	// 只落意图（模拟在 intent 与创建之间的崩溃）。
-	if err := ledger.MarkRoutingIntent(h.team.ID, "in-crash", "new_task", "in-crash", "lead", ""); err != nil {
+	if _, err := ledger.MarkRoutingIntent(ledger.Get(h.team.ID, "in-crash"), "new_task", "in-crash", "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	inputJournal.Close()
@@ -253,7 +253,7 @@ func TestRouterReusesPersistedFollowUpIntentWhenActiveRunsChange(t *testing.T) {
 	h.acceptInput(t, "in-original", "原始任务")
 	h.service.RoutePendingInputs(h.team.ID)
 	h.acceptInput(t, "in-fixed", "固定追加目标")
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "in-fixed", "follow_up", "in-original", ConversationTaskID("in-fixed"), ""); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "in-fixed"), "follow_up", "in-original", ConversationTaskID("in-fixed"), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.SaveRun(&Run{ID: "run-other", TeamID: h.team.ID, Goal: "其他活跃 Run", Mode: ModeSingle,
@@ -281,7 +281,7 @@ func TestRouterKeepsPersistedAmendParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.acceptInput(t, "run-amend", "修订")
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "run-amend", "amend", "run-amend", "lead", "run-parent"); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "run-amend"), "amend", "run-amend", "lead", "run-parent"); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.SaveRun(&Run{ID: "run-newer-terminal", TeamID: h.team.ID, Goal: "更新的历史", Mode: ModeSingle,
@@ -300,7 +300,7 @@ func TestRouterKeepsPersistedAmendParent(t *testing.T) {
 func TestRouterReconnectsCreatedRunBeforeConfirmation(t *testing.T) {
 	h := newRouterHarness(t)
 	h.acceptInput(t, "in-after-create", "创建后崩溃")
-	if err := h.service.inputs.MarkRoutingIntent(h.team.ID, "in-after-create", "new_task", "in-after-create", "lead", ""); err != nil {
+	if _, err := h.service.inputs.MarkRoutingIntent(h.service.inputs.Get(h.team.ID, "in-after-create"), "new_task", "in-after-create", "lead", ""); err != nil {
 		t.Fatal(err)
 	}
 	input := h.service.inputs.Get(h.team.ID, "in-after-create")

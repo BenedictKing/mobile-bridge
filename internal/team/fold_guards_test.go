@@ -39,13 +39,18 @@ func TestRejectedPreviewsLetRunFinish(t *testing.T) {
 	h := newDispatchHarness(t)
 	run := h.createAutoPlanRun(t)
 	submissionID, sentText := h.waitForSubmission(t, "s-lead", "lead 任务")
-	h.completeSubmission("s-lead", submissionID, sentText, leadActionReply(validDelegateInner))
+	h.completeSubmission("s-lead", submissionID, sentText, "尚未实施，请批准后再执行。\n"+leadActionReply(validDelegateInner))
 	waitFor(t, "停靠等确认", func() bool { return h.store.Run(run.ID).Status == RunWaitingInput })
 	key := h.store.Run(run.ID).PendingActions[0].ActionKey
 	if _, err := h.service.DecideAction(run.ID, key, false, "不需要"); err != nil {
 		t.Fatalf("拒绝失败: %v", err)
 	}
 	waitFor(t, "拒绝后收尾", func() bool { return terminalRun(h.store.Run(run.ID).Status) })
+	finished := h.store.Run(run.ID)
+	outcome := h.service.GoalOutcome(finished, RunGoalScope(finished))
+	if outcome.CanConfirm || outcome.Result != nil || !strings.Contains(outcome.Reason, "派发提议未执行") {
+		t.Fatalf("未执行的派发提议不是可验收结果：%+v", outcome)
+	}
 }
 
 // 闸门结果在执行态落账（暂停续跑窗口里结算，或停靠后追加任务又跑完）：未通过

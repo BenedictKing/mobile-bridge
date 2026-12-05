@@ -1866,8 +1866,8 @@ func registerTeamWorkspace(t *testing.T, env *teamIntegrationEnv, id, path strin
 	}
 }
 
-// writeVerifyMakefile 在 dir 写出以 exitCode 收口的 Makefile check 目标（闸门
-// 命令 make check 的 Dir 是 Lead 会话 cwd）。注意：本机 GNU Make 3.81 把失败
+// writeVerifyMakefile 在验证目录写出以 exitCode 收口的 Makefile check 目标。
+// 注意：本机 GNU Make 3.81 把失败
 // recipe 映射为 make 退出码 2（实测 @exit 7 → shell $? = 2，.POSIX 亦然），
 // 退出码断言按机器实测的 2 记——「退出码 7」无法经 make 的状态码透出。
 func writeVerifyMakefile(t *testing.T, dir string, exitCode int) {
@@ -3064,12 +3064,13 @@ func TestTeamIntegration2EventStreamPhase2Rows(t *testing.T) {
 	worktree, _ := newTeamWorktreeFixture(t)
 	dataDir := t.TempDir()
 	env := newTeamIntegrationEnv(t, dataDir)
-	sessionC := env.createMemberSession(t, "c-sess", "闸门负责人") // lead：Makefile 落在其 cwd
+	env.server.Teams.Fingerprints = NewGitFingerprinter()
+	sessionC := env.createMemberSession(t, "c-sess", "闸门负责人")
 	sessionWT := env.createMemberSessionIn(t, "wt-sess", worktree, "工作区会话")
 	teamID := env.createTeamWithMembers(t, `[{"id":"c","sessionId":"`+sessionC+
 		`","role":"lead"},{"id":"wt","sessionId":"`+sessionWT+`","role":"member"}]`)
 	registerTeamWorkspace(t, env, "wt-gate", worktree)
-	writeVerifyMakefile(t, dataDir, 7)
+	writeVerifyMakefile(t, worktree, 7)
 	runID := env.createRun(t, teamID, `{"goal":"事件流阶段二","mode":"pipeline","verifyCommand":["make","check"],"plan":[
 		{"id":"iso","memberId":"wt","prompt":"事件流工作区任务 GATE-WT WRITEFILE","writeLock":"exclusive","workspaceMode":"isolated_worktree","workspaceId":"wt-gate"}]}`)
 	if !env.drive(t, teamIntegrationWait, func() bool {
@@ -3123,7 +3124,7 @@ func TestTeamIntegration2EventStreamPhase2Rows(t *testing.T) {
 
 	// 修复闸门 → resume：增量帧携带第二次 run_verify（exitCode=0）与
 	// run_completed，meta 状态翻 completed。
-	writeVerifyMakefile(t, dataDir, 0)
+	writeVerifyMakefile(t, worktree, 0)
 	if resume := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+runID+"/resume", `{}`); resume.Code != http.StatusOK {
 		t.Fatalf("resume 失败: %d %s", resume.Code, resume.Body.String())
 	}
@@ -3151,7 +3152,7 @@ func TestTeamIntegration2EventStreamPhase2Rows(t *testing.T) {
 		switch object["type"] {
 		case team.EventRunVerify:
 			if payload, isMap := object["payload"].(map[string]any); isMap &&
-				fmt.Sprint(payload["exitCode"]) == "0" {
+				fmt.Sprint(payload["exitCode"]) == "0" && payload["workspaceId"] == "wt-gate" {
 				sawVerifyPass = true
 			}
 		case team.EventRunCompleted:

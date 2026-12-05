@@ -16,6 +16,7 @@ function teamSubmissionFields(teamID){
   if(teamQueueModeEnabled(teamID))fields.teamQueueVersion='2';
   const reference=teamIssueReference(teamID);
   if(reference)fields.teamIssueId=reference.id;
+  if(teamNewIssues.has(teamID))fields.teamNewIssue=true;
   return fields;
 }
 
@@ -23,10 +24,12 @@ function teamSubmissionFields(teamID){
 // 优先关联该事项、路由优先续接它的 Run（inputroute.go referencedIssueRoute）。
 // 按团队保存；发送成功、删除事项或手动移除时清除。
 const teamIssueReferences=new Map();
+const teamNewIssues=new Set();
 let teamIssueReferenceTeam=null;
 function teamIssueReference(teamID){return teamID?teamIssueReferences.get(teamID)||null:null;}
 function setTeamIssueReference(teamID,issue){
   if(!teamID||!issue?.id)return;
+  teamNewIssues.delete(teamID);
   teamIssueReferences.set(teamID,{id:issue.id,title:String(issue.title||'')});
   renderTeamIssueReference();
 }
@@ -36,21 +39,44 @@ function clearTeamIssueReference(teamID,issueID){
   teamIssueReferences.delete(teamID);
   renderTeamIssueReference();
 }
+function setTeamNewIssue(teamID,selected){
+  if(!teamID)return;
+  if(selected){
+    teamIssueReferences.delete(teamID);
+    teamNewIssues.add(teamID);
+  }else teamNewIssues.delete(teamID);
+  renderTeamIssueReference();
+}
+function confirmTeamInputDestination(payload){
+  if(payload.teamNewIssue)setTeamNewIssue(payload.teamId,false);
+  if(payload.teamIssueId)clearTeamIssueReference(payload.teamId,payload.teamIssueId);
+}
 function showTeamIssueReference(teamID){teamIssueReferenceTeam=teamID||null;renderTeamIssueReference();}
 function renderTeamIssueReference(){
   if(typeof document==='undefined'||typeof document.getElementById!=='function')return;
   const anchor=document.getElementById('skill-pills');if(!anchor?.parentNode)return;
-  let chip=document.getElementById('team-issue-reference');
-  const reference=teamIssueReference(teamIssueReferenceTeam);
-  if(!reference){chip?.remove();return;}
+  let row=document.getElementById('team-compose-route');
+  const teamID=teamIssueReferenceTeam;
+  if(!teamID){row?.remove();return;}
   const t=value=>typeof BridgeI18n!=='undefined'?BridgeI18n.t(value):value;
-  if(!chip){chip=document.createElement('div');chip.id='team-issue-reference';chip.className='team-issue-reference';anchor.parentNode.insertBefore(chip,anchor);}
+  if(!row){row=document.createElement('div');row.id='team-compose-route';row.className='team-compose-route';anchor.parentNode.insertBefore(row,anchor);}
+  let toggle=document.getElementById('team-compose-new-issue');
+  if(!toggle){
+    toggle=document.createElement('button');toggle.id='team-compose-new-issue';toggle.type='button';
+    toggle.textContent=t('新事项');toggle.title=t('这条消息将开启独立 Run');
+    toggle.addEventListener('click',()=>setTeamNewIssue(teamIssueReferenceTeam,!teamNewIssues.has(teamIssueReferenceTeam)));
+    row.append(toggle);
+  }
+  toggle.setAttribute('aria-pressed',String(teamNewIssues.has(teamID)));
+  let chip=document.getElementById('team-issue-reference');
+  const reference=teamIssueReference(teamID);
+  if(!reference){chip?.remove();return;}
+  if(!chip){chip=document.createElement('div');chip.id='team-issue-reference';chip.className='team-issue-reference';row.append(chip);}
   const label=document.createElement('span');
   label.textContent=t('引用事项')+' · '+(reference.title||reference.id.slice(0,8));
   label.title=t('主控会优先把这条消息当作对该事项的回复');
   const remove=document.createElement('button');
   remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',t('移除事项引用'));
-  const teamID=teamIssueReferenceTeam;
   remove.addEventListener('click',()=>clearTeamIssueReference(teamID));
   chip.replaceChildren(label,remove);
 }
@@ -869,4 +895,4 @@ class TeamSettingsDialog{
     finally{this.busy=false;this.render();}
   }
 }
-if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamIssueReference,setTeamIssueReference,clearTeamIssueReference,showTeamIssueReference,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};
+if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamIssueReference,setTeamIssueReference,clearTeamIssueReference,setTeamNewIssue,confirmTeamInputDestination,showTeamIssueReference,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};

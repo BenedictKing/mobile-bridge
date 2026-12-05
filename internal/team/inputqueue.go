@@ -173,12 +173,12 @@ type TeamInput struct {
 	// WaitingReason 是 waiting_input 停靠的原因（阶段 2：多活跃 Run、Run 收
 	// 集中等），UI/API 据此提示下一步。
 	WaitingReason string `json:"waitingReason,omitempty"`
-	// ExplicitTarget 只用于尚无路由意图的输入；一旦意图落账，重泵始终使用
-	// 持久化的 RouteStatus/TargetRunID/TargetTaskID/ParentRunID，不再重新规划。
+	// ExplicitTarget 区分用户选中的归属与路由器选中的归属；自动释放意图不得撤销前者。
 	ExplicitTarget bool `json:"explicitTarget,omitempty"`
 	// ReferencedIssueID 是用户发送时在界面上选中的事项（输入框里的引用）：主控
 	// 归类优先关联它，路由优先续接它的 Run。仅是倾向提示，不改变校验规则。
 	ReferencedIssueID string          `json:"referencedIssueId,omitempty"`
+	NewIssue          bool            `json:"newIssue,omitempty"`
 	Revisions         []InputRevision `json:"revisions,omitempty"`
 	UpdatedAt         time.Time       `json:"updatedAt"`
 }
@@ -373,7 +373,10 @@ type InputAcceptOptions struct {
 	PlanningVersion int
 	// ReferencedIssueID 为用户在输入框引用的事项；不属于本团队或已删除时忽略。
 	ReferencedIssueID string
+	NewIssue          bool
 }
+
+var ErrConflictingIssueIntent = errors.New("新事项不能同时引用已有事项")
 
 func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachments []string, policyDigest string, capacity int, options InputAcceptOptions) (*TeamInput, bool, error) {
 	intent, issueRouting := options.Intent, options.IssueRouting
@@ -383,7 +386,10 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 	if intent != "" && intent != InputIntentTask {
 		return nil, false, errors.New("输入 intent 仅支持 task 或留空")
 	}
-	issueRouting = issueRouting || intent == InputIntentTask || options.PlanningVersion == 1
+	if options.NewIssue && options.ReferencedIssueID != "" {
+		return nil, false, ErrConflictingIssueIntent
+	}
+	issueRouting = issueRouting || intent == InputIntentTask || options.PlanningVersion == 1 || options.NewIssue
 	if teamID == "" || inputID == "" {
 		return nil, false, errors.New("输入受理缺少团队或消息标识")
 	}
@@ -394,7 +400,7 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 		return nil, false, ErrNotFound
 	}
 	if existing := l.inputs[inputID]; existing != nil {
-		if existing.TeamID != teamID || existing.ContentHash != hash || existing.Intent != intent || existing.PlanningVersion != options.PlanningVersion {
+		if existing.TeamID != teamID || existing.ContentHash != hash || existing.Intent != intent || existing.PlanningVersion != options.PlanningVersion || existing.NewIssue != options.NewIssue {
 			return nil, false, ErrInputContentMismatch
 		}
 		return existing.Clone(), true, nil
@@ -421,6 +427,7 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 		AssociationStatus: associationStatus,
 		IssueRouting:      issueRouting,
 		ReferencedIssueID: referencedIssueID,
+		NewIssue:          options.NewIssue,
 		PolicyDigest:      policyDigest, Version: 1,
 		Revisions: []InputRevision{{
 			Revision: 1, Text: text, AttachmentIDs: append([]string(nil), attachments...),
@@ -446,6 +453,9 @@ func (l *InputLedger) AcceptWithOptions(teamID, inputID, text string, attachment
 	}
 	if referencedIssueID != "" {
 		event.Payload["referencedIssueId"] = referencedIssueID
+	}
+	if options.NewIssue {
+		event.Payload["newIssue"] = true
 	}
 	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":accept"
 	if err := l.commitLocked(event, func() {
@@ -611,7 +621,7 @@ func (l *InputLedger) Retarget(teamID, inputID, opID, targetRunID string, expect
 	if targetRunID == "" {
 		return nil, false, fmt.Errorf("%w：缺少目标 Run", ErrNotFound)
 	}
-	if !waitingWithoutIntent(input) {
+	if !waitingWithoutIntent(input) || input.NewIssue {
 		return nil, false, fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
 	}
 	if input.Version != expectedVersion {
@@ -760,31 +770,32 @@ func (l *InputLedger) PurgeTeam(teamID string) error {
 
 // MarkRoutingIntent 落完整路由意图（queued → routing）。routing/waiting_input
 // 中已有意图只允许完整字段一致的重放；改派必须先显式撤销旧意图。
-func (l *InputLedger) MarkRoutingIntent(teamID, inputID, kind, targetRunID, targetTaskID, parentRunID string, sourceTaskIDs ...string) error {
+func (l *InputLedger) MarkRoutingIntent(snapshot *TeamInput, kind, targetRunID, targetTaskID, parentRunID string, sourceTaskIDs ...string) (*TeamInput, error) {
 	sourceTaskID := ""
 	if len(sourceTaskIDs) > 0 {
 		sourceTaskID = sourceTaskIDs[0]
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	input := l.inputs[inputID]
-	if input == nil || input.TeamID != teamID {
-		return ErrNotFound
+	input, err := l.routingInputLocked(snapshot)
+	if err != nil {
+		return nil, err
 	}
+	teamID, inputID := input.TeamID, input.ID
 	switch kind {
 	case "new_task", "follow_up", "amend", "planned":
 	default:
-		return errors.New("未知路由种类：" + kind)
+		return nil, errors.New("未知路由种类：" + kind)
 	}
 	if (input.QueueStatus == InputRouting || input.QueueStatus == InputWaitingInput) && input.RouteStatus != "" {
 		if input.RouteStatus == kind && input.TargetRunID == targetRunID &&
 			input.TargetTaskID == targetTaskID && input.ParentRunID == parentRunID && input.SourceTaskID == sourceTaskID {
-			return nil
+			return input.Clone(), nil
 		}
-		return errors.New("输入已有不同的路由意图，请先撤销原意图")
+		return nil, errors.New("输入已有不同的路由意图，请先撤销原意图")
 	}
 	if input.QueueStatus != InputQueued && input.QueueStatus != InputWaitingInput && input.QueueStatus != InputRouting {
-		return fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
+		return nil, fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
 	}
 	event := newEvent("", EventInputRouteIntent, "router", map[string]any{
 		"inputId": inputID, "teamId": teamID, "routeKind": kind,
@@ -792,9 +803,23 @@ func (l *InputLedger) MarkRoutingIntent(teamID, inputID, kind, targetRunID, targ
 		"parentRunId": parentRunID, "sourceTaskId": sourceTaskID,
 	})
 	event.IdempotencyKey = "team:" + teamID + ":input:" + inputID + ":intent:" + kind + ":" + targetRunID
-	return l.commitLocked(event, func() {
+	if err := l.commitLocked(event, func() {
 		l.applyInputEvent(event)
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return input.Clone(), nil
+}
+
+func (l *InputLedger) routingInputLocked(snapshot *TeamInput) (*TeamInput, error) {
+	input := l.inputs[snapshot.ID]
+	if input == nil || input.TeamID != snapshot.TeamID {
+		return nil, ErrNotFound
+	}
+	if input.Version != snapshot.Version {
+		return nil, ErrVersionConflict
+	}
+	return input, nil
 }
 
 // RevokeRoutingIntent 显式撤销未落成的路由意图，使输入回到 queued 重新规划。
@@ -830,13 +855,14 @@ func (l *InputLedger) RevokeRoutingIntent(teamID, inputID, opID string, expected
 // ReleaseRoutingIntent 由路由器在意图无法落成且没有任何副作用时释放意图：输入回到
 // 无意图的 waiting_input（保留 reason 供展示），下一轮按当前 Run 状态重新决定归属，
 // 用户也可取消或改选归属。避免目标 Run 已结束后输入按旧意图永久重试。
-func (l *InputLedger) ReleaseRoutingIntent(teamID, inputID, reason string) error {
+func (l *InputLedger) ReleaseRoutingIntent(snapshot *TeamInput, reason string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	input := l.inputs[inputID]
-	if input == nil || input.TeamID != teamID {
-		return ErrNotFound
+	input, err := l.routingInputLocked(snapshot)
+	if err != nil {
+		return err
 	}
+	teamID, inputID := input.TeamID, input.ID
 	if input.QueueStatus != InputRouting && input.QueueStatus != InputWaitingInput || input.RouteStatus == "" {
 		return nil
 	}
@@ -845,6 +871,14 @@ func (l *InputLedger) ReleaseRoutingIntent(teamID, inputID, reason string) error
 		"routeKind": input.RouteStatus, "targetRunId": input.TargetRunID,
 		"targetTaskId": input.TargetTaskID, "parentRunId": input.ParentRunID,
 	})
+	if input.ExplicitTarget {
+		targetRunID := input.TargetRunID
+		if input.RouteStatus == "amend" {
+			targetRunID = input.ParentRunID
+		}
+		event.Payload["selectedRunId"] = targetRunID
+		event.Payload["selectedTaskId"] = input.SourceTaskID
+	}
 	event.IdempotencyKey = fmt.Sprintf("team:%s:input:%s:release-intent:%d", teamID, inputID, input.Version)
 	return l.commitLocked(event, func() { l.applyInputEvent(event) })
 }
@@ -926,13 +960,14 @@ func (l *InputLedger) commitTwoLocked(first, second *Event, apply func()) error 
 
 // MarkWaitingInput 停靠等待用户（queued/routing → waiting_input）：reason 记
 // 账供 UI/API 提示。同因重放幂等跳过；原因变化时更新。
-func (l *InputLedger) MarkWaitingInput(teamID, inputID, reason string) error {
+func (l *InputLedger) MarkWaitingInput(snapshot *TeamInput, reason string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	input := l.inputs[inputID]
-	if input == nil || input.TeamID != teamID {
-		return ErrNotFound
+	input, err := l.routingInputLocked(snapshot)
+	if err != nil {
+		return err
 	}
+	teamID, inputID := input.TeamID, input.ID
 	if input.QueueStatus == InputWaitingInput && input.WaitingReason == reason {
 		return nil
 	}
@@ -1104,6 +1139,7 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 			AssociationStatus: IssueAssociationUnclassified,
 			IssueRouting:      payloadBool(event.Payload, "issueRouting"),
 			ReferencedIssueID: payloadString(event.Payload, "referencedIssueId"),
+			NewIssue:          payloadBool(event.Payload, "newIssue"),
 			PolicyDigest:      payloadString(event.Payload, "policyDigest"), Version: 1,
 			Revisions: []InputRevision{{
 				Revision: 1, Text: text, AttachmentIDs: attachments,
@@ -1264,11 +1300,11 @@ func (l *InputLedger) applyInputEvent(event *Event) {
 		}
 		input.QueueStatus = InputQueued
 		input.RouteStatus = ""
-		input.TargetRunID = ""
-		input.TargetTaskID = ""
+		input.TargetRunID = payloadString(event.Payload, "selectedRunId")
+		input.TargetTaskID = payloadString(event.Payload, "selectedTaskId")
 		input.SourceTaskID = ""
 		input.ParentRunID = ""
-		input.ExplicitTarget = false
+		input.ExplicitTarget = input.TargetRunID != ""
 		input.WorkItems = nil
 		input.WorkItemIDs = nil
 		input.WaitingReason = ""

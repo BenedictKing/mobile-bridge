@@ -14,7 +14,71 @@ function teamQueueModeEnabled(teamID){
 function teamSubmissionFields(teamID){
   const fields={teamMode:'team',teamId:teamID,teamIssueRoutingVersion:'2'};
   if(teamQueueModeEnabled(teamID))fields.teamQueueVersion='2';
+  const reference=teamIssueReference(teamID);
+  if(reference)fields.teamIssueId=reference.id;
+  if(teamNewIssues.has(teamID))fields.teamNewIssue=true;
   return fields;
+}
+
+// 输入框里的事项引用：在画布选中事项时设置，随团队消息带上 teamIssueId——主控归类
+// 优先关联该事项、路由优先续接它的 Run（inputroute.go referencedIssueRoute）。
+// 按团队保存；发送成功、删除事项或手动移除时清除。
+const teamIssueReferences=new Map();
+const teamNewIssues=new Set();
+let teamIssueReferenceTeam=null;
+function teamIssueReference(teamID){return teamID?teamIssueReferences.get(teamID)||null:null;}
+function setTeamIssueReference(teamID,issue){
+  if(!teamID||!issue?.id)return;
+  teamNewIssues.delete(teamID);
+  teamIssueReferences.set(teamID,{id:issue.id,title:String(issue.title||'')});
+  renderTeamIssueReference();
+}
+function clearTeamIssueReference(teamID,issueID){
+  const reference=teamIssueReference(teamID);
+  if(!reference||issueID&&reference.id!==issueID)return;
+  teamIssueReferences.delete(teamID);
+  renderTeamIssueReference();
+}
+function setTeamNewIssue(teamID,selected){
+  if(!teamID)return;
+  if(selected){
+    teamIssueReferences.delete(teamID);
+    teamNewIssues.add(teamID);
+  }else teamNewIssues.delete(teamID);
+  renderTeamIssueReference();
+}
+function confirmTeamInputDestination(payload){
+  if(payload.teamNewIssue)setTeamNewIssue(payload.teamId,false);
+  if(payload.teamIssueId)clearTeamIssueReference(payload.teamId,payload.teamIssueId);
+}
+function showTeamIssueReference(teamID){teamIssueReferenceTeam=teamID||null;renderTeamIssueReference();}
+function renderTeamIssueReference(){
+  if(typeof document==='undefined'||typeof document.getElementById!=='function')return;
+  const anchor=document.getElementById('skill-pills');if(!anchor?.parentNode)return;
+  let row=document.getElementById('team-compose-route');
+  const teamID=teamIssueReferenceTeam;
+  if(!teamID){row?.remove();return;}
+  const t=value=>typeof BridgeI18n!=='undefined'?BridgeI18n.t(value):value;
+  if(!row){row=document.createElement('div');row.id='team-compose-route';row.className='team-compose-route';anchor.parentNode.insertBefore(row,anchor);}
+  let toggle=document.getElementById('team-compose-new-issue');
+  if(!toggle){
+    toggle=document.createElement('button');toggle.id='team-compose-new-issue';toggle.type='button';
+    toggle.textContent=t('新事项');toggle.title=t('这条消息将开启独立 Run');
+    toggle.addEventListener('click',()=>setTeamNewIssue(teamIssueReferenceTeam,!teamNewIssues.has(teamIssueReferenceTeam)));
+    row.append(toggle);
+  }
+  toggle.setAttribute('aria-pressed',String(teamNewIssues.has(teamID)));
+  let chip=document.getElementById('team-issue-reference');
+  const reference=teamIssueReference(teamID);
+  if(!reference){chip?.remove();return;}
+  if(!chip){chip=document.createElement('div');chip.id='team-issue-reference';chip.className='team-issue-reference';row.append(chip);}
+  const label=document.createElement('span');
+  label.textContent=t('引用事项')+' · '+(reference.title||reference.id.slice(0,8));
+  label.title=t('主控会优先把这条消息当作对该事项的回复');
+  const remove=document.createElement('button');
+  remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',t('移除事项引用'));
+  remove.addEventListener('click',()=>clearTeamIssueReference(teamID));
+  chip.replaceChildren(label,remove);
 }
 
 // 输入队列状态词条（queueStatus → 展示文案）。
@@ -355,8 +419,13 @@ class TeamChatController{
           retarget:runId=>this.queueAction(input,'retarget',{runId}),
           cancel:()=>this.queueAction(input,'cancel'),
         }));
+      }else if(status==='waiting_input'&&!input.routeStatus){
+        // 尚未确定归属的停靠（显式计划、预算等）：尚未派发，可直接取消。
+        const actions=this.node('div',undefined,'team-queue-actions');
+        actions.append(this.button(t_safe('取消这条消息'),()=>this.queueAction(input,'cancel')));
+        row.append(actions);
       }else if(status==='waiting_input'||status==='routing'){
-        row.append(this.node('p',t_safe('已进入路由，排队操作不可用；运行中的修订请发送新消息。'),'team-queue-reason'));
+        row.append(this.node('p',t_safe('已确定归属，目标 Run 可以接收后会自动续接。'),'team-queue-reason'));
       }
       list.append(row);
     }
@@ -372,6 +441,7 @@ class TeamChatController{
     this.current=team||null;this.team=team||null;this.run=null;this.compact=false;this.generation++;
     this.refreshError='';this.queue=null;this.queueError='';this.queueExpanded=false;
     this.render();if(this.current){this.refreshRun(true);this.refreshQueue();}
+    showTeamIssueReference(this.current?.id);
   }
   close(){this.open(null);}
   openSettings(){if(this.current)new TeamSettingsDialog({request:this.request,onChange:team=>{this.onChange&&this.onChange(team);},onCompactLead:this.onCompactLead,onResetLead:this.onResetLead}).open(this.current);}
@@ -812,6 +882,9 @@ class TeamSettingsDialog{
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members',{method:'POST',body:{id,agent,role,name,version:this.team.version}}));
   }
   async removeMember(memberID){
+    // 移除前确认：成员会话本身保留，但团队不再派活给它；团队仍有未结束的 Run 时服务端会拒绝。
+    const member=(this.team.members||[]).find(row=>row.id===memberID);
+    if(!window.confirm(t_safe('移除成员后团队不再派活给它（成员会话本身保留，可重新添加）。确认移除？')+'\n'+(member?.name||memberID)))return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID)+'?version='+this.team.version,{method:'DELETE'}));
   }
   async mutate(operation){
@@ -822,4 +895,4 @@ class TeamSettingsDialog{
     finally{this.busy=false;this.render();}
   }
 }
-if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};
+if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamIssueReference,setTeamIssueReference,clearTeamIssueReference,setTeamNewIssue,confirmTeamInputDestination,showTeamIssueReference,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};

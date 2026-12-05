@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,7 @@ type Service struct {
 	Fingerprints WorkspaceFingerprinter
 	routingOnce  sync.Once
 	routingWake  chan struct{}
+	inputRouteMu sync.Mutex
 
 	// OnEvent 在每条 journal 事件成功落账后被调用（httpd 装配侧接
 	// EventFeed.Add，把事实投影到事件流）。nil 表示无人订阅。
@@ -3226,6 +3228,7 @@ func (s *Service) settleLeadTaskLocked(state *runState, dispatch *taskDispatch, 
 			}
 			for i := range actions {
 				action := actions[i]
+				action.ProposalTaskID = dispatch.taskID
 				if cappedReason != "" {
 					action.Status, action.Reason = ActionStatusRejected, cappedReason
 				}
@@ -3759,9 +3762,22 @@ func (s *Service) commitRun(runID string, mutate func(run *Run) ([]*Event, bool)
 		if run == nil {
 			return fmt.Errorf("%w: run=%s", ErrNotFound, runID)
 		}
+		hadVerify := run.Verify != nil && !terminalRun(run.Status)
+		var checkedTasks []verificationTask
+		if hadVerify {
+			checkedTasks = verificationTasks(run.Tasks)
+		}
 		events, changed := mutate(run)
 		if !changed && len(events) == 0 {
 			return nil
+		}
+		if hadVerify && (run.Verify == nil || !slices.Equal(checkedTasks, verificationTasks(run.Tasks))) {
+			run.Verify = nil
+			if !slices.ContainsFunc(events, func(event *Event) bool {
+				return event.Type == EventGoalPlanning && payloadBool(event.Payload, "verifyCleared")
+			}) {
+				events = append(events, newEvent(runID, EventRunVerifyInvalidated, "runner", nil))
+			}
 		}
 		for _, event := range events {
 			if err := s.journal.Append(event); err != nil {
