@@ -548,7 +548,9 @@ func ComputerUseApproval(params *jsoncompat.Object) *jsoncompat.Object {
 }
 
 // AsyncRequests mirrors async_requests: unanswered agent questions on the
-// last in-flight turn become bridge input requests.
+// last completed turn become bridge input requests. Async questions do not
+// block the agent, so they stay hidden while the turn is still running and
+// only surface once it has finished without an answer.
 func AsyncRequests(state *jsoncompat.Object) *jsoncompat.Array {
 	result := &jsoncompat.Array{}
 	turns := OrderedTurns(state)
@@ -558,7 +560,7 @@ func AsyncRequests(state *jsoncompat.Object) *jsoncompat.Array {
 			continue
 		}
 		status, _ := turn.MustGet("status").(string)
-		if status != "inProgress" && status != "completed" {
+		if status != "completed" {
 			continue
 		}
 		items := ItemsArray(getDefault(turn, "items", &jsoncompat.Array{}))

@@ -120,7 +120,7 @@ func pendingQuestion(state *jsoncompat.Object) (*jsoncompat.Object, string, *jso
 }
 
 func TestAsyncQuestionRespondUsesDesktopEnvelopeAndCorrectTurnOperation(t *testing.T) {
-	for _, scenario := range []struct{ status, method string }{{"inProgress", "thread-follower-steer-turn"}, {"completed", "thread-follower-start-turn"}} {
+	for _, scenario := range []struct{ status, method string }{{"completed", "thread-follower-start-turn"}} {
 		t.Run(scenario.status, func(t *testing.T) {
 			bridge, owner, state := replyTestBridge(t, scenario.status)
 			pending, requestID, response := pendingQuestion(state)
@@ -161,7 +161,7 @@ func TestAsyncQuestionRespondUsesDesktopEnvelopeAndCorrectTurnOperation(t *testi
 }
 
 func TestAsyncQuestionRejectsInvalidExpiredAndUnsupportedReplies(t *testing.T) {
-	bridge, owner, state := replyTestBridge(t, "inProgress")
+	bridge, owner, state := replyTestBridge(t, "completed")
 	_, requestID, response := pendingQuestion(state)
 	for _, invalid := range []*jsoncompat.Object{jsoncompat.NewObject(), object(map[string]any{"answers": object(map[string]any{"wrong-question": &jsoncompat.Array{Items: []any{"answer"}}})})} {
 		if _, err := bridge.Respond("thread-reply", requestID, invalid); err == nil {
@@ -189,7 +189,7 @@ func TestAsyncQuestionRejectsInvalidExpiredAndUnsupportedReplies(t *testing.T) {
 }
 
 func TestAsyncQuestionConcurrentSubmissionIsSentOnce(t *testing.T) {
-	bridge, owner, state := replyTestBridge(t, "inProgress")
+	bridge, owner, state := replyTestBridge(t, "completed")
 	_, requestID, response := pendingQuestion(state)
 	var wg sync.WaitGroup
 	results := make(chan error, 8)
@@ -217,7 +217,7 @@ func TestAsyncQuestionConcurrentSubmissionIsSentOnce(t *testing.T) {
 }
 
 func TestAsyncQuestionUncertainResponseDoesNotResend(t *testing.T) {
-	bridge, owner, state := replyTestBridge(t, "inProgress")
+	bridge, owner, state := replyTestBridge(t, "completed")
 	_, requestID, response := pendingQuestion(state)
 	owner.mu.Lock()
 	owner.fail = true
@@ -247,7 +247,7 @@ func TestNativeInputResponsePreservesNestedResponseShape(t *testing.T) {
 		{"mcpServer/elicitation/request", "thread-follower-submit-mcp-server-elicitation-response", object(map[string]any{"requestedSchema": object(map[string]any{"type": "object"})}), object(map[string]any{"action": "accept", "content": jsoncompat.NewObject()})},
 	} {
 		t.Run(scenario.method, func(t *testing.T) {
-			bridge, owner, state := replyTestBridge(t, "inProgress")
+			bridge, owner, state := replyTestBridge(t, "completed")
 			request := object(map[string]any{"id": "native-question", "method": scenario.method, "params": scenario.params})
 			bridge.mu.Lock()
 			state.Set("requests", &jsoncompat.Array{Items: []any{request}})
@@ -272,7 +272,7 @@ func TestNativeInputResponsePreservesNestedResponseShape(t *testing.T) {
 }
 
 func TestAsyncQuestionReceiptsSurviveGatewayRestart(t *testing.T) {
-	bridge, owner, state := replyTestBridge(t, "inProgress")
+	bridge, owner, state := replyTestBridge(t, "completed")
 	_, requestID, response := pendingQuestion(state)
 	if _, err := bridge.Respond("thread-reply", requestID, response); err != nil {
 		t.Fatal(err)
@@ -317,7 +317,7 @@ func TestAsyncQuestionReceiptsSurviveGatewayRestart(t *testing.T) {
 }
 
 func TestAsyncQuestionReceiptFailureDoesNotDispatch(t *testing.T) {
-	bridge, owner, state := replyTestBridge(t, "inProgress")
+	bridge, owner, state := replyTestBridge(t, "completed")
 	_, requestID, response := pendingQuestion(state)
 	bridge.AsyncReplyPath = filepath.Join(t.TempDir(), "missing", "question-replies.json")
 	if _, err := bridge.Respond("thread-reply", requestID, response); err == nil {
@@ -331,8 +331,19 @@ func TestAsyncQuestionReceiptFailureDoesNotDispatch(t *testing.T) {
 	}
 }
 
+// 异步问题不阻塞执行：回合仍在运行时不生成待回应卡片，避免误显示“需要你的回复”。
+func TestAsyncQuestionHiddenWhileTurnRunning(t *testing.T) {
+	if len(model.AsyncRequests(replyTestState("inProgress")).Items) != 0 {
+		t.Fatal("运行中回合的异步问题不应生成待回应卡片")
+	}
+	if len(model.AsyncRequests(replyTestState("completed")).Items) != 1 {
+		t.Fatal("回合结束后仍未回答的异步问题应生成待回应卡片")
+	}
+}
+
+// 运行期间已在桌面答复（steer 确认）的问题，回合结束后也不应再出现卡片。
 func TestAsyncQuestionAnsweredSteerAcknowledgementRemovesPendingCard(t *testing.T) {
-	state := replyTestState("inProgress")
+	state := replyTestState("completed")
 	pending, _, response := pendingQuestion(state)
 	text, err := asyncQuestionReplyText(pending, response)
 	if err != nil {

@@ -52,7 +52,8 @@ func (b *Bridge) existingAsyncReply(id, requestID string, response *jsoncompat.O
 }
 
 // 异步问题是 agentMessage.questions，不是原生反向 RPC。答复与桌面一样作为带
-// questionItemId 的用户消息提交：当前回合在执行时 steer，已结束时启动后续回合。
+// questionItemId 的用户消息提交。异步问题不阻塞执行，只在回合结束后才可回应，
+// 因此答复总是启动后续回合。
 func (b *Bridge) respondAsyncQuestion(id, requestID string, pending, response *jsoncompat.Object) (*jsoncompat.Object, error) {
 	text, err := asyncQuestionReplyText(pending, response)
 	if err != nil {
@@ -103,16 +104,9 @@ func (b *Bridge) respondAsyncQuestion(id, requestID string, pending, response *j
 		return nil, err
 	}
 	b.mu.Unlock()
-	mode := "send"
-	turns := model.OrderedTurns(state)
-	if len(turns.Items) > 0 {
-		if turn, ok := turns.Items[len(turns.Items)-1].(*jsoncompat.Object); ok && turn.MustGet("status") == "inProgress" {
-			mode = "steer"
-		}
-	}
 	// 确定性消息身份使传输与桌面回放可关联；不能生成一条新的随机身份重发。
 	submissionID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("mobile-bridge:async-answer:"+key)).String()
-	result, callErr := b.StartTurnWithOptions(id, submissionID, text, mode, "", nil, nil)
+	result, callErr := b.StartTurnWithOptions(id, submissionID, text, "send", "", nil, nil)
 	if callErr != nil {
 		// 已进入外部写路径，错误不证明未送达；保留占用并禁止用户盲目再发。
 		callErr = errors.New("答复结果尚未确认，请在原会话核查；未自动重发：" + callErr.Error())
