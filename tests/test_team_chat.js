@@ -732,6 +732,27 @@ test('team settings mutations report a success confirmation',async()=>{
   }finally{delete globalThis.BridgeFeedback;}
 });
 
+test('team settings conflict refreshes the team instead of retrying with a stale version',async()=>{
+  const team={...teams[0],version:2};
+  const changes=[],requests=[];
+  const settings=new TeamSettingsDialog({request:async path=>{
+    requests.push(path);
+    return{...team,version:5,name:'别处改过'};
+  },onChange:value=>changes.push(value)});
+  await settings.open(team);
+  requests.length=0;
+  await settings.mutate(async()=>{throw Object.assign(Error('版本冲突'),{status:409});});
+  assert.equal(settings.team.version,5,'冲突后应同步最新团队');
+  assert.equal(changes.at(-1).name,'别处改过');
+  assert.match(settings.error,/已同步最新设置/);
+  assert.ok(requests.some(path=>path==='/api/teams/'+team.id),'应重新拉取团队详情');
+  // 非冲突错误保持原样，不额外请求。
+  const before=requests.length;
+  await settings.mutate(async()=>{throw Object.assign(Error('请求失败'),{status:500});});
+  assert.equal(settings.error,'请求失败');
+  assert.equal(requests.length,before);
+});
+
 // ---- 输入队列面板（阶段 4，docs/team-demand-queue-plan.md §7）----
 
 async function withQueueStorage(entries,run){

@@ -81,6 +81,117 @@ func TestCorruptTeamsFileIsQuarantined(t *testing.T) {
 	}
 }
 
+// team-runs.json 单个条目损坏：其余 Run 照常加载，损坏条目隔离保留、写盘时原样
+// 写回，并置 RunsLedgerCorrupt 触发 journal 重建（该 Run 只能靠 journal 补回）。
+func TestUnreadableRunEntrySurvivesSavesAndRebuildsFromJournal(t *testing.T) {
+	dir := t.TempDir()
+	teamsPath := filepath.Join(dir, "teams.json")
+	runsPath := filepath.Join(dir, "team-runs.json")
+	seed := LoadStore(teamsPath, runsPath)
+	if err := seed.SaveTeam(testTeam()); err != nil {
+		t.Fatal(err)
+	}
+	good := &Run{ID: "run-good", TeamID: "team-1", Goal: "完好快照", Status: RunCompleted}
+	if err := seed.SaveRun(good); err != nil {
+		t.Fatal(err)
+	}
+	other := &Run{ID: "run-other", TeamID: "team-1", Goal: "另一条", Status: RunCompleted}
+	if err := seed.SaveRun(other); err != nil {
+		t.Fatal(err)
+	}
+	// 损坏条目插入完好账本中间，验证顺序与原文保留。
+	raw := `{"run-good":` + string(jsoncompat.EncodeCompact(seed.Run("run-good").jsonObject())) +
+		`,"run-broken":{"id":"run-broken","teamId":"team-1","tasks":"不是数组","goal":"原文保留"}` +
+		`,"run-other":` + string(jsoncompat.EncodeCompact(seed.Run("run-other").jsonObject())) + `}`
+	if err := os.WriteFile(runsPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := LoadStore(teamsPath, runsPath)
+	if store.Run("run-good") == nil || store.Run("run-broken") != nil {
+		t.Fatal("正常条目应加载，损坏条目不进入内存")
+	}
+	if !store.RunsLedgerCorrupt() {
+		t.Fatal("条目级损坏也应触发 journal 重建")
+	}
+	if warning := store.TeamsLedgerWarning(); !strings.Contains(warning, "1 个执行记录无法读取") {
+		t.Fatalf("应给出用户可见的提示: %q", warning)
+	}
+	// journal：损坏的 Run 可重建；快照里已有的 Run 不被覆盖。
+	journal, err := OpenJournal(filepath.Join(dir, "team-journal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	for _, event := range []*Event{
+		newEvent("run-broken", EventRunCreated, "user", map[string]any{"teamId": "team-1", "goal": "重建目标"}),
+		newEvent("run-good", EventRunCreated, "user", map[string]any{"teamId": "team-1", "goal": "journal 旧目标"}),
+		newEvent("run-deleted", EventRunCreated, "user", map[string]any{"teamId": "team-1", "goal": "已删除"}),
+	} {
+		if err := journal.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.RebuildRunsFromJournal(events)
+	if rebuilt := store.Run("run-broken"); rebuilt == nil || rebuilt.Goal != "重建目标" {
+		t.Fatalf("损坏条目应按 journal 重建: %+v", rebuilt)
+	}
+	if existing := store.Run("run-good"); existing == nil || existing.Goal != "完好快照" {
+		t.Fatalf("已有快照以快照为准，不被 journal 覆盖: %+v", existing)
+	}
+	if store.Run("run-deleted") == nil {
+		t.Fatal("与整文件重建语义一致：journal 有锚点而快照缺失的 Run 补回")
+	}
+	for _, id := range []string{"run-good", "run-other", "run-broken", "run-deleted"} {
+		if err := store.DeleteRun(id, store.Run(id).Version); err != nil {
+			t.Fatalf("删除 %s: %v", id, err)
+		}
+	}
+	if err := store.DeleteTeam("team-1", store.Team("team-1").Version); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(runsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "原文保留") {
+		t.Fatalf("重建、删除 Run 与删除团队后损坏原文应仍在: %s", written)
+	}
+	if backups, _ := filepath.Glob(runsPath + ".corrupt-*"); len(backups) != 1 {
+		t.Fatalf("应留一份完整备份: %v", backups)
+	}
+}
+
+// 删除团队触发的孤儿 Run 清理同样写回损坏原文。
+func TestDeleteTeamOrphanCleanupKeepsUnreadableRunEntry(t *testing.T) {
+	dir := t.TempDir()
+	teamsPath := filepath.Join(dir, "teams.json")
+	runsPath := filepath.Join(dir, "team-runs.json")
+	seed := LoadStore(teamsPath, runsPath)
+	if err := seed.SaveTeam(testTeam()); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.SaveRun(&Run{ID: "run-done", TeamID: "team-1", Status: RunCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"run-done":` + string(jsoncompat.EncodeCompact(seed.Run("run-done").jsonObject())) +
+		`,"run-broken":{"id":"run-broken","teamId":"team-1","tasks":"不是数组","goal":"原文保留"}}`
+	if err := os.WriteFile(runsPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := LoadStore(teamsPath, runsPath)
+	if err := store.DeleteTeam("team-1", store.Team("team-1").Version); err != nil {
+		t.Fatal(err)
+	}
+	written, _ := os.ReadFile(runsPath)
+	if !strings.Contains(string(written), "原文保留") || strings.Contains(string(written), "run-done") {
+		t.Fatalf("孤儿清理应剔除该团队的 Run 但保留损坏原文: %s", written)
+	}
+}
+
 // 重启恢复后立即启动路由循环：不必等到下一条新消息才处理已排队的输入。
 func TestRecoverAllStartsRoutingLoop(t *testing.T) {
 	h := newDispatchHarness(t)

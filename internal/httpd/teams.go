@@ -3190,9 +3190,10 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 		}
 	}
 	// 执行中的成员请求（提问、输入、未被 Jev 放行的权限卡）等的是用户，必须
-	// 优先说清，而不是显示「等待成员完成当前任务」。
+	// 优先说清，而不是显示「等待成员完成当前任务」。暂停时同样如此：问题仍在
+	// 等回答，只显示「等待继续」会让人觉得没有别的事可做。
 	switch run.Status {
-	case team.RunCreated, team.RunPlanning, team.RunDispatching, team.RunCollecting:
+	case team.RunCreated, team.RunPlanning, team.RunDispatching, team.RunCollecting, team.RunPaused:
 		for i := range run.PendingQuestions {
 			question := &run.PendingQuestions[i]
 			if question.Status != team.QuestionStatusOpen {

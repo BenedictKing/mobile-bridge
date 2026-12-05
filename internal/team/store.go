@@ -61,10 +61,10 @@ type Store struct {
 	teams      map[string]*Team
 	runsOrder  []string
 	runs       map[string]*Run
-	// runsCorrupt 标记 team-runs.json 整文件损坏（解析失败/非对象；条目级
-	// 损坏不算——那只是个别条目被跳过）。置位时 loadRuns 已把损坏文件改名
-	// 留存（防后续写盘覆盖原始字节），调用方应打开 journal 后调
-	// RebuildRunsFromJournal 按事实来源重建（§8.1）。
+	// runsCorrupt 标记 team-runs.json 需要从 journal 重建（整文件损坏/非对象，
+	// 或单个条目无法读取——该 Run 只能靠 journal 补回）。整文件损坏时 loadRuns
+	// 已把原文件改名留存；条目级损坏保留原文、写盘时原样写回，重建以已有条目
+	// 为锚跳过（§8.1）。
 	runsCorrupt bool
 	// teamsQuarantined 表示 teams.json 整文件损坏、已改名留存（启动后不变）。
 	teamsQuarantined bool
@@ -72,14 +72,19 @@ type Store struct {
 	// 每次写 teams.json 原样写回，绝不因单个条目损坏让团队在下次保存时永久消失。
 	unreadableTeams      map[string]any
 	unreadableTeamsOrder []string
+	// unreadableRuns 保留 team-runs.json 中无法读取的条目原文（键 → 原始值，
+	// 按序）：该 Run 不进内存，但原文随每次写盘原样写回；journal 里已没有它的
+	// 事实时至少数据还在，不会被下一次 SaveRun 的全量重写永久覆盖。
+	unreadableRuns      map[string]any
+	unreadableRunsOrder []string
 }
 
 var _ TeamStore = (*Store)(nil)
 
 // LoadStore 读取 teams.json 与 team-runs.json；文件不存在按空账本启动，
-// 损坏文件打警告后按空账本启动（现有各 Load 静默丢数据是已知坑，此处显式
-// 留痕），单个条目损坏只跳过该条目。team-runs.json 整文件损坏时原文件改名
-// 留存并置 RunsLedgerCorrupt——journal 是事实来源，调用方可据此重建。
+// 整文件损坏打警告后按空账本启动并改名留存。单个条目损坏不丢数据：原文隔离
+// 保留、每次写盘原样写回，teams 条目只跳过加载，runs 条目另外置
+// RunsLedgerCorrupt——该 Run 的运行事实只能按 journal 重建。
 func LoadStore(teamsPath, runsPath string) *Store {
 	store := &Store{
 		teamsPath: teamsPath,
@@ -92,7 +97,8 @@ func LoadStore(teamsPath, runsPath string) *Store {
 	return store
 }
 
-// RunsLedgerCorrupt 报告 team-runs.json 是否整文件损坏（需要从 journal 重建）。
+// RunsLedgerCorrupt 报告 team-runs.json 是否需要按 journal 重建（整文件损坏
+// 或有条目无法读取）。
 func (s *Store) RunsLedgerCorrupt() bool {
 	return s.runsCorrupt
 }
@@ -148,8 +154,9 @@ func (s *Store) UnreadableTeamIDs() []string {
 	return append([]string(nil), s.unreadableTeamsOrder...)
 }
 
-// TeamsLedgerWarning 返回 teams.json 读取异常的用户提示（无异常返回空串）：
-// 只写日志的话用户只会看到团队「不见了」，不知道原文仍然留着。
+// TeamsLedgerWarning 返回团队账本读取异常的用户提示（teams.json 与
+// team-runs.json，无异常返回空串）：只写日志的话用户只会看到团队或执行记录
+// 「不见了」，不知道原文仍然留着。
 func (s *Store) TeamsLedgerWarning() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -158,6 +165,9 @@ func (s *Store) TeamsLedgerWarning() string {
 	}
 	if count := len(s.unreadableTeamsOrder); count > 0 {
 		return fmt.Sprintf("有 %d 个团队配置无法读取，未显示在列表中；原文已隔离保留并留有备份（teams.json.corrupt-*），请查看网关日志", count)
+	}
+	if count := len(s.unreadableRunsOrder); count > 0 {
+		return fmt.Sprintf("有 %d 个执行记录无法读取，已按运行日志（journal）补回；原文已隔离保留并留有备份（team-runs.json.corrupt-*），请查看网关日志", count)
 	}
 	return ""
 }
@@ -169,6 +179,18 @@ func (s *Store) appendUnreadableTeamsLocked(dump *jsoncompat.Object) {
 			continue
 		}
 		dump.Set(key, s.unreadableTeams[key])
+	}
+}
+
+// appendUnreadableRunsLocked 把隔离保留的 Run 条目原样写回 dump（同键已被正常
+// 条目占用时跳过）。健康账本若被（绕过 LoadStore 的调用方）强制重放 journal，
+// 重建出的 Run 会替换这些原文——重建入口仅以已有条目为锚，不会走到这里。
+func (s *Store) appendUnreadableRunsLocked(dump *jsoncompat.Object) {
+	for _, key := range s.unreadableRunsOrder {
+		if _, taken := dump.Get(key); taken {
+			continue
+		}
+		dump.Set(key, s.unreadableRuns[key])
 	}
 }
 
@@ -197,16 +219,37 @@ func (s *Store) loadRuns() {
 		raw, _ := object.Get(key)
 		var run Run
 		if err := json.Unmarshal(jsoncompat.EncodeCompact(raw), &run); err != nil {
-			log.Printf("team-runs.json 条目解析失败，已跳过: key=%s err=%v", key, err)
+			s.keepUnreadableRun(key, raw, fmt.Sprintf("解析失败：%v", err))
 			continue
 		}
 		if run.ID == "" || run.ID != key {
-			log.Printf("team-runs.json 条目缺少 id 或与键不一致，已跳过: key=%s id=%s", key, run.ID)
+			s.keepUnreadableRun(key, raw, fmt.Sprintf("缺少 id 或与键不一致：id=%s", run.ID))
 			continue
 		}
 		s.runs[key] = &run
 		s.runsOrder = append(s.runsOrder, key)
 	}
+	if len(s.unreadableRunsOrder) > 0 {
+		// 留一份损坏时的完整副本；该 Run 的运行事实随后按 journal 补回。
+		s.runsCorrupt = true
+		if backup, err := backupLedgerFile(s.runsPath); err != nil {
+			log.Printf("team-runs.json 有 %d 个 Run 条目无法读取，备份失败: %v", len(s.unreadableRunsOrder), err)
+		} else {
+			log.Printf("team-runs.json 有 %d 个 Run 条目无法读取（已保留原文，写盘时原样写回；按 journal 重建）；完整备份: %s", len(s.unreadableRunsOrder), backup)
+		}
+	}
+}
+
+// keepUnreadableRun 记录无法读取的 team-runs.json 条目原文，供写盘时原样写回。
+func (s *Store) keepUnreadableRun(key string, raw any, reason string) {
+	log.Printf("team-runs.json 条目无法读取，已跳过加载并隔离保留原文（写盘时原样写回）: key=%s %s", key, reason)
+	if s.unreadableRuns == nil {
+		s.unreadableRuns = map[string]any{}
+	}
+	if _, exists := s.unreadableRuns[key]; !exists {
+		s.unreadableRunsOrder = append(s.unreadableRunsOrder, key)
+	}
+	s.unreadableRuns[key] = raw
 }
 
 // readLedgerObject 读取并解析账本文件为有序对象；文件缺失返回空、
@@ -446,6 +489,7 @@ func (s *Store) DeleteRun(id string, version uint64) error {
 			dump.Set(existingID, run.jsonObject())
 		}
 	}
+	s.appendUnreadableRunsLocked(dump)
 	if err := s.writeFileLocked(s.runsPath, dump); err != nil {
 		return fmt.Errorf("team-runs.json 写入失败: %w", err)
 	}
@@ -516,6 +560,7 @@ func (s *Store) runsDumpWithLocked(id string, substitute *Run) *jsoncompat.Objec
 	if !inserted {
 		dump.Set(id, substitute.jsonObject())
 	}
+	s.appendUnreadableRunsLocked(dump)
 	return dump
 }
 
@@ -538,15 +583,18 @@ func (s *Store) runsDumpWithoutTeamLocked(teamID string) *jsoncompat.Object {
 	if !changed {
 		return nil
 	}
+	s.appendUnreadableRunsLocked(dump)
 	return dump
 }
 
-// ---- team-runs.json 整文件损坏后的 journal 重建（§8.1）----
+// ---- team-runs.json 损坏后的 journal 重建（§8.1）----
 
-// RebuildRunsFromJournal 在 team-runs.json 整文件损坏时按 journal 事实重建
-// Run 账本（§8.1：team-journal.jsonl 是运行事实来源，team-runs.json 只是可
-// 重建的查询快照）。仅 RunsLedgerCorrupt 时生效——健康账本重放会把
-// DeleteTeam 已删除的 Run 从 journal 里复活。可恢复的是运行事实：任务
+// RebuildRunsFromJournal 在 team-runs.json 损坏时按 journal 事实重建 Run 账本
+// （§8.1：team-journal.jsonl 是运行事实来源，team-runs.json 只是可重建的查询
+// 快照）。仅 RunsLedgerCorrupt 时生效。整文件损坏是全新重建；单个条目损坏时
+// 以已加载的条目为锚、只补回缺失的 Run——否则健康账本重放会把 DeleteTeam 已
+// 删除的 Run 从 journal 里复活，已截断的 journal 也会丢掉仍完好的快照记录。
+// 可恢复的是运行事实：任务
 // 状态、submissionId、inputHash、结果引用与 run 终态；计划细节（完整
 // prompt、依赖、写锁）不在事件载荷里（§10.3 有界 payload），重建后为空
 // ——未派发任务重派发时会因空文本被账本输入校验确定性拒绝，不会静默
@@ -557,11 +605,20 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 		return
 	}
 	// ① 纯重放（无锁）：以 run_created 为锚，按事件序重建 Run 骨架。
+	s.mu.Lock()
+	existing := make(map[string]bool, len(s.runs))
+	for id := range s.runs {
+		existing[id] = true
+	}
+	s.mu.Unlock()
 	byID := map[string]*Run{}
 	var order []string
 	for _, event := range events {
 		if event == nil {
 			continue
+		}
+		if existing[event.RunID] {
+			continue // 已有快照的 Run 以快照为准，只补回缺失的条目。
 		}
 		run := byID[event.RunID]
 		if run == nil {
@@ -602,6 +659,9 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 	rebuilt := 0
 	for _, runID := range order {
 		run := byID[runID]
+		if s.runs[runID] != nil {
+			continue // 落账前已被其他路径补回：不覆盖。
+		}
 		if run.TeamID == "" || s.teams[run.TeamID] == nil {
 			log.Printf("team-runs.json 重建：跳过 Run %s（缺少 teamId 或团队已删除）", runID)
 			continue
@@ -612,7 +672,7 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 		}
 		rebuilt++
 	}
-	log.Printf("team-runs.json 损坏，已按 journal 重建 %d 条 Run（事件 %d 条）", rebuilt, len(events))
+	log.Printf("team-runs.json 损坏，已按 journal 重建 %d 条 Run（事件 %d 条；已有 %d 条快照保留）", rebuilt, len(events), len(existing))
 }
 
 // applyJournalEventToRun 把一条 journal 事件应用到重建中的 Run（journal 的

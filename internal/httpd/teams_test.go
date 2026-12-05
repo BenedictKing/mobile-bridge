@@ -4251,6 +4251,16 @@ func TestTeamRunNextActionPrefersUserDecisions(t *testing.T) {
 	if next.MustGet("kind") != "answer" || next.MustGet("label") != "确认成员的权限请求 · Claude" {
 		t.Fatalf("开放的权限请求应最优先: %v", next)
 	}
+	paused := run.Clone()
+	paused.Status = team.RunPaused
+	if next := teamRunNextAction(teamRow, paused); next.MustGet("kind") != "answer" {
+		t.Fatalf("暂停时未回答的请求仍应最优先: %v", next)
+	}
+	paused.PendingQuestions[0].Status = team.QuestionStatusAnswered
+	paused.PendingActions = nil
+	if next := teamRunNextAction(teamRow, paused); next.MustGet("kind") != "resume" {
+		t.Fatalf("暂停且没有未回答请求时保持等待继续: %v", next)
+	}
 	run.PendingQuestions = nil
 	teamRow.Policy.AutoDispatch = true
 	if kind := teamRunNextAction(teamRow, run).MustGet("kind"); kind != "await" {

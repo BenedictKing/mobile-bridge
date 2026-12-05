@@ -891,8 +891,18 @@ class TeamSettingsDialog{
     if(this.busy)return;
     this.busy=true;this.error='';this.render();
     try{this.team=await operation();this.onChange&&this.onChange(this.team);globalThis.BridgeFeedback?.ok('团队设置已更新');}
-    catch(error){this.error=error.message;}
+    catch(error){this.error=error.message;await this.syncConflict(error);}
     finally{this.busy=false;this.render();}
+  }
+  // 版本冲突（409）意味着团队已在别处被修改：继续用旧 version 重试只会一直
+  // 失败。就地拉取最新团队并说明，用户不必关掉对话框重开。
+  async syncConflict(error){
+    if(error?.status!==409||!this.team?.id)return;
+    try{
+      const detail=await this.request('/api/teams/'+encodeURIComponent(this.team.id));
+      this.team=detail;this.onChange&&this.onChange(detail);
+      this.error=t_safe('团队已在其他页面更新，已同步最新设置，请重新执行刚才的操作。');
+    }catch{}
   }
 }
 if(typeof module!=='undefined')module.exports={splitTeamActions,renderTeamActionsCard,renderTeamDeliveryEvidence,TeamChatController,TeamSettingsDialog,TeamLeadPicker,teamSubmissionFields,teamIssueReference,setTeamIssueReference,clearTeamIssueReference,setTeamNewIssue,confirmTeamInputDestination,showTeamIssueReference,teamQueueModeEnabled,teamInputStatusLabel,teamInputHead,teamWorkflowStages,teamWorkflowTaskTitle,teamWorkflowCounts,teamWorkflowOutcome,teamWorkflowMemberLabel};
