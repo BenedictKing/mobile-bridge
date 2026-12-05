@@ -144,6 +144,30 @@ test('team settings lists enabled agents without project history and adds with o
   assert.equal(changed.members.length,3);
 });
 
+test('team settings exposes ACP session rebinding and sends the selected session',async()=>{
+  const team={...teams[0],project:'acp:project',version:2};
+  let patch=null;
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[]};
+    if(path==='/api/projects/acp%3Aproject/agents')return{agents:[
+      {sessionId:'sess-lead',title:'负责人会话',available:true},
+      {sessionId:'sess-alt',title:'备用会话',available:true},
+    ]};
+    if(path==='/api/teams/team-1/members/dev'&&options.method==='PATCH'){
+      patch=options.body;
+      return{...team,version:3,members:team.members.map(member=>member.id==='dev'?{...member,sessionId:patch.sessionId}:member)};
+    }
+    throw new Error('unexpected request '+path);
+  }});
+  await settings.open(team);
+  const select=find(settings.body,'team-member-session')[1];
+  assert.deepEqual(select.children.map(option=>option.value),['','sess-alt']);
+  select.value='sess-alt';find(settings.body,'team-member-rebind')[1].onclick();await flush();
+  assert.deepEqual(patch,{sessionId:'sess-alt',version:2});
+  assert.equal(settings.team.members[1].sessionId,'sess-alt');
+});
+
 test('team settings toggles automatic worktree provisioning through policy',async()=>{
   const team={...teams[0],version:3,policy:{}};
   let patched=null;
@@ -821,6 +845,31 @@ test('queue panel lists inputs with reasons, work items and queued actions',asyn
     const posted=posts.find(call=>call.path&&call.path.endsWith('/inputs/in-2/prioritize'));
     assert.ok(posted&&posted.method==='POST');
     assert.equal(posted.body.version,1);
+    assert.ok(posted.body.id);
+  });
+});
+
+test('queue panel can revoke an unmaterialized routing decision',async()=>{
+  await withQueueStorage({'teamQueueMode:team-1':'1'},async()=>{
+    const posts=[];
+    const queueData={pendingCount:1,maxPendingInputs:64,inputs:[
+      {inputId:'in-route',sequence:1,queueStatus:'waiting_input',routeStatus:'follow_up',targetRunId:'run-1',text:'已固定归属但尚未落成',revision:1,version:4,routeRevokeAvailable:true},
+    ]};
+    const root=new FakeNode('div');
+    const controller=new TeamChatController({root,request:async(path,options)=>{
+      if(path.endsWith('/inputs?limit=50'))return queueData;
+      if(path.endsWith('/runs'))return{runs:[]};
+      posts.push({path,method:options?.method,body:options?.body});return{};
+    }});
+    controller.setTeams(teams);controller.open(teams[0]);await flush();await flush();
+    const row=find(root,'team-queue-row')[0];
+    assert.match(text(row),/撤销路由决定/);
+    assert.match(text(row),/已创建的 Run 不会被撤销/);
+    const revoke=find(row,'team-queue-actions')[0].children[0];
+    revoke.onclick();await flush();await flush();
+    const posted=posts.find(call=>call.path.endsWith('/inputs/in-route/revoke-route'));
+    assert.ok(posted&&posted.method==='POST');
+    assert.equal(posted.body.version,4);
     assert.ok(posted.body.id);
   });
 });

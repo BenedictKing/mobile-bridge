@@ -589,6 +589,10 @@ class TeamCanvasController{
       const choices=renderTeamRouteChoices(input,{retarget:runId=>this.inputAction(input,'retarget',{runId}),cancel:()=>this.inputAction(input,'cancel')});
       choices.addEventListener('pointerdown',event=>event.stopPropagation());
       card.append(choices);
+    }else if(input.routeRevokeAvailable){
+      const revoke=this.button(this.t('撤销路由决定'),'plain team-canvas-revoke-route',event=>{event.stopPropagation();this.inputAction(input,'revoke-route');});
+      revoke.addEventListener('pointerdown',event=>event.stopPropagation());
+      card.append(revoke,this.node('p',this.t('撤销后会按当前状态重新规划，已创建的 Run 不会被撤销。'),'team-canvas-message-reason'));
     }else if(input.associationStatus==='clarification'||input.queueStatus==='waiting_input'){
       const reply=this.button(this.t('回复'),'plain team-canvas-reply-input',event=>{
         event.stopPropagation();
@@ -616,7 +620,7 @@ class TeamCanvasController{
       if(issueIDs.length){for(const issueID of issueIDs)this.focusItem(issueID);}
       else if(linkedRunID&&this.openRun)this.openRun(this.current.id,linkedRunID);
     });
-    if(!issueIDs.length&&!choosing){
+    if(!issueIDs.length&&!choosing&&!input.routeRevokeAvailable){
       const remove=this.button(this.t('删除消息'),'plain team-canvas-delete-input',event=>{event.stopPropagation();this.deleteInput(input,remove);});
       remove.setAttribute('aria-label',this.t('删除消息')+' #'+String(input.sequence||index).padStart(2,'0'));
       remove.addEventListener('pointerdown',event=>event.stopPropagation());

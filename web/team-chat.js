@@ -424,6 +424,10 @@ class TeamChatController{
         const actions=this.node('div',undefined,'team-queue-actions');
         actions.append(this.button(t_safe('取消这条消息'),()=>this.queueAction(input,'cancel')));
         row.append(actions);
+      }else if(input.routeRevokeAvailable){
+        const actions=this.node('div',undefined,'team-queue-actions');
+        actions.append(this.button(t_safe('撤销路由决定'),()=>this.queueAction(input,'revoke-route')));
+        row.append(actions,this.node('p',t_safe('撤销后会按当前状态重新规划，已创建的 Run 不会被撤销。'),'team-queue-reason'));
       }else if(status==='waiting_input'||status==='routing'){
         row.append(this.node('p',t_safe('已确定归属，目标 Run 可以接收后会自动续接。'),'team-queue-reason'));
       }
@@ -662,7 +666,7 @@ function teamReviewerMemberID(team){
 // 常用能力标签预设：主控按标签选人，统一措辞比自由文本更易匹配。
 const TEAM_TAG_PRESETS=['前端/视觉','后端/算法','代码审查','浏览器操作','方案顾问','文案顾问'];
 class TeamSettingsDialog{
-  constructor({request,onChange,onCompactLead,onResetLead}){this.request=request;this.onChange=onChange;this.onCompactLead=onCompactLead;this.onResetLead=onResetLead;this._dialog=null;this.team=null;this.agents=[];this.busy=false;this.error='';this.draftTags=new Map();this.draftText=new Map();}
+  constructor({request,onChange,onCompactLead,onResetLead}){this.request=request;this.onChange=onChange;this.onCompactLead=onCompactLead;this.onResetLead=onResetLead;this._dialog=null;this.team=null;this.agents=[];this.sessionCandidates=[];this.busy=false;this.error='';this.draftTags=new Map();this.draftText=new Map();}
   node(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
   button(text,fn){const node=this.node('button',text);node.type='button';node.onclick=fn;return node;}
   dialog(){
@@ -674,11 +678,12 @@ class TeamSettingsDialog{
     this.body=this.node('div',undefined,'picker-body');dialog.append(head,this.body);document.body.append(dialog);this._dialog=dialog;return dialog;
   }
   async open(team){
-    const dialog=this.dialog();this.team=team;this.agents=[];this.error='';this.draftTags.clear();this.draftText.clear();this.render();dialog.showModal();
+    const dialog=this.dialog();this.team=team;this.agents=[];this.sessionCandidates=[];this.error='';this.draftTags.clear();this.draftText.clear();this.render();dialog.showModal();
     try{
       const detail=await this.request('/api/teams/'+encodeURIComponent(team.id));this.team=detail;
       if(detail.project){
         try{const value=await this.request('/api/projects');this.agents=(value.agents||[]).filter(agent=>agent&&agent.kind&&(agent.kind!=='codex'||value.codexTeamMemberSupported));}catch{this.agents=[];}
+        try{const value=await this.request('/api/projects/'+encodeURIComponent(detail.project)+'/agents');this.sessionCandidates=(value.agents||[]).filter(agent=>agent&&agent.agent!=='codex'&&agent.sessionId&&agent.available!==false);}catch{this.sessionCandidates=[];}
       }
     }catch(error){this.error=error.message;}
     this.render();
@@ -810,6 +815,20 @@ class TeamSettingsDialog{
         advisorLabel.append(advisor,this.node('span',t_safe('只读顾问（只出方案，不改文件）')));info.append(advisorLabel);
       }
       row.append(info);
+      // ACP 成员提供会话换绑入口；Codex 会话不能被 PATCH 换绑，后端会拒绝。
+      if(member.agentKind!=='codex'&&this.sessionCandidates.length){
+        const bindSelect=document.createElement('select');bindSelect.className='team-member-session';bindSelect.disabled=this.busy;
+        bindSelect.append(new Option(t_safe('保持当前会话'),''));
+        for(const candidate of this.sessionCandidates){
+          if(candidate.sessionId!==member.sessionId&&members.some(other=>other.id!==member.id&&other.sessionId===candidate.sessionId))continue;
+          const label=candidate.title||candidate.sessionId.slice(0,12);
+          bindSelect.append(new Option(label,candidate.sessionId));
+        }
+        bindSelect.value='';
+        const bind=this.button(t_safe('换绑会话'),()=>{if(bindSelect.value)this.changeSession(member.id,bindSelect.value);});
+        bind.disabled=this.busy;bind.className='team-member-rebind';
+        row.append(bindSelect,bind);
+      }
       // 下线成员的任务会停靠等待处理：给出重新上线入口。
       if(member.enabled===false){const online=this.button(t_safe('重新上线'),()=>this.setMemberEnabled(member.id,true));online.disabled=this.busy;row.append(online);}
       if(member.id!==team.leadId){const remove=this.button(t_safe('移除'),()=>this.removeMember(member.id));remove.disabled=this.busy;remove.className='team-member-remove';row.append(remove);}
@@ -845,6 +864,11 @@ class TeamSettingsDialog{
   }
   async setMemberEnabled(memberID,enabled){
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{enabled,version:this.team.version}}));
+  }
+  async changeSession(memberID,sessionId){
+    const member=(this.team.members||[]).find(item=>item.id===memberID);
+    if(!member||!sessionId||sessionId===member.sessionId)return;
+    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{sessionId,version:this.team.version}}));
   }
   async changeRole(memberID,role){
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member||member.role===role)return;

@@ -353,6 +353,9 @@ func TestTeamInputsQueueCrossTeamIDConflictAndRevokeRoute(t *testing.T) {
 	if _, err := env.server.TeamInputs.MarkRoutingIntent(env.server.TeamInputs.Get(teamOne, inputID), "amend", "new-run", "lead", "fixed-parent"); err != nil {
 		t.Fatal(err)
 	}
+	if response := env.request(http.MethodGet, "/api/teams/"+teamOne+"/inputs/"+inputID, ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"routeRevokeAvailable": true`) {
+		t.Fatalf("未落成路由意图应暴露撤销入口: %d %s", response.Code, response.Body.String())
+	}
 	response := env.request(http.MethodPost, "/api/teams/"+teamOne+"/inputs/"+inputID+"/revoke-route",
 		`{"id":"99999999-9999-4999-8999-999999999999","version":2}`)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queueStatus": "queued"`) ||

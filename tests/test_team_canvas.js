@@ -116,6 +116,18 @@ test('canvas rerender restores dynamic current run text after language relabelin
   assert.equal(synced,1);
 });
 
+test('canvas inputAction can revoke an unmaterialized routing decision',async()=>{
+  const previousUUID=global.teamUUID;global.teamUUID=()=> 'op-1';
+  const calls=[];
+  const controller=Object.assign(Object.create(TeamCanvasController.prototype),{current:{id:'team'},refresh:async()=>calls.push('refresh'),error:{textContent:''},request:async(...args)=>calls.push(args)});
+  await controller.inputAction({inputId:'input',version:7,routeRevokeAvailable:true},'revoke-route');
+  assert.equal(calls[0][0],'/api/teams/team/inputs/input/revoke-route');
+  assert.equal(calls[0][1].method,'POST');
+  assert.equal(calls[0][1].body.version,7);
+  assert.equal(calls[1],'refresh');
+  global.teamUUID=previousUUID;
+});
+
 test('standalone message deletion uses its version and refreshes only after success',async()=>{
   const previousWindow=global.window;global.window={confirm:()=>true};
   try{

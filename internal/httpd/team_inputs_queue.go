@@ -322,6 +322,9 @@ func teamQueueInputProject(input *team.TeamInput) *jsoncompat.Object {
 	object.Set("revisions", revisions)
 	object.Set("acceptedAt", input.AcceptedAt.Format(time.RFC3339Nano))
 	object.Set("updatedAt", input.UpdatedAt.Format(time.RFC3339Nano))
+	if !input.ExplicitTarget && (input.QueueStatus == team.InputRouting || input.QueueStatus == team.InputWaitingInput) && input.RouteStatus != "" {
+		object.Set("routeRevokeAvailable", true)
+	}
 	if input.Historical {
 		object.Set("historical", true)
 		object.Set("historicalSourceRunId", input.HistoricalSourceRunID)
@@ -677,7 +680,11 @@ func (h *handler) handleTeamInputRevokeRoute(teamID, inputID string) {
 		if h.server.Teams == nil {
 			return nil, false, &teamInputError{http.StatusConflict, "当前网关未启用团队调度"}
 		}
-		return h.server.Teams.RevokeInputRoute(teamID, inputID, opID, version)
+		input, duplicate, err := h.server.Teams.RevokeInputRoute(teamID, inputID, opID, version)
+		if err == nil && !duplicate {
+			h.server.Teams.PumpRouting()
+		}
+		return input, duplicate, err
 	})
 }
 
