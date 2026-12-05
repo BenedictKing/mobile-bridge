@@ -91,6 +91,8 @@ const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||comman
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
 const maintenanceRow=row=>row.role==='activity'&&(row.kind==='gatewayMigration'||row.kind==='gatewayCompaction');
 const reasoningRow=row=>row.role==='activity'&&(row.kind==='reasoning'||row.kind==='agentThought');
+// 独立思考摘要都用 Markdown 加粗包裹时，片段边界会形成 `****`；只在思考的显示文本中补一个空格，保留原始行和其他消息不变。
+const reasoningDisplayText=text=>String(text||'').replace(/([^\s*])\*{4}(?=[^\s*])/g,'$1** **');
 const approvalReviewRow=row=>row.role==='activity'&&(row.kind==='automaticApprovalReview'||row.title==='automaticApprovalReview');
 const approvalReviewStatus=status=>timelineText({approved:'已批准',allow:'已批准',denied:'已拒绝',rejected:'已拒绝',deny:'已拒绝',inProgress:'审查中',pending:'审查中',completed:'审查已结束',failed:'审查失败',interrupted:'已中断',cancelled:'已取消'}[status]||'状态待同步');
 const approvedReview=(row,text)=>{
@@ -657,7 +659,7 @@ class ChatTimeline {
         }else if(subagent){
           const preview=subagentPreview(row,text);promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
           restPreview.textContent=preview.rest;restPreview.hidden=!preview.rest;body.textContent=text;
-        }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
+        }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');

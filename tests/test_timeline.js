@@ -1041,17 +1041,27 @@ test('automatic approval reviews have readable labels and keep untrusted content
   timeline.dispose();
 });
 
-test('ACP agentThought uses Markdown and obeys the thinking visibility setting',()=>{
+test('ACP agentThought normalizes adjacent Markdown emphasis only for display',()=>{
   const painted=[];
   const{timeline}=setup({renderText:(body,text)=>painted.push({body,text})});
-  const row={key:'acp-thought',role:'activity',kind:'agentThought',title:'思考摘要',text:'### 检查\n- **条件** `code`'};
+  const row={key:'acp-thought',role:'activity',kind:'agentThought',title:'思考摘要',text:'**第一段****第二段**'};
   const node=timeline.renderRow(row,false);
   assert.equal(painted.length,1);assert.equal(painted[0].body.tagName,'DIV');
-  assert.equal(painted[0].text,row.text);assert.match(painted[0].body.className,/reasoning-body/);
+  assert.equal(painted[0].text,'**第一段** **第二段**');assert.match(painted[0].body.className,/reasoning-body/);
   timeline.showProcess=true;timeline.showReasoning=false;
   assert.equal(timeline.rowVisible(row),false,'思考开关应覆盖 ACP 的 agentThought');
   timeline.showReasoning=true;assert.equal(timeline.rowVisible(row),true);
   assert.equal(node.children[0].textContent,'思考摘要');
+  timeline.dispose();
+});
+
+test('reasoning display normalization leaves non-boundary stars unchanged',()=>{
+  const painted=[];
+  const{timeline}=setup({renderText:(body,text)=>painted.push(text)});
+  timeline.renderRow({key:'reasoning',role:'activity',kind:'reasoning',text:'**** **独立内容** ****'},false);
+  timeline.renderRow({key:'assistant',role:'assistant',text:'**第一段****第二段**'},false);
+  assert.equal(painted[0],'**** **独立内容** ****');
+  assert.equal(painted[1],'**第一段****第二段**');
   timeline.dispose();
 });
 
