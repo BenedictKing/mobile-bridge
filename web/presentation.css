@@ -120,7 +120,7 @@ main{background:var(--page);overflow:hidden}
 .icon-button:hover{background:var(--active)}
 .plain{min-height:36px;border-radius:var(--r-sm);color:var(--green)}
 .plain:hover{background:var(--active)}
-.workspace-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:4px 0 10px;padding:3px;border-bottom:1px solid var(--line)}
+.workspace-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:4px 0 10px;padding:3px;border-bottom:1px solid var(--line)}
 .workspace-switch-item{position:relative;min-width:0;min-height:38px;padding:7px 10px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font-size:12px;font-weight:550}
 .workspace-switch-item:hover{background:var(--active);color:var(--text)}
 .workspace-switch-item.active{background:var(--active);color:var(--text);font-weight:650}

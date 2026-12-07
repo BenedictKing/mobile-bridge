@@ -1898,6 +1898,9 @@ type Pending struct {
 func (s *Session) PendingRequests() Pending {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return Pending{}
+	}
 	title, _ := s.View.Title.(string)
 	pending := Pending{Title: title}
 	if !s.lastInteraction.IsZero() {

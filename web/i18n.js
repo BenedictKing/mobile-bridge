@@ -2,6 +2,15 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"批准派发":"Approve delegation",
+"权限确认":"Permission",
+"计划审阅":"Plan review",
+"Agent 提问":"Agent question",
+"需要回复":"Reply needed",
+"运行详情":"Run details",
+"待处理刷新失败":"Could not refresh pending requests",
+"没有待处理的请求":"No pending requests",
+"该请求已处理或撤回":"This request has been handled or withdrawn",
 "网关压缩":"Gateway compaction",
 "当前 Agent 不支持移动端权限模式设置":"This agent has no permission modes available here.",
 "选择项目创建空聊天，默认在 Codex App 中打开；也可选择网关 CLI。发送消息后开始任务。":"Create an empty chat that opens in the Codex App by default, or choose the gateway CLI. Sending starts the task.",

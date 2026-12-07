@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type TeamStore interface {
 
 	Run(id string) *Run
 	Runs() []*Run
+	RunsWithPendingRequests() []*Run
 	RunsByTeam(teamID string) []*Run
 	SaveRun(run *Run) error
 	DeleteRun(id string, version uint64) error
@@ -471,6 +473,12 @@ func (s *Store) Runs() []*Run {
 		}
 	}
 	return runs
+}
+
+func (s *Store) RunsWithPendingRequests() []*Run {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return runsWithPendingRequests(s.runsOrder, s.runs)
 }
 
 // RunsByTeam 按插入序返回指定 Team 的 Run 副本。
@@ -1296,4 +1304,22 @@ func removeMissing[V any](order []string, entries map[string]V) []string {
 		}
 	}
 	return kept
+}
+
+// runsWithPendingRequests avoids cloning historical Run results on each activity poll.
+func runsWithPendingRequests(order []string, runs map[string]*Run) []*Run {
+	var pending []*Run
+	for _, id := range order {
+		run := runs[id]
+		if run == nil || terminalRun(run.Status) {
+			continue
+		}
+		hasQuestions := slices.ContainsFunc(run.PendingQuestions, func(question PendingQuestion) bool {
+			return question.Status == QuestionStatusOpen
+		})
+		if hasQuestions || slices.ContainsFunc(run.PendingActions, ActionAwaitsApproval) {
+			pending = append(pending, run.Clone())
+		}
+	}
+	return pending
 }
