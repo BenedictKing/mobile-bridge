@@ -28,17 +28,17 @@ func TestStoreCreateTransitionAndReload(t *testing.T) {
 	if _, err := store.MarkDispatched("goal-1", created.ActiveDispatchID, "turn-1", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Transition("goal-1", "op-2", StatusActive, 99, StatusPaused, "user pause"); err != ErrConflict {
+	if _, _, err := store.Transition("goal-1", "op-2", StatusActive, 99, StatusPaused, "user pause"); err != ErrConflict {
 		t.Fatalf("revision conflict=%v", err)
 	}
-	paused, err := store.Transition("goal-1", "op-2", StatusActive, 2, StatusPaused, "user pause")
+	paused, _, err := store.Transition("goal-1", "op-2", StatusActive, 2, StatusPaused, "user pause")
 	if err != nil || paused.Status != StatusPaused || paused.Revision != 3 {
 		t.Fatalf("paused=%+v err=%v", paused, err)
 	}
-	if _, err := store.Transition("goal-1", "op-3", StatusPaused, 3, StatusCompleted, "manual complete"); err != ErrInvalidTransition {
+	if _, _, err := store.Transition("goal-1", "op-3", StatusPaused, 3, StatusCompleted, "manual complete"); err != ErrInvalidTransition {
 		t.Fatalf("invalid transition=%v", err)
 	}
-	resumed, err := store.Transition("goal-1", "op-4", StatusPaused, 3, StatusDispatching, "manual one step")
+	resumed, _, err := store.Transition("goal-1", "op-4", StatusPaused, 3, StatusDispatching, "manual one step")
 	if err != nil || resumed.Status != StatusDispatching {
 		t.Fatalf("resumed=%+v err=%v", resumed, err)
 	}
@@ -78,17 +78,49 @@ func TestStoreOperationIDConflictAndTerminalStates(t *testing.T) {
 	if _, err = store.MarkDispatched("goal-1", "goal-1:0", "turn-1", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Transition("goal-1", "op-2", StatusActive, 2, StatusPaused, "different input"); err != nil {
+	if _, _, err = store.Transition("goal-1", "op-2", StatusActive, 2, StatusPaused, "different input"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Transition("goal-1", "op-2", StatusActive, 2, StatusCancelled, "user cancel"); err != ErrOperationConflict {
+	if _, _, err = store.Transition("goal-1", "op-2", StatusActive, 2, StatusCancelled, "user cancel"); err != ErrOperationConflict {
 		t.Fatalf("transition operation conflict=%v", err)
 	}
-	if _, err = store.Transition("goal-1", "op-3", StatusPaused, 3, StatusCancelled, "user cancel"); err != nil {
+	if _, _, err = store.Transition("goal-1", "op-3", StatusPaused, 3, StatusCancelled, "user cancel"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Transition("goal-1", "op-4", StatusCancelled, 4, StatusActive, "retry"); err != ErrInvalidTransition {
+	if _, _, err = store.Transition("goal-1", "op-4", StatusCancelled, 4, StatusActive, "retry"); err != ErrInvalidTransition {
 		t.Fatalf("terminal transition=%v", err)
+	}
+}
+
+func TestTransitionReportsFirstClaimAndReadOnlyReplay(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "goals.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.Create("g", "create", "kimi", "thread", "目标", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MarkDispatched("g", created.ActiveDispatchID, "turn-1", true); err != nil {
+		t.Fatal(err)
+	}
+	review, claimed, err := store.Transition("g", "review-1", StatusActive, created.Revision+1, StatusWaitingReview, "review")
+	if err != nil || !claimed {
+		t.Fatalf("review transition: goal=%+v claimed=%v err=%v", review, claimed, err)
+	}
+	applied, claimed, err := store.Transition("g", "continue-1", StatusWaitingReview, review.Revision, StatusDispatching, "continue")
+	if err != nil || !claimed || applied.Status != StatusDispatching {
+		t.Fatalf("first transition: goal=%+v claimed=%v err=%v", applied, claimed, err)
+	}
+	if duplicate, err := store.ReplayTransition("g", "continue-1", StatusWaitingReview, review.Revision, StatusDispatching, "continue"); err != nil || !duplicate {
+		t.Fatalf("replay: duplicate=%v err=%v", duplicate, err)
+	}
+	current, _ := store.Get("g")
+	if current.Status != StatusDispatching || current.Revision != applied.Revision {
+		t.Fatalf("read-only replay changed goal state: before=%+v after=%+v", applied, current)
+	}
+	if _, claimed, err := store.Transition("g", "continue-1", StatusWaitingReview, review.Revision, StatusDispatching, "continue"); err != nil || claimed {
+		t.Fatalf("transition replay must not be claimed again: claimed=%v err=%v", claimed, err)
 	}
 }
 
@@ -104,7 +136,7 @@ func TestEditPreservesOldObjective(t *testing.T) {
 	if _, err := s.MarkDispatched("g", created.ActiveDispatchID, "turn", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err != nil {
+	if _, _, err := s.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := s.Edit("g", "edit", 3, "新目标")
@@ -159,7 +191,7 @@ func TestTransitionWriteFailureRollsBackMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.path = filepath.Join(path, "cannot-write.json")
-	if _, err := store.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err == nil {
+	if _, _, err := store.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err == nil {
 		t.Fatal("write unexpectedly succeeded")
 	}
 	got, _ := store.Get("g")
@@ -167,7 +199,7 @@ func TestTransitionWriteFailureRollsBackMemory(t *testing.T) {
 		t.Fatalf("failed write changed memory: %+v", got)
 	}
 	store.path = path
-	if _, err := store.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err != nil {
+	if _, _, err := store.Transition("g", "pause", StatusActive, 2, StatusPaused, "pause"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -214,7 +246,7 @@ func TestPauseDuringDispatchIsAppliedAfterAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := s.Transition("g", "pause", StatusDispatching, 1, StatusPaused, "user pause")
+	pending, _, err := s.Transition("g", "pause", StatusDispatching, 1, StatusPaused, "user pause")
 	if err != nil || pending.Status != StatusDispatching || pending.PendingControl != StatusPaused {
 		t.Fatalf("pending=%+v err=%v", pending, err)
 	}
@@ -239,13 +271,13 @@ func TestPausedEvaluationCanResumeOnce(t *testing.T) {
 	if _, err := s.ClaimEvaluation("g", "turn"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Transition("g", "pause", StatusEvaluating, 3, StatusPaused, "pause"); err != nil {
+	if _, _, err := s.Transition("g", "pause", StatusEvaluating, 3, StatusPaused, "pause"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ResolveEvaluation("g", "turn", StatusDispatching, "late Jev"); err != ErrConflict {
 		t.Fatalf("late verdict applied: %v", err)
 	}
-	if _, err := s.Transition("g", "resume", StatusPaused, 4, StatusActive, "resume"); err != nil {
+	if _, _, err := s.Transition("g", "resume", StatusPaused, 4, StatusActive, "resume"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ClaimEvaluation("g", "turn"); err != nil {

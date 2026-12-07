@@ -10,32 +10,63 @@ import (
 	"sync"
 )
 
-// LockRegistry 是项目级写锁的内存登记表（§6.4 规则 1/2）：cwd → 持锁任务。
-// Acquire/Release/Holder 并发安全；同一 cwd 同时最多一个持锁者。跨 Run 共享
-// 由调用方（网关装配处）决定，本类型不感知 Run。
+// LockRegistry 是跨 Run 的工作区写锁登记表。正常派发独占目录；重启时
+// 可能恢复多个未确认的写入，必须全部解除后才能放行新的写任务。
 type LockRegistry struct {
 	mu      sync.Mutex
-	holders map[string]string
+	holders map[writeScope]map[string]struct{}
+}
+
+type writeScope struct {
+	cwd    string
+	teamID string // 目录不明时的团队级守卫
 }
 
 // NewLockRegistry 创建空写锁登记表。
 func NewLockRegistry() *LockRegistry {
-	return &LockRegistry{holders: map[string]string{}}
+	return &LockRegistry{holders: map[writeScope]map[string]struct{}{}}
 }
 
 // Acquire 为 taskID 获取 cwd 写锁：cwd 已被其他任务持有时返回 false。
 func (l *LockRegistry) Acquire(cwd, taskID string) bool {
-	if cwd == "" {
-		// 无 cwd 可锁视为不受写锁约束（调用方应为写任务解析 cwd）。
-		return true
-	}
+	return l.acquire("", cwd, taskID)
+}
+
+func (l *LockRegistry) acquire(teamID, cwd, taskID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if holder, held := l.holders[cwd]; held && holder != taskID {
+	if len(l.holders[writeScope{teamID: teamID}]) != 0 {
 		return false
 	}
-	l.holders[cwd] = taskID
+	if cwd != "" {
+		scope := writeScope{cwd: cwd}
+		holders := l.holders[scope]
+		if _, same := holders[taskID]; len(holders) > 1 || len(holders) == 1 && !same {
+			return false
+		}
+		l.addLocked(scope, taskID)
+	}
 	return true
+}
+
+// reserve 恢复一个可能已经开始的写入，即使同目录已有其他持锁任务。
+func (l *LockRegistry) reserve(scope writeScope, taskID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.addLocked(scope, taskID)
+}
+
+func (l *LockRegistry) addLocked(scope writeScope, taskID string) {
+	if l.holders[scope] == nil {
+		l.holders[scope] = map[string]struct{}{}
+	}
+	l.holders[scope][taskID] = struct{}{}
+}
+
+func (l *LockRegistry) teamBlocked(teamID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.holders[writeScope{teamID: teamID}]) > 0
 }
 
 // Release 释放 taskID 在 cwd 上的写锁；持有者不是 taskID 时不动作。
@@ -43,25 +74,29 @@ func (l *LockRegistry) Release(cwd, taskID string) {
 	if cwd == "" {
 		return
 	}
+	l.release(writeScope{cwd: cwd}, taskID)
+}
+
+func (l *LockRegistry) release(scope writeScope, taskID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.holders[cwd] == taskID {
-		delete(l.holders, cwd)
+	delete(l.holders[scope], taskID)
+	if len(l.holders[scope]) == 0 {
+		delete(l.holders, scope)
 	}
 }
 
-// Holder 返回 cwd 的当前持锁任务（无人持锁返回空串）。
+// Holder 返回 cwd 的一个持锁任务（无人持锁返回空串）。
 func (l *LockRegistry) Holder(cwd string) string {
 	if cwd == "" {
 		return ""
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	holder := l.holders[cwd]
-	if at := strings.LastIndexByte(holder, 0); at >= 0 {
-		return holder[at+1:]
+	for holder := range l.holders[writeScope{cwd: cwd}] {
+		return holder[strings.LastIndexByte(holder, 0)+1:]
 	}
-	return holder
+	return ""
 }
 
 // depGroupVerdict 是依赖释放判定的唯一权威（§6.5 组语义，阶段二）——
@@ -201,6 +236,7 @@ func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string
 		statuses[run.Tasks[i].ID] = run.Tasks[i].Status
 	}
 	groups := broadcastGroupsOf(run.Tasks)
+	writesBlocked := locks.teamBlocked(run.TeamID)
 	lockedCwds := map[string]bool{} // 本批次内已选中的写任务占用的 cwd
 	ready := []string{}
 	for _, task := range sortTasksByOrdinal(run.Tasks) {
@@ -219,7 +255,7 @@ func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string
 		if TakesWriteLock(&task) {
 			// exclusive（含历史数据里的空值，默认写策略为独占）。
 			cwd, resolved := cwdByTask[task.ID]
-			if !resolved {
+			if writesBlocked || !resolved {
 				continue
 			}
 			if cwd != "" && (locks.Holder(cwd) != "" || lockedCwds[cwd]) {

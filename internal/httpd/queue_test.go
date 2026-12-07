@@ -233,6 +233,28 @@ func TestSubmissionsLedgerTransitions(t *testing.T) {
 	}
 }
 
+func TestTeamQueueAdapterPersistsACPSubmissionReceipt(t *testing.T) {
+	dataDir := t.TempDir()
+	server, _, _ := newFeatureServer(t, dataDir)
+	const threadID, submissionID = "team-acp", "9aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	if _, _, err := server.Queue.enqueue(threadID, submissionID, "task prompt", "queue", "", nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Queue.accept(threadID, submissionID, submissionReceipt{acpTurnReceipt: "receipt-1"}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadSubmissions(filepath.Join(dataDir, "submissions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Queue = reloaded
+	submission, ok := (teamQueueAdapter{server: server}).Submission(threadID, submissionID)
+	if !ok || submission.Status != SubAccepted || !submission.ReceiptRequired || submission.NativeTurn ||
+		submission.ACPTurnReceipt != "receipt-1" {
+		t.Fatalf("team receipt was not restored: ok=%v submission=%+v", ok, submission)
+	}
+}
+
 func TestSubmissionMessageByteLimit(t *testing.T) {
 	const id = "6aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	exact := strings.Repeat("😀", submission.MaxBytes/4)

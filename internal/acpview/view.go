@@ -196,7 +196,7 @@ func (v *View) Snapshot() *jsoncompat.Object {
 }
 
 // BeginTurn mirrors begin_turn.
-func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) {
+func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) *jsoncompat.Object {
 	turn := v.newTurn(v.nextID("turn"), jsoncompat.Num(int(v.Now()*1000)))
 	list := messages(turn)
 	message := jsoncompat.NewObject()
@@ -215,6 +215,7 @@ func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) {
 	}
 	list.Items = append(list.Items, message)
 	v.Status = "active"
+	return turn
 }
 
 // OnUpdate mirrors on_update (swallowing per-update failures like Python).

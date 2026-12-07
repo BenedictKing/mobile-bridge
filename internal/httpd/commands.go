@@ -30,7 +30,7 @@ func (s *Server) lockThreadCommand(ctx context.Context, threadID string) (func()
 
 func isThreadCommand(action string) bool {
 	switch action {
-	case "send", "stop", "respond", "input", "settings", "queue", "reconnect", "execution", "message-action", "rename", "permissions", "goal", "delete":
+	case "send", "stop", "respond", "input", "settings", "queue", "reconnect", "execution", "message-action", "rename", "permissions", "goal", "migrate", "delete":
 		return true
 	}
 	return false
@@ -119,7 +119,7 @@ func (h *handler) acceptDirectSubmission(threadID, id, desktopQueueID string) bo
 	if h.server.Queue == nil {
 		return true
 	}
-	if err := h.server.Queue.accept(threadID, id, desktopQueueID, ""); err != nil {
+	if err := h.server.Queue.accept(threadID, id, submissionReceipt{desktopQueueID: desktopQueueID}); err != nil {
 		h.fail(http.StatusInternalServerError, errorBody("消息已发送，但接受状态落账失败，结果按未知处理: "+err.Error()))
 		return false
 	}

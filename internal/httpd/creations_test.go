@@ -113,4 +113,57 @@ func TestCreationsDispatchClaimSurvivesRestart(t *testing.T) {
 	if entry := reloaded.lookup("request-1"); entry == nil || entry.State != "dispatching" {
 		t.Fatalf("late state update reopened dispatch: %+v", entry)
 	}
+	if reconciled, err := reloaded.reconcileMigrationDispatch("request-1"); err != nil || !reconciled {
+		t.Fatalf("known acceptance should be persisted without sending again: reconciled=%v err=%v", reconciled, err)
+	}
+	if entry := mustLoadCreations(t, path).lookup("request-1"); !entry.Sent || entry.State != "sent" {
+		t.Fatalf("reconciled acceptance did not survive restart: %+v", entry)
+	}
+}
+
+func TestCloseUncertainMigrationAllowsHandoffWithoutMarkingSent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "creations.json")
+	ledger := mustLoadCreations(t, path)
+	if _, claimed, err := ledger.begin("request-1", &creationEntry{
+		Agent: "codex", Project: "project", Title: "移入聊天", Host: "local",
+		ID: "target-1", State: "created", Message: "saved transcript",
+	}); err != nil || !claimed {
+		t.Fatalf("begin: claimed=%v err=%v", claimed, err)
+	}
+	if claimed, err := ledger.beginDispatch("request-1"); err != nil || !claimed {
+		t.Fatalf("dispatch: claimed=%v err=%v", claimed, err)
+	}
+	if _, err := ledger.closeUncertainMigration("request-1", "target-1", false); err == nil {
+		t.Fatal("closing uncertain migration requires target verification")
+	}
+	if _, err := ledger.closeUncertainMigration("request-1", "target-1", true); err == nil {
+		t.Fatal("cannot close tracking while the send is in flight")
+	}
+	ledger.finishDispatch("request-1")
+	if _, err := ledger.closeUncertainMigration("request-1", "other-target", true); err == nil {
+		t.Fatal("cannot close tracking from a different session")
+	}
+	if state, err := ledger.closeUncertainMigration("request-1", "target-1", true); state != "tracking_closed" || err != nil {
+		t.Fatalf("close tracking: state=%q err=%v", state, err)
+	}
+	if _, entry := ledger.migrationTarget("target-1", false); entry != nil {
+		t.Fatalf("closed tracking still blocks handoff: %+v", entry)
+	}
+	requestID, closed := ledger.migrationTarget("target-1", true)
+	if requestID != "request-1" || closed == nil || closed.State != "tracking_closed" || closed.Sent {
+		t.Fatalf("closing tracking must not claim delivery: id=%q entry=%+v", requestID, closed)
+	}
+	if _, pending := ledger.pendingForTarget("target-1"); pending != nil {
+		t.Fatalf("tracking-closed migration remains pending for retry: %+v", pending)
+	}
+	if claimed, err := ledger.beginDispatch("request-1"); err != nil || claimed {
+		t.Fatalf("closed migration was claimed for replay: claimed=%v err=%v", claimed, err)
+	}
+	if err := ledger.markWaiting("request-1", "late timeout"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := mustLoadCreations(t, path)
+	if _, entry := reloaded.migrationTarget("target-1", true); entry == nil || entry.State != "tracking_closed" || entry.Sent {
+		t.Fatalf("closed tracking state was not persisted: %+v", entry)
+	}
 }

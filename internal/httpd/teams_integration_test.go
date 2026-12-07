@@ -2021,7 +2021,7 @@ func TestTeamIntegration2FirstSuccessEarlyStop(t *testing.T) {
 	const grpPrompt = "竞速任务 FIRST-GRP HOLDUNTIL:k1"
 	runID := env.createRun(t, teamID, `{"goal":"首达即停","mode":"broadcast","collectPolicy":"first_success","plan":[
 		{"id":"grp","memberIds":["a","b"],"prompt":"`+grpPrompt+`","writeLock":"none"},
-		{"id":"merge","memberIds":["a","b"],"prompt":"合并任务 FIRST-MERGE QUOTAFAIL HOLDUNTIL:k2","writeLock":"none","dependsOn":["grp"]}]}`)
+		{"id":"merge","memberIds":["a","b"],"prompt":"合并任务 FIRST-MERGE QUOTAGATE:kquota HOLDUNTIL:k2","writeLock":"none","dependsOn":["grp"]}]}`)
 
 	// 两分支并行在途后只放行 b：b completed → a 被 superseded 取消。
 	if !env.drive(t, teamIntegrationWait, func() bool {
@@ -2068,6 +2068,16 @@ func TestTeamIntegration2FirstSuccessEarlyStop(t *testing.T) {
 	// 下游合并：首次派发被 quota 文本停靠（任务 stopped+outcome=quota、Run
 	// waiting_input——首个停靠即暂停 Run，另一个在途任务由其 watcher 继续收
 	// 尾停靠）；停靠期间 grp 的终态保持不变（收集策略幂等重推导）。
+	if !env.drive(t, teamIntegrationWait, func() bool {
+		detail := env.runDetail(t, teamID, runID)
+		return teamTaskOf(t, detail, "merge-a")["status"] == "running" &&
+			teamTaskOf(t, detail, "merge-b")["status"] == "running"
+	}) {
+		t.Fatal("放行额度错误前，两个合并任务都应已被 Agent 受理")
+	}
+	detail = env.runDetail(t, teamID, runID)
+	releaseAgentTurn(t, env.dataDir, "kquota", taskExecutionSession(t, detail, "merge-a"))
+	releaseAgentTurn(t, env.dataDir, "kquota", taskExecutionSession(t, detail, "merge-b"))
 	if !env.drive(t, teamIntegrationWait, func() bool {
 		return env.runDetail(t, teamID, runID)["status"] == "waiting_input"
 	}) {
@@ -2968,16 +2978,20 @@ func TestTeamIntegration2IdempotencyAndRestart(t *testing.T) {
 		if reason, _ := loser["stopReason"].(string); reason != team.StopReasonSupersededByFirstSuccess {
 			t.Fatalf("取消原因应为 superseded: %v", loser["stopReason"])
 		}
-		// rb 的在途任务收养：驱动派发后按存量 SentText 匹配 turn 完成入账
-		//（策略已收窄——若按当前策略重算必然漂移，任务永不收口）。
+		// rb 的在途任务收养：派发账本里原有的正文，按本次绑定结算。
 		if !env.drive(t, teamIntegrationWait, func() bool {
 			return env.runDetail(t, fixture.teamB, fixture.runB)["status"] == "completed"
 		}) {
-			t.Fatal("sentText 收养未在时限内按存量文本完成")
+			t.Fatal("已存在的队列项未在时限内派发并完成")
 		}
 		detailB := env.runDetail(t, fixture.teamB, fixture.runB)
 		if task := teamTaskOf(t, detailB, "t2"); task["status"] != "completed" || task["result"] == nil {
-			t.Fatalf("在途任务应按存量 SentText 完成入账（而非 outcome_unknown）: %v", task)
+			t.Fatalf("在途任务应按新的派发凭据完成入账: %v", task)
+		}
+		records := readTeamPrompts(t, dataDir)
+		rbPrompt := promptIndex(records, "P2R-T2")
+		if rbPrompt < 0 || !strings.Contains(records[rbPrompt].text, strings.Repeat("细节段落。", 60)) {
+			t.Fatalf("恢复发送时应沿用收窄策略前的正文: %v", records)
 		}
 		// 下游合并组释放：merge 双任务派发并 HOLDUNTIL，只放行 merge-a。
 		if !env.drive(t, teamIntegrationWait, func() bool {
@@ -2986,7 +3000,7 @@ func TestTeamIntegration2IdempotencyAndRestart(t *testing.T) {
 		}) {
 			t.Fatal("合并任务未在时限内派发")
 		}
-		records := readTeamPrompts(t, dataDir)
+		records = readTeamPrompts(t, dataDir)
 		mergeAt := promptIndex(records, "P2R-MERGE")
 		if mergeAt < 0 {
 			t.Fatal("合并任务提示词应已派发")

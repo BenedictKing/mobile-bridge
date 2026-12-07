@@ -232,7 +232,7 @@ func (s *Service) confirmTaskInterrupt(team *Team, runID, targetTaskID string) e
 }
 
 func (s *Service) interruptTurnAndConfirm(session Session, sentText string, submission TeamSubmission) error {
-	turn := matchSubmissionTurn(session.Snapshot(), sentText, submission)
+	turn := matchSubmissionTurn(session, session.Snapshot(), sentText, submission)
 	if turn == nil {
 		return errors.New("未找到原任务回合，停止结果未知")
 	}
@@ -246,7 +246,7 @@ func (s *Service) interruptTurnAndConfirm(session Session, sentText string, subm
 	if err := session.CancelTurnWithin(turnID, 10*time.Second); err != nil {
 		return fmt.Errorf("停止原任务未确认: %w", err)
 	}
-	turn = matchSubmissionTurn(session.Snapshot(), sentText, submission)
+	turn = matchSubmissionTurn(session, session.Snapshot(), sentText, submission)
 	if turn == nil || turnStatus(turn) == "inProgress" {
 		return errors.New("停止请求后原任务仍在运行，结果未知")
 	}

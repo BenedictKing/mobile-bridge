@@ -6,6 +6,7 @@ const MIGRATE_SCOPES=[
 function migrationNotice(migration){
   if(!migration)return '';
   const text=value=>typeof BridgeI18n==='undefined'?value:BridgeI18n.t(value);
+  if(migration.state==='tracking_closed')return text('迁移追踪已结束，未确认目标已收到内容；网关不会重发。');
   if(migration.state==='dispatching')return text('迁移发送结果待确认，请在目标 App 核实；不会自动重复发送。');
   const warning=String(migration.warning||'').trim();
   return text('迁移尚未发送，正文已保存。')+(warning?' '+text(warning):'');

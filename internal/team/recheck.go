@@ -43,8 +43,8 @@ func (s *Service) RecheckRun(runID string) (*Run, error) {
 		snapshot := session.Snapshot()
 		submission, _ := s.queue.Submission(sessionID, task.SubmissionID)
 		var turn *jsoncompat.Object
-		if submission.NativeTurn {
-			turn = matchSubmissionTurn(snapshot, task.SentText, submission)
+		if submission.NativeTurn || submission.ReceiptRequired {
+			turn = matchSubmissionTurn(session, snapshot, task.SentText, submission)
 		} else {
 			turn = uniqueRecheckTurn(snapshot, task.SentText)
 		}

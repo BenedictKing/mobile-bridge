@@ -927,6 +927,57 @@ for line in sys.stdin:
 	}
 }
 
+func TestPromptWithReceiptBindsTheLocalACPUserTurn(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	script := `import json,sys
+for line in sys.stdin:
+ m=json.loads(line); method=m.get("method"); ident=m.get("id")
+ if method=="initialize": result={"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"fake"},"authMethods":[]}
+ elif method=="session/new": result={"sessionId":"receipt-session"}
+ elif method=="session/prompt":
+  print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"receipt-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}),flush=True)
+  result={"stopReason":"end_turn"}
+ else: result={}
+ print(json.dumps({"jsonrpc":"2.0","id":ident,"result":result}),flush=True)
+`
+	path := filepath.Join(t.TempDir(), "agent.py")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewCommand([]string{python, "-u", path})
+	defer manager.Close()
+	session, err := manager.Create("seed", "/work", "Receipt", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := session.PromptWithReceipt("execute one submission", nil, 3*time.Second)
+	if err != nil || receipt == "" {
+		t.Fatalf("prompt receipt=%q err=%v", receipt, err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var turn *jsoncompat.Object
+	for time.Now().Before(deadline) {
+		turn = session.SubmissionTurn(receipt)
+		if status, _ := turn.MustGet("status").(string); status == "completed" {
+			break
+		}
+		sequence := session.Sequence()
+		session.WaitAfter(sequence, time.Until(deadline))
+	}
+	if turn == nil {
+		t.Fatal("receipt did not resolve its turn")
+	}
+	status, _ := turn.MustGet("status").(string)
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	if status != "completed" || messages == nil || len(messages.Items) != 2 ||
+		messages.Items[1].(*jsoncompat.Object).MustGet("text") != "done" {
+		t.Fatalf("receipt did not resolve its turn: %v", turn)
+	}
+}
+
 func TestBackgroundQuestionSurvivesPromptCompletion(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {

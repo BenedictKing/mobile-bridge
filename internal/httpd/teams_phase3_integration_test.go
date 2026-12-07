@@ -1421,7 +1421,7 @@ func writeTeamPhase3RecoveryState(t *testing.T, dataDir string) (teamID, runAct,
 
 // TestTeamPhase3RecoveryFaces：同 dataDir 重装配 + RecoverAll 后——proposed
 // 动作被 loop 补执行（journal 同 ActionKey 仅一条 action_proposed、必拒动作
-// 落 rejected）、pendingQuestions 复原且会话侧过期的问题被 stale 撤回、缓存
+// 落 rejected）、pendingQuestions 复原且缺少回合归属的问题自动撤回、缓存
 // 任务保持 completed 不重发；再把 team-runs.json 写坏按 journal 重建——
 // pendingQuestions / pendingActions（含 rejected reason）/ 缓存完成 / Run.Round
 // 全在。
@@ -1479,25 +1479,22 @@ func TestTeamPhase3RecoveryFaces(t *testing.T) {
 		t.Fatalf("补执行任务应已派发: %v", records)
 	}
 
-	// ② pendingQuestions 复原 + 会话侧过期撤回：预设问题 open/version=3，
-	// 成员会话是重启后的新进程（无 ask-9 卡）→ decision 走到 Respond 报过期
-	// → 撤回 withdrawn(reason=stale) + 409。
-	detailQ := env.runDetail(t, teamID, runQ)
-	question := phase3FindQuestion(t, detailQ, "q1:ask-9")
-	if question == nil || question["status"] != "open" || question["version"] != float64(3) {
-		t.Fatalf("重启后问题应复原（open/version=3）: %v", question)
+	// ② 原问题与版本仍保留，但新会话句柄不能证明旧受理回执的回合归属；
+	// 未决任务应停靠，旧问题不可再答，防止回复落到别的回合。
+	if !awaitCond(t, 20*time.Second, func() bool {
+		detail := env.runDetail(t, teamID, runQ)
+		question := phase3FindQuestion(t, detail, "q1:ask-9")
+		return detail["status"] == "waiting_input" &&
+			teamTaskOf(t, detail, "q1")["status"] == "outcome_unknown" &&
+			question != nil && question["status"] == "withdrawn" && question["version"] == float64(3)
+	}) {
+		t.Fatalf("回合归属无法核实时，任务应停靠并撤回旧问题: %v", env.runDetail(t, teamID, runQ))
 	}
 	expired := env.decide(t, teamID, runQ, uuid.NewString(), "q1:ask-9", 3, `{"optionId":"opt-a"}`)
-	if expired.Code != http.StatusConflict || !strings.Contains(expired.Body.String(), "请求已过期") {
-		t.Fatalf("会话侧过期应 409: %d %s", expired.Code, expired.Body.String())
+	if expired.Code != http.StatusConflict || !strings.Contains(expired.Body.String(), "已撤回") {
+		t.Fatalf("旧问题不能继续回答: %d %s", expired.Code, expired.Body.String())
 	}
-	if !awaitCond(t, 20*time.Second, func() bool {
-		question = phase3FindQuestion(t, env.runDetail(t, teamID, runQ), "q1:ask-9")
-		return question != nil && question["status"] == "withdrawn"
-	}) {
-		t.Fatalf("过期问题应被 stale 撤回: %v", question)
-	}
-	// 收尾：取消在途 R-q（预设 turn 不存在，watcher 会一直等）。
+	// 收尾：明确取消仍在等待核实的 R-q。
 	if cancel := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+runQ+"/cancel", `{}`); cancel.Code != http.StatusOK {
 		t.Fatalf("清理取消 R-q 失败: %d %s", cancel.Code, cancel.Body.String())
 	}

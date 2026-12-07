@@ -152,7 +152,7 @@ func (s *Server) GoalSettleACP(kind string, session *acpruntime.Session) bool {
 		return true
 	}
 	if goal.ActiveTurnID != turnID {
-		_, _ = s.ACPGoals.Transition(goal.GoalID, goal.GoalID+":manual-intervention:"+turnID, goal.Status, goal.Revision, acpgoal.StatusWaitingReview, "manual turn requires review")
+		_, _, _ = s.ACPGoals.Transition(goal.GoalID, goal.GoalID+":manual-intervention:"+turnID, goal.Status, goal.Revision, acpgoal.StatusWaitingReview, "manual turn requires review")
 		return true
 	}
 	claimed, err := s.ACPGoals.ClaimEvaluation(goal.GoalID, turnID)
@@ -199,6 +199,12 @@ func (h *handler) handleGatewayGoalControl(threadID, action string, body *jsonco
 	if !owned || manager == nil || kind == "mcode" {
 		return false
 	}
+	unlock, err := h.server.lockThreadCommand(h.request.Context(), threadID)
+	if err != nil {
+		h.fail(http.StatusConflict, errorBody(err.Error()))
+		return true
+	}
+	defer unlock()
 	goal, ok := h.server.gatewayGoalFor(kind, threadID)
 	if !ok {
 		h.fail(http.StatusConflict, errorBody("此会话没有网关托管目标"))
@@ -213,6 +219,12 @@ func (h *handler) handleGatewayGoalControl(threadID, action string, body *jsonco
 	if id == "" || expected == "" || revision < 1 {
 		h.fail(http.StatusBadRequest, errorBody("目标操作需要 id、expectedState 和 revision"))
 		return true
+	}
+	if target, _ := body.MustGet("expected").(*jsoncompat.Object); target != nil {
+		if goalID := stringField(target, "goalId"); goalID != "" && goalID != goal.GoalID {
+			h.fail(http.StatusConflict, errorBody("目标已变化，请刷新后再操作"))
+			return true
+		}
 	}
 	next := ""
 	switch action {
@@ -263,6 +275,16 @@ func (h *handler) handleGatewayGoalControl(threadID, action string, body *jsonco
 	}
 	var session *acpruntime.Session
 	if next == acpgoal.StatusDispatching || next == acpgoal.StatusActive {
+		duplicate, err := h.server.ACPGoals.ReplayTransition(goal.GoalID, id, expected, revision, next, action)
+		if err != nil {
+			h.fail(http.StatusConflict, errorBody(err.Error()))
+			return true
+		}
+		if duplicate {
+			current, _ := h.server.ACPGoals.Get(goal.GoalID)
+			h.outputGatewayGoalControl(current)
+			return true
+		}
 		var attachErr error
 		session, attachErr = manager.Attach(threadID, manager.CwdFor(threadID), manager.InitializeTimeout)
 		if attachErr != nil || session == nil || session.ReadOnly() {
@@ -276,24 +298,28 @@ func (h *handler) handleGatewayGoalControl(threadID, action string, body *jsonco
 			}
 		}
 	}
-	updated, err := h.server.ACPGoals.Transition(goal.GoalID, id, expected, revision, next, action)
+	updated, claimed, err := h.server.ACPGoals.Transition(goal.GoalID, id, expected, revision, next, action)
 	if err != nil {
 		h.fail(http.StatusConflict, errorBody(err.Error()))
 		return true
 	}
-	if next == acpgoal.StatusDispatching && updated.Status == acpgoal.StatusDispatching {
+	if claimed && next == acpgoal.StatusDispatching {
 		updated, err = h.server.dispatchGatewayGoal(session, updated, "目标："+updated.Objective+"\n请继续完成目标，并说明本轮结果。")
 		if err != nil {
 			h.fail(http.StatusConflict, errorBody(err.Error()))
 			return true
 		}
 	}
-	if next == acpgoal.StatusActive && session != nil {
+	if claimed && next == acpgoal.StatusActive && session != nil {
 		go h.server.GoalSettleACP(kind, session)
 	}
-	result := jsoncompat.NewObject()
-	result.Set("goal", gatewayGoalView(updated))
-	result.Set("confirmed", updated.Status != acpgoal.StatusOutcomeUnknown)
-	h.output(http.StatusOK, result, contentTypeJSON, "")
+	h.outputGatewayGoalControl(updated)
 	return true
+}
+
+func (h *handler) outputGatewayGoalControl(goal acpgoal.Goal) {
+	result := jsoncompat.NewObject()
+	result.Set("goal", gatewayGoalView(goal))
+	result.Set("confirmed", goal.Status != acpgoal.StatusOutcomeUnknown && goal.Status != acpgoal.StatusDispatching)
+	h.output(http.StatusOK, result, contentTypeJSON, "")
 }

@@ -297,10 +297,9 @@ type runState struct {
 	// 互斥，executeDispatch 收尾时清除。防止「任务在池内排队、快照仍是
 	// planned」被下一轮重复选中。
 	pendingDispatch map[string]bool
-	// taskCwds 记录派发时占用的写锁 cwd（终态释放用；进程重启后注册表
-	// 本身为空，重启恢复由 adoptWatchersLocked 为被收养的在途 exclusive
-	// 任务重新取锁——否则同一 cwd 的其他写任务会在恢复后被立即派发）。
-	taskCwds map[string]string
+	// taskCwds 记录派发或恢复时占用的目录写锁；目录缺失时记录团队守卫。
+	taskCwds              map[string]string
+	teamWriteReservations map[string]string
 	// dispatchedAt 是任务派发时刻（任务超时起算；恢复收养后从收养时刻起算）。
 	dispatchedAt map[string]time.Time
 	// questionSeen 是普通权限卡首次观察时刻（questionID → 时刻，mu 保护），
@@ -340,13 +339,14 @@ func (s *Service) stateFor(runID string) *runState {
 	state := s.runs[runID]
 	if state == nil {
 		state = &runState{
-			runID:           runID,
-			wake:            make(chan struct{}, 1),
-			done:            make(chan struct{}),
-			watchers:        map[string]chan struct{}{},
-			pendingDispatch: map[string]bool{},
-			taskCwds:        map[string]string{},
-			dispatchedAt:    map[string]time.Time{},
+			runID:                 runID,
+			wake:                  make(chan struct{}, 1),
+			done:                  make(chan struct{}),
+			watchers:              map[string]chan struct{}{},
+			pendingDispatch:       map[string]bool{},
+			taskCwds:              map[string]string{},
+			teamWriteReservations: map[string]string{},
+			dispatchedAt:          map[string]time.Time{},
 		}
 		s.runs[runID] = state
 	}
@@ -605,18 +605,57 @@ func (s *Service) startLoopLocked(state *runState) {
 	go s.runLoop(state, generation)
 }
 
-// releaseSettledTaskLocksLocked 释放已落终态任务仍持有的写锁。只有结果未知的
-// 任务会带锁停在终态（settleUnknown 为可能仍在跑的回合保留写锁）；循环（重新）
-// 启动意味着用户已核查并选择继续本 Run，保留的锁随之释放，否则本 Run 后续的
-// 同目录写任务会被自己的旧锁永久挡住。
+// releaseSettledTaskLocksLocked 释放已确认结束的任务守卫。结果未知仍可能
+// 在写；用户继续把其裁定为 stopped 后，才随调度循环重启释放。
 func (s *Service) releaseSettledTaskLocksLocked(state *runState) {
 	run := s.store.Run(state.runID)
 	if run == nil {
 		return
 	}
 	for taskID := range state.taskCwds {
-		if task := findTaskIn(run, taskID); task == nil || terminalTask(task.Status) {
+		if task := findTaskIn(run, taskID); task == nil || task.Status != TaskOutcomeUnknown && terminalTask(task.Status) {
 			s.releaseTaskLockLocked(state, taskID)
+		}
+	}
+	for taskID := range state.teamWriteReservations {
+		if task := findTaskIn(run, taskID); task == nil || task.Status != TaskOutcomeUnknown && terminalTask(task.Status) {
+			s.releaseTaskLockLocked(state, taskID)
+		}
+	}
+}
+
+// reserveRecoveryWriteBarriersLocked 恢复重启后仍可能写入的任务守卫。
+func (s *Service) reserveRecoveryWriteBarriersLocked(state *runState, run *Run) {
+	team := s.store.Team(run.TeamID)
+	for i := range run.Tasks {
+		task := &run.Tasks[i]
+		if !TakesWriteLock(task) {
+			continue
+		}
+		switch task.Status {
+		case TaskOutcomeUnknown, TaskDispatching, TaskRunning:
+		default:
+			continue
+		}
+		if state.taskCwds[task.ID] != "" || state.teamWriteReservations[task.ID] != "" {
+			continue
+		}
+		cwd := ""
+		if task.WorkspaceMode == WorkspaceIsolatedWorktree {
+			if s.Workspaces != nil {
+				cwd, _ = s.Workspaces.Resolve(task.WorkspaceID)
+			}
+		} else {
+			sessionID := taskProviderSessionID(run, task, memberOf(team, task.MemberID))
+			cwd = s.resolver.Cwd(sessionID)
+		}
+		lockID := taskLockKey(run.ID, task.ID)
+		if cwd == "" {
+			s.locks.reserve(writeScope{teamID: run.TeamID}, lockID)
+			state.teamWriteReservations[task.ID] = run.TeamID
+		} else {
+			s.locks.reserve(writeScope{cwd: cwd}, lockID)
+			state.taskCwds[task.ID] = cwd
 		}
 	}
 }
@@ -2432,7 +2471,7 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 		// 先取序号、后读快照：两者之间的变更最多让 watcher 多观察一轮，不会漏掉。
 		observed = session.Sequence()
 		snapshot := session.Snapshot()
-		if turn := matchSubmissionTurn(snapshot, dispatch.sentText, sub); turn != nil {
+		if turn := matchSubmissionTurn(session, snapshot, dispatch.sentText, sub); turn != nil {
 			if task := findTaskIn(s.store.Run(state.runID), dispatch.taskID); task != nil && task.Status == TaskDispatching {
 				turnID, _ := turn.MustGet("id").(string)
 				s.markRunning(state, state.runID, dispatch.taskID, dispatch.sessionID, turnID)
@@ -2484,6 +2523,10 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 				return false, session, observed // 未知形态：继续观察
 			}
 		}
+		if sub.ReceiptRequired && !sub.NativeTurn && sub.Status == SubStatusAccepted {
+			s.settleUnknown(state, state.runID, dispatch.taskID, "发送已受理，但无法确认本次派发的 ACP 回合，请核查原会话")
+			return true, session, observed
+		}
 		// 找不到本任务 turn：账本未确认且会话空闲 → 结果未知（§8.3 第 6 条）。
 		// 账本的 unknown 同时是派发的过渡态（dispatchQueuedThread 在
 		// dispatchSubmission 前先落 unknown 防崩溃重发，queue.go）：观察点可能
@@ -2529,7 +2572,7 @@ func (s *Service) confirmUnknownIdle(state *runState, dispatch *taskDispatch) bo
 		return false // 会话不可达：交回主循环按「暂不可达」继续等。
 	}
 	snapshot := session.Snapshot()
-	if matchSubmissionTurn(snapshot, dispatch.sentText, sub) != nil {
+	if matchSubmissionTurn(session, snapshot, dispatch.sentText, sub) != nil {
 		return false // turn 已出现：正常观察。
 	}
 	status, _ := snapshot.MustGet("status").(string)
@@ -3733,9 +3776,14 @@ func (s *Service) markRunning(state *runState, runID, taskID, sessionID, turnID 
 
 // releaseTaskLockLocked 释放任务占用的项目写锁。
 func (s *Service) releaseTaskLockLocked(state *runState, taskID string) {
+	lockID := taskLockKey(state.runID, taskID)
 	if cwd, held := state.taskCwds[taskID]; held {
-		s.locks.Release(cwd, taskLockKey(state.runID, taskID))
+		s.locks.Release(cwd, lockID)
 		delete(state.taskCwds, taskID)
+	}
+	if teamID, held := state.teamWriteReservations[taskID]; held {
+		s.locks.release(writeScope{teamID: teamID}, lockID)
+		delete(state.teamWriteReservations, taskID)
 	}
 }
 
@@ -3743,10 +3791,12 @@ func (s *Service) releaseTaskLockLocked(state *runState, taskID string) {
 // 持有 state.mu）。供全部终局收尾路径共用（fold/取消/Run 消失）；记账失败
 // 的中间路径绝不能调用——锁的存续必须与任务的在途状态一致。
 func (s *Service) releaseAllTaskLocksLocked(state *runState) {
-	for taskID, cwd := range state.taskCwds {
-		s.locks.Release(cwd, taskLockKey(state.runID, taskID))
+	for taskID := range state.taskCwds {
+		s.releaseTaskLockLocked(state, taskID)
 	}
-	state.taskCwds = map[string]string{}
+	for taskID := range state.teamWriteReservations {
+		s.releaseTaskLockLocked(state, taskID)
+	}
 }
 
 // finishRunLocked 把 run 落到 fold 终态并收尾（释放全部写锁、关闭 done）。
@@ -3772,7 +3822,6 @@ func (s *Service) finishRunLocked(state *runState, run *Run, status, stopReason 
 		withdrawRunQuestions(fresh, questionWithdrawRunFinished, "runner")
 		return nil, true
 	})
-	s.releaseAllTaskLocksLocked(state)
 	if err != nil {
 		log.Printf("team run %s 终局记账失败，循环保持存活待重试: %v", run.ID, err)
 		return true
@@ -4226,80 +4275,97 @@ func (s *Service) Resume(runID string) (*Run, error) {
 // 暂停驻留不该烧时钟）。终态或不存在的 run 直接跳过。
 func (s *Service) RecoverRun(runID string) error {
 	state := s.stateFor(runID)
-	parked := false
-	if err := func() error {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		run := s.store.Run(runID)
-		if run != nil && run.Swarm != nil {
-			if err := s.syncSwarmLocked(run); err != nil {
-				return err
-			}
-			run = s.store.Run(runID)
-		}
-		if run == nil || terminalRun(run.Status) {
-			return nil
-		}
-		events, err := s.journal.Replay()
-		if err != nil {
-			return fmt.Errorf("run %s 对账失败: %w", runID, err)
-		}
-		// 预算计量重建（§9）：已派发数按 journal 重放（与运行期增量同一
-		// 口径，countRunDispatches 去重幂等）——重启绝不丢预算事实。
-		state.dispatchCount = countRunDispatches(events, runID)
-		transitions := ReconcileRun(run, events, &serviceProbe{service: s})
-		if len(transitions) > 0 {
-			if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
-				applied, _ := applyTransitions(fresh, transitions, "runner")
-				return applied, len(applied) > 0 || len(transitions) > 0
-			}); err != nil {
-				return err
-			}
-		}
-		// 崩溃窗口补偿：journal 已记账、快照未保存的 dispatching/running 任务
-		// 补回 submissionId/attempt（幂等键确定性派生，§6.2）。
-		s.backfillDispatchesLocked(runID)
-		fresh := s.store.Run(runID)
-		if fresh == nil || terminalRun(fresh.Status) {
-			s.finishLocked(state)
-			return nil
-		}
-		// 存量补偿：修订 Run 已建、父 Run 仍停靠（早于修订 Run 接替父 Run 的版本遗留，
-		// 含显式「创建修订 Run」）→ 收尾父 Run，不再驻留。
-		if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeParentLocked(state, fresh, child) {
-			return nil
-		}
-		// 中断更新的意图在结果确认前遇到重启：停止是否生效无法确认，记为结果未知并停靠，
-		// 不自动重发（原先无人收口，重建时还会被静默落成 stopped）。
-		for _, task := range fresh.Tasks {
-			if task.UpdateStatus == TaskUpdateInterruptPending {
-				if err := s.parkUnknownTaskUpdateLocked(runID, task.ID, "中断更新在结果确认前网关重启，未自动重发：请核查原任务后继续或取消"); err != nil {
-					log.Printf("team run %s 中断更新 %s 停靠失败: %v", runID, task.ID, err)
-				}
-			}
-		}
-		if fresh = s.store.Run(runID); fresh == nil || terminalRun(fresh.Status) {
-			return nil
-		}
-		if fresh.Status == RunWaitingInput || fresh.Status == RunPaused {
-			parked = true
-			return nil // 驻留等待 resume：不启动调度循环（deadline 不重臂）。
-		}
-		// stall 锚点重建（§6.3）：journal 最近 task_completed 的 createdAt
-		// （无有效时间戳回退当前时刻，见 notify.go 的施工顺序依赖说明）。
-		s.rebuildLastSuccessAt(state, events)
-		s.startLoopLocked(state)
-		return nil
-	}(); err != nil {
+	if err := s.reconcileRecoveredRun(state); err != nil {
 		return err
 	}
+	s.activateRecoveredRun(state)
+	return nil
+}
+
+func (s *Service) reconcileRecoveredRun(state *runState) error {
+	runID := state.runID
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	defer func() {
+		run := s.store.Run(runID)
+		if run == nil || terminalRun(run.Status) {
+			s.finishLocked(state)
+			return
+		}
+		// 即使对账失败，也要保住快照中已知的写入。
+		s.reserveRecoveryWriteBarriersLocked(state, run)
+	}()
+	run := s.store.Run(runID)
+	if run != nil && run.Swarm != nil {
+		if err := s.syncSwarmLocked(run); err != nil {
+			return err
+		}
+		run = s.store.Run(runID)
+	}
+	if run == nil || terminalRun(run.Status) {
+		return nil
+	}
+	events, err := s.journal.Replay()
+	if err != nil {
+		return fmt.Errorf("run %s 对账失败: %w", runID, err)
+	}
+	// 预算计量重建（§9）：已派发数按 journal 重放（与运行期增量同一
+	// 口径，countRunDispatches 去重幂等）——重启绝不丢预算事实。
+	state.dispatchCount = countRunDispatches(events, runID)
+	transitions := ReconcileRun(run, events, &serviceProbe{service: s})
+	if len(transitions) > 0 {
+		if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
+			applied, _ := applyTransitions(fresh, transitions, "runner")
+			return applied, len(applied) > 0 || len(transitions) > 0
+		}); err != nil {
+			return err
+		}
+	}
+	// 崩溃窗口补偿：journal 已记账、快照未保存的 dispatching/running 任务
+	// 补回 submissionId/attempt（幂等键确定性派生，§6.2）。
+	s.backfillDispatchesLocked(runID)
+	fresh := s.store.Run(runID)
+	if fresh == nil || terminalRun(fresh.Status) {
+		return nil
+	}
+	// 存量补偿：修订 Run 已建、父 Run 仍停靠（早于修订 Run 接替父 Run 的版本遗留，
+	// 含显式「创建修订 Run」）→ 收尾父 Run，不再驻留。
+	if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeParentLocked(state, fresh, child) {
+		return nil
+	}
+	// 中断更新的意图在结果确认前遇到重启：停止是否生效无法确认，记为结果未知并停靠，
+	// 不自动重发（原先无人收口，重建时还会被静默落成 stopped）。
+	for _, task := range fresh.Tasks {
+		if task.UpdateStatus == TaskUpdateInterruptPending {
+			if err := s.parkUnknownTaskUpdateLocked(runID, task.ID, "中断更新在结果确认前网关重启，未自动重发：请核查原任务后继续或取消"); err != nil {
+				log.Printf("team run %s 中断更新 %s 停靠失败: %v", runID, task.ID, err)
+			}
+		}
+	}
+	// stall 锚点重建（§6.3）：journal 最近 task_completed 的 createdAt
+	// （无有效时间戳回退当前时刻，见 notify.go 的施工顺序依赖说明）。
+	s.rebuildLastSuccessAt(state, events)
+	return nil
+}
+
+func (s *Service) activateRecoveredRun(state *runState) {
+	state.mu.Lock()
+	run := s.store.Run(state.runID)
+	if run == nil || terminalRun(run.Status) {
+		state.mu.Unlock()
+		return
+	}
+	parked := run.Status == RunWaitingInput || run.Status == RunPaused
+	if !parked {
+		s.startLoopLocked(state)
+	}
+	state.mu.Unlock()
 	if parked {
 		// 收养解耦（§12 阶段四工作项 2）：waiting_input/paused Run 的在途任务
 		// 重启后重新有人观察（watcher 自带任务超时兜底），但绝不启动调度循环
 		// ——startLoopLocked 会重臂 run 超时时钟，驻留语义只归 resume。
 		s.adoptInFlight(state)
 	}
-	return nil
 }
 
 // adoptInFlight 为 run 快照在途（dispatching/running）的任务补 watcher
@@ -4442,14 +4508,26 @@ func (s *Service) reconcileLoop(ctx context.Context, interval time.Duration, don
 	}
 }
 
-// RecoverAll 在网关启动时对全部 run 逐个对账；单个 run 失败不阻断其余
-// （返回首个错误）。
+// RecoverAll 在开放任何 Run 的调度前对账并恢复全部写锁守卫。
+// 单个 Run 对账失败不阻断其余（返回首个错误）。
 func (s *Service) RecoverAll() error {
 	var firstErr error
+	var recovered []*runState
 	for _, run := range s.store.Runs() {
-		if err := s.RecoverRun(run.ID); err != nil && firstErr == nil {
-			firstErr = err
+		if terminalRun(run.Status) {
+			continue
 		}
+		state := s.stateFor(run.ID)
+		if err := s.reconcileRecoveredRun(state); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		recovered = append(recovered, state)
+	}
+	for _, state := range recovered {
+		s.activateRecoveredRun(state)
 	}
 	// 路由循环原本只在接受新输入时惰性启动：重启后若没有新消息，停靠/排队中的
 	// 输入（等 Run 收尾释放槽位、等验证结束）没有任何定时补泵，会一直等下去。

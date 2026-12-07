@@ -3,6 +3,8 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const {readFileSync}=require('node:fs');
+const {PendingCommands,MemoryStorage}=require('./helpers/pending_commands.js');
+const {ComposerDrafts}=require('../web/drafts.js');
 const shell=require('../web/shell-command.js');
 
 test('shell prompt round-trips command and output without tag injection',()=>{
@@ -17,22 +19,23 @@ test('shell prompt round-trips command and output without tag injection',()=>{
 
 function composer({active=false,fail=false}={}){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
-  const helperStart=source.indexOf('async function runShellSubmission'),submitEnd=source.indexOf("$('message').onkeydown",helperStart);
+  const helperStart=source.indexOf('function clearComposerDraft('),submitEnd=source.indexOf("$('message').onkeydown",helperStart);
+  const composerStart=source.indexOf('function composerFields()'),composerEnd=source.indexOf('function loadComposerDraft(',composerStart);
   assert.ok(helperStart>=0&&submitEnd>helperStart);
   const nodes={message:{value:'!printf hi',readOnly:false},composer:{},'send-error':{textContent:''},'send-mode':{value:'send'},'work-mode':{value:'goal'}};
   const calls=[],result={command:'printf hi',cwd:'/work',exitCode:0,stdout:'hi\n',stderr:'',stdoutTruncated:false,stderrTruncated:false};
   const context={
-    $:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},window:{BridgeShellCommand:shell,BridgePresentation:{resizeMessage(){},showError(){}},BridgePendingCommands:{prepare:(key,payload)=>payload,remove(){}}},
+    $:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},window:{BridgeShellCommand:shell,BridgePresentation:{resizeMessage(){},showError(){}},BridgePendingCommands:new PendingCommands(new MemoryStorage())},
     sending:false,currentId:'chat',currentHost:'local',currentTeam:null,state:{status:active?'active':'idle',readOnly:false},
     closeSkillSuggestions(){},syncSendButton(){},toast(){},sessionUrl:(id,action,host)=>'/api/sessions/'+id+'/'+action+'?host='+host,
     attachments:{ready:()=>true,ids:()=>[],setLocked(){},clear(){}},invalidSkills:new Set(),selectedSkills:new Set(),
     parsePlainCommand:()=>null,parseTeamCommand:()=>null,workModes:{selection:'goal',value:()=>nodes['work-mode'].value,render(){},submitted(){}},
-    composerDrafts:{save(){},confirm(){},clear(){}},saveDraft:()=>({revision:1}),sessionStorage:{getItem:()=>null,removeItem(){}},
+    composerDrafts:new ComposerDrafts(new MemoryStorage(),'instance'),sessionStorage:new MemoryStorage(),updateSkillSuggestions(){},
     chatKey:()=> 'local|chat',uuid:()=> 'request-1',bumpRecency(){},renderSkillPills(){},renderQueue(){},
     api:async(path,body)=>{calls.push({path,body});if(path.includes('/shell?')){if(fail)throw Error('network lost');return result;}return{status:active?'queued':'accepted'};},
   };
   nodes.composer.requestSubmit=()=>{context.followup=nodes.composer.onsubmit({preventDefault(){}});};
-  vm.runInNewContext(source.slice(helperStart,submitEnd),context);
+  vm.runInNewContext(source.slice(composerStart,composerEnd)+'\n'+source.slice(helperStart,submitEnd),context);
   return{nodes,calls,context,result};
 }
 

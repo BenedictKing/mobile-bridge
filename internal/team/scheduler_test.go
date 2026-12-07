@@ -205,6 +205,31 @@ func TestLockRegistryAcquireRelease(t *testing.T) {
 	}
 }
 
+func TestLockRegistryReservesUnknownWriterBehindCurrentHolder(t *testing.T) {
+	locks := NewLockRegistry()
+	if !locks.Acquire("/repo", "current-writer") {
+		t.Fatal("initial writer did not acquire lock")
+	}
+	scope := writeScope{cwd: "/repo"}
+	locks.reserve(scope, "unknown-writer")
+	locks.reserve(scope, "another-unknown-writer")
+	if locks.Acquire("/repo", "new-writer") {
+		t.Fatal("reservation must block new writers")
+	}
+	locks.Release("/repo", "current-writer")
+	if locks.Acquire("/repo", "new-writer") {
+		t.Fatal("unknown writers still hold the workspace")
+	}
+	locks.Release("/repo", "unknown-writer")
+	if locks.Holder("/repo") != "another-unknown-writer" || locks.Acquire("/repo", "new-writer") {
+		t.Fatal("resolving one writer must not release the other")
+	}
+	locks.Release("/repo", "another-unknown-writer")
+	if !locks.Acquire("/repo", "new-writer") {
+		t.Fatal("resolving unknown task should release the workspace")
+	}
+}
+
 func TestLockRegistryConcurrentAcquire(t *testing.T) {
 	locks := NewLockRegistry()
 	const contenders = 16

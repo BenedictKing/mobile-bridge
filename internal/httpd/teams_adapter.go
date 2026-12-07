@@ -107,7 +107,9 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 	if a.server.Queue == nil {
 		return team.TeamSubmission{}, false
 	}
-	receipt := team.TeamSubmission{NativeTurn: a.server.Creations.teamCodexTarget(threadID) != nil}
+	receipt := team.TeamSubmission{
+		NativeTurn: a.server.Creations.teamCodexTarget(threadID) != nil, ReceiptRequired: true,
+	}
 	entry := a.server.Queue.get(threadID, submissionID)
 	if entry == nil {
 		return receipt, false
@@ -120,6 +122,7 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 		errorText = fmt.Sprintf("队列派发失败（重试 %d 次）：%s", entry.QueueAttempts, entry.LastQueueError)
 	}
 	receipt.Status, receipt.Error, receipt.TurnID = entry.Status, errorText, entry.TurnID
+	receipt.ACPTurnReceipt = entry.ACPTurnReceipt
 	return receipt, true
 }
 

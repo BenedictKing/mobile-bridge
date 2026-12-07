@@ -27,17 +27,17 @@ class PendingCommands{
     }catch{throw Error('无法读取未确认命令，请检查浏览器存储后重试');}
     return items.sort((a,b)=>a.createdAt-b.createdAt);
   }
-  save(context,payload){
+  save(context,payload,details={}){
     const id=payload.id||payload.commandId;if(!id)throw Error('命令身份不能为空');
-    try{this.storage.setItem(this.key(context)+id,JSON.stringify({version:1,createdAt:Date.now(),payload}));}
+    try{this.storage.setItem(this.key(context)+id,JSON.stringify({version:1,createdAt:Date.now(),payload,...details}));}
     catch{throw Error('无法保存未确认命令，尚未提交，请检查浏览器存储');}
     return payload;
   }
-  prepare(context,payload){
+  prepare(context,payload,details={}){
     const prior=this.entries(context),match=prior.find(item=>this.signature(item)===this.signature(payload));
     if(match)return match;
     if(prior.length)throw Error('上一条命令尚未确认，请先重试或核实后移除本地记录');
-    return this.save(context,payload);
+    return this.save(context,payload,details);
   }
   // Flags live on the record, never in the payload, so signature matching and
   // the gateway's idempotency stay as they were.

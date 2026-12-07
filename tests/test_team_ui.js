@@ -197,6 +197,22 @@ test('team policy editor exposes every adjustable limit and saves only changed f
   await save.onclick();
   assert.equal(sent.length,1,'低于下限不提交');
 });
+test('new teams default to approval-gated auto dispatch',()=>{
+  const previousOption=global.Option;
+  global.Option=function(label,value){return Object.assign(new FakeNode('option'),{textContent:label,value});};
+  try{
+  const panel=new TeamsPanel({root:new FakeNode('div'),request:async()=>({})});
+  panel.loadProjects=()=>{};
+  panel.projects=[];panel.teams=[];
+  panel.render();
+  const createButton=panel.root.querySelectorAll('button').find(button=>button.textContent===BridgeI18n.t('新建团队'));
+  createButton.onclick();
+  assert.equal(panel.create.autoDispatch,false);
+  const checkboxes=panel.renderCreateForm().querySelectorAll('input').filter(input=>input.type==='checkbox');
+  assert.equal(checkboxes.length,1);
+  assert.equal(checkboxes[0].checked,false);
+  }finally{global.Option=previousOption;}
+});
 test('requests that need the member chat are shown with a way to open it',()=>{
   const {renderTeamQuestionCard}=require('../web/team.js');
   const opened=[];

@@ -24,9 +24,10 @@ class WorkModes {
     const key=this.key,storageKey='goal-action:'+key;
     const goal=this.view?.goal;
     const expected=goal?Object.fromEntries(['objective','status','createdAt','createdAtMs','goalId'].filter(k=>goal[k]!=null).map(k=>[k,goal[k]])):{};
-    const fingerprint=JSON.stringify({kind,fields,expected});
+    const revision=goal?.provider==='gateway'?{revision:goal.revision,expectedState:goal.status}:{};
+    const fingerprint=JSON.stringify({kind,fields,expected,...revision});
     let pending;try{pending=JSON.parse(this.storage.getItem(storageKey));}catch{}
-    if(!pending||pending.fingerprint!==fingerprint)pending={fingerprint,payload:{id:this.newId(),...fields,expected,uiLocale:BridgeI18n.locale(),...(goal?.provider==='gateway'?{revision:goal.revision,expectedState:goal.status}:{})}};
+    if(!pending||pending.fingerprint!==fingerprint)pending={fingerprint,payload:{id:this.newId(),...fields,expected,uiLocale:BridgeI18n.locale(),...revision}};
     this.storage.setItem(storageKey,JSON.stringify(pending));
     this.cancelBusy=kind==='cancel';this.statusBusy=kind==='cancel'?null:kind;this.actionError='';this.render();
     try{await run(pending.payload);this.storage.removeItem(storageKey);if(this.key===key)this.editing=false;}
@@ -110,7 +111,8 @@ class WorkModes {
       if(!['complete','completed','cancelled'].includes(goal.status))actions.append(button(this.cancelBusy?t('正在关闭目标…'):t('关闭目标'),'goal-cancel secondary',()=>this.cancel(),this.busy()));
       if(this.editing&&goal.status==='paused'){
         const input=node('textarea','', 'goal-editor');input.value=this.editText;input.maxLength=4000;input.rows=3;input.disabled=this.busy();input.setAttribute('aria-label',t('目标内容'));input.oninput=()=>{this.editText=input.value;};
-        goalDetails.append(input,node('p',t('修改目标内容会重置用量统计，保存后保持暂停。'),'muted'));
+        const hint=goal.provider==='gateway'?'修改目标后保留已用自动轮数，状态仍为暂停。':'修改目标内容会重置用量统计，保存后保持暂停。';
+        goalDetails.append(input,node('p',t(hint),'muted'));
         goalDetails.append(button(t('保存目标'),'goal-save primary',()=>this.saveEdit(),this.busy()),button(t('放弃修改'),'secondary',()=>{this.editing=false;this.render();},this.busy()));
       }
     }

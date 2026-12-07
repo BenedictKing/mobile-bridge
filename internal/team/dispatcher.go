@@ -272,7 +272,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 
 	// ③ 写锁：exclusive 任务先取 cwd 级写锁（§6.4 规则 1/2）；取不到暂缓。
 	if TakesWriteLock(task) {
-		if !s.locks.Acquire(cwd, taskLockKey(run.ID, task.ID)) {
+		if !s.locks.acquire(run.TeamID, cwd, taskLockKey(run.ID, task.ID)) {
 			return nil, nil
 		}
 	}
@@ -530,7 +530,7 @@ func (s *Service) cancelTurnIfOurs(session Session, sentText string, submission 
 	if session == nil {
 		return false
 	}
-	turn := matchSubmissionTurn(session.Snapshot(), sentText, submission)
+	turn := matchSubmissionTurn(session, session.Snapshot(), sentText, submission)
 	if turn == nil {
 		return false
 	}
@@ -541,9 +541,20 @@ func (s *Service) cancelTurnIfOurs(session Session, sentText string, submission 
 	return turnID != "" && session.CancelTurnWithin(turnID, 0) == nil
 }
 
-// Native receipts identify the exact turn even when another task sent the same text.
-func matchSubmissionTurn(snapshot *jsoncompat.Object, sentText string, submission TeamSubmission) *jsoncompat.Object {
+// A receipt proves which turn belongs to this submission, regardless of text.
+func matchSubmissionTurn(session Session, snapshot *jsoncompat.Object, sentText string, submission TeamSubmission) *jsoncompat.Object {
+	if submission.ACPTurnReceipt != "" {
+		if tracker, ok := session.(interface {
+			SubmissionTurn(string) *jsoncompat.Object
+		}); ok {
+			return tracker.SubmissionTurn(submission.ACPTurnReceipt)
+		}
+		return nil
+	}
 	if !submission.NativeTurn {
+		if submission.ReceiptRequired || submission.Status == SubStatusUnknown {
+			return nil
+		}
 		return matchTurn(snapshot, sentText)
 	}
 	if snapshot == nil || submission.TurnID == "" {

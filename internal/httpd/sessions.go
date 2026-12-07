@@ -485,6 +485,7 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 							h.fail(http.StatusConflict, errorBody("迁移发送已开始，请在目标会话核实，避免重复发送"))
 							return true
 						}
+						defer h.server.Creations.finishDispatch(requestID)
 						_, retryErr = h.server.Codex.StartTurnWithOptions(threadID, submissionID, pending.Message, "send", "", nil, nil)
 						if retryErr != nil {
 							h.fail(http.StatusConflict, errorBody("迁移发送结果尚不确定，请在目标会话核实，避免重复发送: "+retryErr.Error()))
@@ -948,14 +949,9 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			h.fail(http.StatusBadRequest, errorBody("消息内容不能为空"))
 			return true
 		}
-		// Queue semantics (Python send): queue joins the durable ledger;
-		// direct sends record first so retries are duplicates. A failure
-		// before the prompt provably left the agent untouched, so the entry
-		// returns to the queue instead of reporting a phantom acceptance.
-		dispatched := false
-		// requeueID is the ledger entry a refused prompt goes back to (only
-		// fresh direct sends, which are recorded as unknown).
-		requeueID := ""
+		// A direct write claims its submission before preflight. Validation
+		// failures never become new prompts; only proven prompt refusals requeue.
+		claimedID := ""
 		if h.server.Queue != nil {
 			if mode == "queue" {
 				h.handleQueuedSend(threadID, object)
@@ -975,22 +971,18 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 				return true
 			}
 			if prior.Status == SubUnknown {
-				requeueID = prior.ID
+				claimedID = prior.ID
 			}
 			defer func() {
-				if dispatched {
-					return
-				}
-				// Cleared once the busy branch has requeued: by then the queue
-				// worker may already own the entry, and requeuing it again
-				// could resend a message that is being dispatched.
-				if requeueID != "" {
-					h.server.Queue.requeueEntry(threadID, requeueID, "消息未送达，已回到队列")
+				if claimedID != "" {
+					_ = h.server.Queue.failEntry(threadID, claimedID, "发送校验未通过，消息尚未发送")
 				}
 			}()
 		}
 		if h.queueBlockedDirect(threadID, readSubmissionPayload(object)) {
-			requeueID = ""
+			if mode != "steer" {
+				claimedID = ""
+			}
 			return true
 		}
 		var attachmentFiles []acpadapter.FileSpec
@@ -1043,11 +1035,14 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			}
 			injected, steerErr := session.Steer(manager.SteerMethod, text)
 			if steerErr != nil {
+				// Request errors also cover lost acknowledgments after a write.
+				// Leave the durable claim unknown; never turn it into a prompt.
+				claimedID = ""
 				h.fail(http.StatusConflict, errorBody(steerErr.Error()))
 				return true
 			}
 			if injected {
-				dispatched = true
+				claimedID = ""
 				if !h.acceptDirectSubmission(threadID, stringField(object, "id"), "") {
 					return true
 				}
@@ -1083,9 +1078,10 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 		if mode != "steer" {
 			extra = h.server.conventionExtras(text, extra)
 		}
+		requeueID := claimedID
+		claimedID = ""
 		callErr := session.PromptWithBlocks(text, extra, 3600*time.Second, attachmentFiles...)
 		if callErr == nil {
-			dispatched = true
 			if !h.acceptDirectSubmission(threadID, stringField(object, "id"), "") {
 				return true
 			}
@@ -1098,7 +1094,6 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			// so the phone clears the draft and shows the queue card instead
 			// of an error for a message that will still be sent.
 			id := requeueID
-			requeueID = ""
 			h.server.Queue.requeueEntry(threadID, id, "当前任务完成后发送")
 			if entry := h.server.Queue.get(threadID, id); entry != nil && entry.Status == SubQueued {
 				result := jsoncompat.NewObject()
@@ -1109,10 +1104,8 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 				h.fail(http.StatusConflict, errorBody(callErr.Error()))
 			}
 		} else {
-			if !promptNotSubmitted(callErr) {
-				// A write may have been truncated after reaching the agent. Keep
-				// the ledger unknown instead of scheduling a duplicate prompt.
-				requeueID = ""
+			if requeueID != "" && promptNotSubmitted(callErr) {
+				_ = h.server.Queue.requeueEntry(threadID, requeueID, "消息未送达，已回到队列")
 			}
 			h.fail(http.StatusConflict, errorBody(callErr.Error()))
 		}

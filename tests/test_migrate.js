@@ -63,6 +63,7 @@ test('migration notices distinguish saved text from unconfirmed delivery',()=>{
   assert.equal(context.migrationNotice(null),'');
   assert.match(context.migrationNotice({state:'waiting_for_target',warning:'desktop unavailable'}),/正文已保存.*desktop unavailable/);
   assert.match(context.migrationNotice({state:'dispatching'}),/结果待确认.*不会自动重复发送/);
+  assert.match(context.migrationNotice({state:'tracking_closed'}),/追踪已结束.*未确认.*不会重发/);
 });
 
 test('migration targets exclude the current agent',()=>{

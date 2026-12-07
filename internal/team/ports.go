@@ -31,10 +31,12 @@ const (
 
 // TeamSubmission 是 submissions 账本条目的 team 侧只读视图。
 type TeamSubmission struct {
-	Status     string
-	Error      string
-	TurnID     string
-	NativeTurn bool
+	Status          string
+	Error           string
+	TurnID          string
+	NativeTurn      bool
+	ACPTurnReceipt  string
+	ReceiptRequired bool
 }
 
 // QueueAdapter 把任务投递到既有 submissions 队列（§6.2）。实现方（httpd）：

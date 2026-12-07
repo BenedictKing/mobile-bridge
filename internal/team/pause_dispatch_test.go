@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // 暂停与停靠后的派发、超时与重试预算（N17/N18/N28），以及结果未知任务的写锁（N19）。
@@ -190,4 +192,78 @@ func TestResumeReleasesUnknownTaskLockForOwnRun(t *testing.T) {
 	}
 	h.waitForSubmission(t, "s-dev", "resume 后 w2 派发")
 	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+}
+
+func TestRecoveryRestoresUnknownTaskWorkspaceLock(t *testing.T) {
+	h := newDispatchHarness(t)
+	const cwd = "/shared-ws"
+	h.resolver.setCwd("s-dev", cwd)
+	task := Task{
+		ID: "unknown-writer", MemberID: "dev", Status: TaskOutcomeUnknown,
+		SubmissionID: uuid.NewString(), DispatchSessionID: "s-dev", SentText: "still writing",
+		Attempt: 1, WriteLock: TaskWriteLockExclusive,
+	}
+	run := inflightRun(task)
+	run.ID, run.TeamID, run.Status, run.StopReason = "restart-lock", h.team.ID, RunWaitingInput, "发送结果未知，需人工对账"
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	h.resolver.setSession("s-dev", newFakeSession("s-dev", cwd, turnInProgress("still writing")))
+	if _, _, err := h.queue.Enqueue("s-dev", task.SubmissionID, task.SentText); err != nil {
+		t.Fatal(err)
+	}
+	h.queue.setStatus("s-dev", task.SubmissionID, SubStatusUnknown, "")
+	if err := h.service.RecoverRun(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if h.taskOf(run.ID, task.ID).Status != TaskOutcomeUnknown {
+		t.Fatal("重启恢复不得更改结果未知任务")
+	}
+	if h.service.locks.Acquire(cwd, taskLockKey("other-run", "other-task")) {
+		t.Fatal("仍可能写入的未知任务恢复后必须保护同一工作区")
+	}
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !h.service.locks.Acquire(cwd, taskLockKey("other-run", "other-task")) {
+		t.Fatal("用户核查后继续应释放守卫")
+	}
+}
+
+func TestUnknownTaskWithoutCwdBlocksTeamWrites(t *testing.T) {
+	h := newDispatchHarness(t)
+	task := Task{
+		ID: "unknown-writer", MemberID: "dev", Status: TaskOutcomeUnknown,
+		DispatchSessionID: "s-dev", WriteLock: TaskWriteLockExclusive,
+	}
+	run := inflightRun(task)
+	run.TeamID = h.team.ID
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	h.resolver.setCwd("s-dev", "")
+	if err := h.service.RecoverAll(); err != nil {
+		t.Fatal(err)
+	}
+	if h.service.locks.acquire(h.team.ID, "/repo", "other-task") {
+		t.Fatal("无法定位未知写任务时必须阻止该团队的新写派发")
+	}
+	if !h.service.locks.acquire("different-team", "/unrelated", "other-task") {
+		t.Fatal("目录未知的守卫不应冻结其他团队")
+	}
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !h.service.locks.acquire(h.team.ID, "/repo", "other-task") {
+		t.Fatal("恢复的团队级守卫应在用户核查后释放")
+	}
+}
+
+func TestUnknownACPSubmissionDoesNotMatchTurnByText(t *testing.T) {
+	const text = "same text from an older ACP attempt"
+	session := newFakeSession("s-dev", "/tmp/dev", turnCompleted(text, "stale result"))
+	submission := TeamSubmission{Status: SubStatusUnknown, ReceiptRequired: true}
+	if turn := matchSubmissionTurn(session, session.Snapshot(), text, submission); turn != nil {
+		t.Fatalf("unknown ACP submission matched an older turn by text: %v", turn)
+	}
 }

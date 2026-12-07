@@ -28,11 +28,12 @@ func (s *Server) migrationMeta(threadID string) any {
 	if s.Creations == nil {
 		return nil
 	}
-	entry := s.Creations.migrationForTarget(threadID)
+	requestID, entry := s.Creations.migrationTarget(threadID, true)
 	if entry == nil {
 		return nil
 	}
 	meta := jsoncompat.NewObject()
+	meta.Set("requestId", requestID)
 	meta.Set("state", entry.State)
 	meta.Set("warning", entry.Warning)
 	return meta
@@ -733,6 +734,28 @@ func (h *handler) handleMigrate(threadID string) {
 		return
 	}
 	body := value.(*jsoncompat.Object)
+	phase := stringField(body, "phase")
+	requestID := stringField(body, "id")
+	if phase == "close_uncertain" {
+		if _, err := uuid.Parse(requestID); err != nil {
+			h.fail(http.StatusBadRequest, errorBody("迁移请求标识无效"))
+			return
+		}
+		if h.server.Creations == nil {
+			h.fail(http.StatusServiceUnavailable, errorBody("迁移账本不可用"))
+			return
+		}
+		state, err := h.server.Creations.closeUncertainMigration(requestID, threadID, body.MustGet("verified") == true)
+		if err != nil {
+			h.fail(http.StatusConflict, errorBody(err.Error()))
+			return
+		}
+		result := jsoncompat.NewObject()
+		result.Set("state", state)
+		result.Set("sent", state == "sent")
+		h.output(http.StatusOK, result, contentTypeJSON, "")
+		return
+	}
 	if stringField(body, "teamMaintenance") == "compact" {
 		teamID := stringField(body, "teamId")
 		if teamID == "" || h.server.TeamStore == nil {
@@ -753,7 +776,6 @@ func (h *handler) handleMigrate(threadID string) {
 			return
 		}
 	}
-	requestID := stringField(body, "id")
 	if _, parseErr := uuid.Parse(requestID); parseErr != nil {
 		h.fail(http.StatusBadRequest, errorBody("迁移请求标识无效"))
 		return
@@ -769,7 +791,6 @@ func (h *handler) handleMigrate(threadID string) {
 		h.fail(http.StatusBadRequest, errorBody("后续指示最多 8000 字"))
 		return
 	}
-	phase := stringField(body, "phase")
 	if phase != "" && phase != "prepare" && phase != "abandon" {
 		h.fail(http.StatusBadRequest, errorBody("未知的迁移阶段"))
 		return
@@ -949,6 +970,10 @@ func (h *handler) handleMigrate(threadID string) {
 			return
 		}
 		if !claimed {
+			if entry.State == "tracking_closed" {
+				h.fail(http.StatusConflict, errorBody("该迁移追踪已结束；如需重新迁移，请发起新的请求"))
+				return
+			}
 			if target == nil && stringField(body, "execution") != "" && entry.Execution != "" && entry.Execution != execution {
 				h.fail(http.StatusBadRequest, errorBody("同一创建请求不能用于不同执行方"))
 				return
@@ -965,8 +990,16 @@ func (h *handler) handleMigrate(threadID string) {
 			createdID = entry.ID
 			alreadySent = entry.Sent
 			if entry.State == "dispatching" {
-				h.fail(http.StatusConflict, errorBody("上次迁移发送结果尚不确定，请在目标会话核实，避免重复发送"))
-				return
+				reconciled, err := ledger.reconcileMigrationDispatch(requestID)
+				if err != nil {
+					h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+					return
+				}
+				if !reconciled {
+					h.fail(http.StatusConflict, errorBody("上次迁移发送结果尚不确定，请在目标会话核实，避免重复发送"))
+					return
+				}
+				alreadySent = true
 			}
 		}
 	}
@@ -1175,6 +1208,7 @@ func (h *handler) handleMigrate(threadID string) {
 					h.fail(http.StatusConflict, errorBody("迁移发送已开始，请在目标会话核实，避免重复发送"))
 					return
 				}
+				defer ledger.finishDispatch(requestID)
 			}
 			dispatched = true
 			sendErr = session.Prompt(message, 3600*time.Second)
@@ -1196,6 +1230,7 @@ func (h *handler) handleMigrate(threadID string) {
 				h.fail(http.StatusConflict, errorBody("迁移发送已开始，请在目标会话核实，避免重复发送"))
 				return
 			}
+			defer ledger.finishDispatch(requestID)
 		}
 		dispatched = true
 		_, sendErr = h.server.Codex.StartTurnWithOptions(createdID, submissionID, message, "send", "", nil, nil)

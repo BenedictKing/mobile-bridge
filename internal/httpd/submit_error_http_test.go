@@ -1,6 +1,9 @@
 package httpd
 
 import (
+	"bufio"
+	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -126,5 +129,43 @@ func TestPromptNotSubmittedRejectsInterruptedWrite(t *testing.T) {
 	}
 	if promptNotSubmitted(&acp.Error{Kind: acp.KindWriteUnknown}) {
 		t.Fatal("写入中断必须保持 unknown，禁止自动重试")
+	}
+}
+
+func TestACPSteerLostAcknowledgmentStaysUnknown(t *testing.T) {
+	server, token, csrf, _, session := submitFailureServer(t)
+	manager := server.ACPAgents["kimi"]
+	manager.SteerMethod = "_session/steering"
+	incoming, outgoing := net.Pipe()
+	process := acp.StartTransport(incoming, nil)
+	defer process.Close()
+	session.Process = process
+	seen := make(chan string, 1)
+	go func() {
+		defer outgoing.Close()
+		line, _ := bufio.NewReader(outgoing).ReadBytes('\n')
+		var message struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(line, &message)
+		seen <- message.Method
+	}()
+	const id = "4aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	response := featureRequest(server, token, csrf, http.MethodPost, "/api/sessions/sess-suberr/send",
+		`{"text":"补充正在执行的任务","mode":"steer","id":"`+id+`"}`)
+	select {
+	case method := <-seen:
+		if method != "_session/steering" {
+			t.Fatalf("steering request method=%q", method)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("steering request was never written")
+	}
+	if response.Code != http.StatusConflict {
+		t.Fatalf("lost steering acknowledgment=%d %s", response.Code, response.Body.String())
+	}
+	entry := server.Queue.get("sess-suberr", id)
+	if entry == nil || entry.Status != SubUnknown {
+		t.Fatalf("possibly delivered steer must stay unknown: %+v", entry)
 	}
 }

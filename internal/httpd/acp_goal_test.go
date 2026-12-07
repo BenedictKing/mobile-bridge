@@ -150,6 +150,32 @@ func TestGatewayGoalWithoutJevWaitsForManualReview(t *testing.T) {
 	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"status": "waiting_review"`) {
 		t.Fatalf("status=%d %s", status.Code, status.Body.String())
 	}
+	continueBody := fmt.Sprintf(`{"id":"6bbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee","expectedState":"waiting_review","revision":%d}`, goal.Revision)
+	firstContinue := featureRequest(server, token, csrf, http.MethodPost, "/api/sessions/uuid-new/goal/continue", continueBody)
+	if firstContinue.Code != http.StatusOK {
+		t.Fatalf("continue=%d %s", firstContinue.Code, firstContinue.Body.String())
+	}
+	continueDeadline := time.Now().Add(5 * time.Second)
+	for {
+		goal, _ = server.ACPGoals.ForThread("zcode", "uuid-new")
+		if goal.Status == acpgoal.StatusWaitingReview {
+			break
+		}
+		if time.Now().After(continueDeadline) {
+			t.Fatalf("manual continue did not finish: %+v", goal)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	turns, _ := manager.Get("uuid-new").Snapshot().MustGet("turns").(*jsoncompat.Array)
+	beforeReplay := len(turns.Items)
+	replayedContinue := featureRequest(server, token, csrf, http.MethodPost, "/api/sessions/uuid-new/goal/continue", continueBody)
+	if replayedContinue.Code != http.StatusOK {
+		t.Fatalf("replayed continue=%d %s", replayedContinue.Code, replayedContinue.Body.String())
+	}
+	turns, _ = manager.Get("uuid-new").Snapshot().MustGet("turns").(*jsoncompat.Array)
+	if len(turns.Items) != beforeReplay {
+		t.Fatalf("same continue operation started another ACP turn: before=%d after=%d", beforeReplay, len(turns.Items))
+	}
 	stale := featureRequest(server, token, csrf, http.MethodPost, "/api/sessions/uuid-new/goal/complete", `{"id":"5bbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee","expectedState":"waiting_review","revision":1}`)
 	if stale.Code != http.StatusConflict {
 		t.Fatalf("stale revision=%d %s", stale.Code, stale.Body.String())

@@ -950,7 +950,7 @@ class TeamsPanel{
     refresh.disabled=this.loading||this.busy||this._runsLoading;
     refresh.classList.toggle('spinning',!!this._runsLoading);
     const create=this.button(this.create?t('收起新建'):t('新建团队'),()=>{
-      this.create=this.create?null:{name:'',project:'',autoDispatch:true,error:'',requestId:teamUUID(),attempt:'',members:[{agent:'',role:'lead',name:''}]};
+      this.create=this.create?null:{name:'',project:'',autoDispatch:false,error:'',requestId:teamUUID(),attempt:'',members:[{agent:'',role:'lead',name:''}]};
       if(this.create)this.loadProjects();
       this.render();
     });
@@ -1519,7 +1519,7 @@ class TeamsPanel{
     const selectedProject=projects?.find(project=>project.key===create.project);
     if(selectedProject)form.append(this.node('p',selectedProject.cwd,'muted team-project-path'));
     const autoLabel=this.node('label',undefined,'notification-option');
-    const autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.checked=create.autoDispatch!==false;
+    const autoInput=document.createElement('input');autoInput.type='checkbox';autoInput.checked=create.autoDispatch===true;
     autoInput.onchange=()=>{create.autoDispatch=autoInput.checked;};
     autoLabel.append(autoInput,this.node('span',t('允许负责人自动派发任务')));form.append(autoLabel);
     const memberHeading=this.node('div',undefined,'team-create-section-title');
@@ -1595,7 +1595,7 @@ class TeamsPanel{
       }
       const lead=members.find(m=>m.role==='lead')||members.find(m=>m.agent!=='codex');
       if(!lead){create.error=t('至少一位负责人；可继续添加成员或评审。');this.render();return;}
-      const payload={name,project:create.project,members,leadId:lead.id,policy:{autoDispatch:create.autoDispatch!==false}},fingerprint=JSON.stringify(payload);
+      const payload={name,project:create.project,members,leadId:lead.id,policy:{autoDispatch:create.autoDispatch===true}},fingerprint=JSON.stringify(payload);
       if(create.attempt!==fingerprint){create.requestId=teamUUID();create.attempt=fingerprint;}
       payload.id=create.requestId;
       const team=await this.send('POST','/api/teams',payload);

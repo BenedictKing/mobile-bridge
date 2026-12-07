@@ -77,6 +77,9 @@ func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int
 		return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("成员 %s 正在执行其他任务，空闲后自动派发任务 %s", name, task.ID)}
 	}
 	if TakesWriteLock(&task) {
+		if locks != nil && locks.teamBlocked(run.TeamID) {
+			return DispatchBlock{DispatchBlockWriteLock, "团队有待核实的写任务，工作目录无法确认：请先处理该任务，再继续写入"}
+		}
 		cwd, resolved := cwdByTask[task.ID]
 		if !resolved {
 			return DispatchBlock{DispatchBlockCwdUnresolved, fmt.Sprintf("无法解析成员 %s 的工作目录，写任务 %s 不能加锁派发：请检查成员会话是否仍存在", name, task.ID)}

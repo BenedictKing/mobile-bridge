@@ -329,28 +329,50 @@ func (s *Store) Edit(goalID, operationID string, expectedRevision int64, objecti
 	return goal, nil
 }
 
-func (s *Store) Transition(goalID, operationID, expectedState string, expectedRevision int64, nextState, reason string) (Goal, error) {
-	if operationID == "" || !validStatus(nextState) {
-		return Goal{}, errors.New("invalid goal transition input")
-	}
+func transitionInput(goalID, expectedState string, expectedRevision int64, nextState, reason string) json.RawMessage {
+	input, _ := json.Marshal(struct {
+		GoalID, ExpectedState, NextState, Reason string
+		ExpectedRevision                         int64
+	}{goalID, expectedState, nextState, reason, expectedRevision})
+	return input
+}
+
+// ReplayTransition checks the operation before the caller prepares a runtime.
+func (s *Store) ReplayTransition(goalID, operationID, expectedState string, expectedRevision int64, nextState, reason string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if previous, ok := s.operations[operationID]; ok {
-		input, _ := json.Marshal(struct {
-			GoalID, ExpectedState, NextState, Reason string
-			ExpectedRevision                         int64
-		}{goalID, expectedState, nextState, reason, expectedRevision})
-		if previous.Action != "transition" || !bytes.Equal(previous.Input, input) {
-			return Goal{}, ErrOperationConflict
-		}
-		return previous.Result, nil
+	_, duplicate, err := s.replayTransitionLocked(operationID, transitionInput(goalID, expectedState, expectedRevision, nextState, reason))
+	return duplicate, err
+}
+
+func (s *Store) replayTransitionLocked(operationID string, input json.RawMessage) (Goal, bool, error) {
+	previous, ok := s.operations[operationID]
+	if !ok {
+		return Goal{}, false, nil
+	}
+	if previous.Action != "transition" || !bytes.Equal(previous.Input, input) {
+		return Goal{}, false, ErrOperationConflict
+	}
+	return previous.Result, true, nil
+}
+
+// Transition returns claimed=true only for the first durable application.
+func (s *Store) Transition(goalID, operationID, expectedState string, expectedRevision int64, nextState, reason string) (Goal, bool, error) {
+	if operationID == "" || !validStatus(nextState) {
+		return Goal{}, false, errors.New("invalid goal transition input")
+	}
+	input := transitionInput(goalID, expectedState, expectedRevision, nextState, reason)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if result, duplicate, err := s.replayTransitionLocked(operationID, input); duplicate || err != nil {
+		return result, false, err
 	}
 	previousGoal, ok := s.goals[goalID]
 	if !ok || previousGoal.Status != expectedState || previousGoal.Revision != expectedRevision {
-		return Goal{}, ErrConflict
+		return Goal{}, false, ErrConflict
 	}
 	if !allowed(previousGoal.Status, nextState) {
-		return Goal{}, ErrInvalidTransition
+		return Goal{}, false, ErrInvalidTransition
 	}
 	goal := previousGoal
 	if goal.Status == StatusDispatching && (nextState == StatusPaused || nextState == StatusCancelled) {
@@ -365,18 +387,14 @@ func (s *Store) Transition(goalID, operationID, expectedState string, expectedRe
 		goal.LastEvaluatedTurn = ""
 	}
 	goal.StopReason, goal.Revision, goal.UpdatedAt = reason, goal.Revision+1, s.now().UTC()
-	input, _ := json.Marshal(struct {
-		GoalID, ExpectedState, NextState, Reason string
-		ExpectedRevision                         int64
-	}{goalID, expectedState, nextState, reason, expectedRevision})
 	s.goals[goalID] = goal
 	s.operations[operationID] = operation{ID: operationID, Action: "transition", Input: input, Result: goal}
 	if err := s.saveLocked(); err != nil {
 		s.goals[goalID] = previousGoal
 		delete(s.operations, operationID)
-		return Goal{}, err
+		return Goal{}, false, err
 	}
-	return goal, nil
+	return goal, true, nil
 }
 
 // RecoverDispatch never assumes an ACP prompt was not delivered after a crash.

@@ -40,6 +40,9 @@ type creationEntry struct {
 	SourceID        string `json:"sourceId,omitempty"`
 	SourceNotice    string `json:"sourceNotice,omitempty"`
 	SourceOperation string `json:"sourceOperation,omitempty"`
+
+	dispatchInFlight bool
+	dispatchAccepted bool
 }
 
 // creations deduplicates create retries by the phone's request id: the same
@@ -159,11 +162,39 @@ func logCreation(requestID, agent, cwd, outcome, id string, started time.Time, e
 // markSent records that a migration's transcript injection dispatched, so a
 // retry of the same request reports "sent" without prompting again.
 func (c *creations) markSent(requestID string) error {
-	return c.update(requestID, func(entry *creationEntry) {
-		entry.Sent = true
-		entry.State = "sent"
-		entry.Warning = ""
-	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[requestID]
+	if entry == nil {
+		return fmt.Errorf("创建账本中不存在请求 %s", requestID)
+	}
+	// Keep the runtime acknowledgement if persisting the result fails.
+	entry.dispatchAccepted = true
+	return c.markSentLocked(entry)
+}
+
+func (c *creations) markSentLocked(entry *creationEntry) error {
+	previous := *entry
+	entry.Sent, entry.State, entry.Warning = true, "sent", ""
+	if err := c.saveLocked(); err != nil {
+		*entry = previous
+		return err
+	}
+	return nil
+}
+
+func (c *creations) reconcileMigrationDispatch(requestID string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[requestID]
+	if entry == nil || !entry.dispatchAccepted {
+		return false, nil
+	}
+	if entry.Sent {
+		return true, nil
+	}
+	err := c.markSentLocked(entry)
+	return err == nil, err
 }
 
 func (c *creations) setSourceNotice(requestID, sourceID, notice, operation string) error {
@@ -179,7 +210,7 @@ func (c *creations) beginDispatch(requestID string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.entries[requestID]
-	if entry == nil || entry.Sent || entry.State == "dispatching" {
+	if entry == nil || entry.Sent || entry.State == "dispatching" || entry.State == "tracking_closed" {
 		return false, nil
 	}
 	prior := entry.State
@@ -188,14 +219,21 @@ func (c *creations) beginDispatch(requestID string) (bool, error) {
 		entry.State = prior
 		return false, err
 	}
+	entry.dispatchInFlight = true
 	return true, nil
+}
+
+func (c *creations) finishDispatch(requestID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[requestID].dispatchInFlight = false
 }
 
 // markPrepared records that the target session exists but the transcript has
 // not been sent: the phone is choosing model/effort from its real catalog.
 func (c *creations) markPrepared(requestID string) error {
 	return c.update(requestID, func(entry *creationEntry) {
-		if !entry.Sent && entry.State != "dispatching" {
+		if !entry.Sent && entry.State != "dispatching" && entry.State != "tracking_closed" {
 			entry.State = "prepared"
 		}
 	})
@@ -228,7 +266,7 @@ func (c *creations) forgetPrepared(requestID, agent string) (string, bool, error
 
 func (c *creations) markWaiting(requestID, warning string) error {
 	return c.update(requestID, func(entry *creationEntry) {
-		if entry.State == "dispatching" {
+		if entry.Sent || entry.State == "dispatching" || entry.State == "tracking_closed" {
 			return
 		}
 		entry.State = "waiting_for_target"
@@ -237,9 +275,44 @@ func (c *creations) markWaiting(requestID, warning string) error {
 	})
 }
 
+func (c *creations) closeUncertainMigration(requestID, targetID string, verified bool) (string, error) {
+	if !verified {
+		return "", errors.New("请先在目标会话核实迁移结果")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[requestID]
+	if entry == nil || entry.ID != targetID || entry.Message == "" {
+		return "", errors.New("找不到这条迁移请求")
+	}
+	if entry.Sent || entry.State == "tracking_closed" {
+		return entry.State, nil
+	}
+	if entry.dispatchInFlight {
+		return "", errors.New("迁移仍在提交，请等结果返回后再核实")
+	}
+	if entry.dispatchAccepted {
+		if err := c.markSentLocked(entry); err != nil {
+			return "", err
+		}
+		return entry.State, nil
+	}
+	if entry.State != "dispatching" {
+		return "", errors.New("只有结果待核实的迁移可以结束追踪")
+	}
+	previous := *entry
+	entry.State = "tracking_closed"
+	entry.Warning = "用户已核实目标会话并结束追踪；未确认送达"
+	if err := c.saveLocked(); err != nil {
+		*entry = previous
+		return "", err
+	}
+	return entry.State, nil
+}
+
 func (c *creations) markOpened(requestID string) error {
 	return c.update(requestID, func(entry *creationEntry) {
-		if entry.State == "dispatching" {
+		if entry.Sent || entry.State == "dispatching" || entry.State == "tracking_closed" {
 			return
 		}
 		entry.State = "opened"
@@ -271,7 +344,7 @@ func (c *creations) pendingForTarget(targetID string) (string, *creationEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for requestID, entry := range c.entries {
-		if entry.ID == targetID && !entry.Sent && entry.State != "dispatching" && entry.Message != "" {
+		if entry.ID == targetID && !entry.Sent && entry.State != "dispatching" && entry.State != "tracking_closed" && entry.Message != "" {
 			copy := *entry
 			return requestID, &copy
 		}
@@ -282,15 +355,21 @@ func (c *creations) pendingForTarget(targetID string) (string, *creationEntry) {
 // migrationForTarget includes dispatching entries: an uncertain send must remain
 // visible after reload even though it is deliberately excluded from retries.
 func (c *creations) migrationForTarget(targetID string) *creationEntry {
+	_, entry := c.migrationTarget(targetID, false)
+	return entry
+}
+
+func (c *creations) migrationTarget(targetID string, includeClosed bool) (string, *creationEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, entry := range c.entries {
-		if entry.ID == targetID && !entry.Sent && entry.Message != "" {
+	for requestID, entry := range c.entries {
+		if entry.ID == targetID && !entry.Sent && entry.Message != "" &&
+			(includeClosed || entry.State != "tracking_closed") {
 			copy := *entry
-			return &copy
+			return requestID, &copy
 		}
 	}
-	return nil
+	return "", nil
 }
 
 type sourceCreationNotice struct {

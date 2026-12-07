@@ -1,12 +1,48 @@
 package httpd
 
 import (
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
+
+func TestCloseUncertainMigrationRouteRemovesHandoffBlock(t *testing.T) {
+	f := newMobileAPIFixture(t, "none")
+	path := filepath.Join(f.dir, "creations.json")
+	ledger := mustLoadCreations(t, path)
+	const id = "83d1a5d4-ae87-414d-a891-e3d8ab3e6fba"
+	if _, _, err := ledger.begin(id, &creationEntry{
+		ID: "target", Agent: "codex", Message: "transcript", SourceID: "source",
+		SourceNotice: "迁移已完成", State: "dispatching",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.server.Creations = ledger
+	body := `{"id":"` + id + `","phase":"close_uncertain","verified":true}`
+	wrong := f.request(http.MethodPost, "/api/sessions/source/migrate", body)
+	if wrong.Code != http.StatusConflict {
+		t.Fatalf("close from wrong session: %d %s", wrong.Code, wrong.Body)
+	}
+	for range 2 {
+		response := f.request(http.MethodPost, "/api/sessions/target/migrate", body)
+		result := decodeMobileJSON(t, response)
+		if response.Code != http.StatusOK || result["state"] != "tracking_closed" || result["sent"] != false {
+			t.Fatalf("close must be idempotent without delivery: %d %s", response.Code, response.Body)
+		}
+	}
+	f.server.Creations = mustLoadCreations(t, path)
+	if f.server.Creations.migrationForTarget("target") != nil {
+		t.Fatal("closed migration still blocks handoff")
+	}
+	view := jsoncompat.NewObject()
+	f.server.annotateSourceMaintenance("source", view)
+	if view.MustGet("turns") != nil {
+		t.Fatal("closing tracking created a success notice")
+	}
+}
 
 func TestMigrationStateSurvivesReloadAndUncertainDispatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "creations.json")

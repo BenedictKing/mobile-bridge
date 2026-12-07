@@ -37,6 +37,7 @@ type Session struct {
 	mu               sync.Mutex
 	promptRunning    bool
 	promptDone       chan struct{}
+	submittedTurns   map[string]*jsoncompat.Object
 	pending          map[string]*jsoncompat.Object
 	pendingIDs       map[string]any
 	pendingKinds     map[string]string
@@ -1182,6 +1183,23 @@ func (s *Session) PromptWithBlocks(text string, extra []*jsoncompat.Object, idle
 	return s.prompt(text, extra, idleTimeout, budgetHuman, files...)
 }
 
+// PromptWithReceipt binds a successful write to this handle's actual turn.
+// The receipt cannot resolve in a different handle after reconnect or restart.
+func (s *Session) PromptWithReceipt(text string, extra []*jsoncompat.Object, idleTimeout time.Duration, files ...acpadapter.FileSpec) (string, error) {
+	var receipt string
+	err := s.promptTurn("", nil, text, extra, idleTimeout, budgetHuman, &receipt, files...)
+	return receipt, err
+}
+
+func (s *Session) SubmissionTurn(receipt string) *jsoncompat.Object {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if turn := s.submittedTurns[receipt]; turn != nil {
+		return jsoncompat.Clone(turn).(*jsoncompat.Object)
+	}
+	return nil
+}
+
 // AutoContinuePrompt sends the automatic resume message: the same prompt
 // path, but it consumes instead of re-arming the consecutive auto-continue
 // budget and never resets what a human action armed.
@@ -1246,7 +1264,7 @@ const (
 )
 
 func (s *Session) prompt(text string, extra []*jsoncompat.Object, idleTimeout time.Duration, budget promptBudget, files ...acpadapter.FileSpec) error {
-	return s.promptTurn("", nil, text, extra, idleTimeout, budget, files...)
+	return s.promptTurn("", nil, text, extra, idleTimeout, budget, nil, files...)
 }
 
 func (s *Session) promptTurnIfCurrent(expectedTurn string, generation uint64, text string, idleTimeout time.Duration, budget promptBudget) error {
@@ -1265,10 +1283,10 @@ func (s *Session) promptTurnIfCurrent(expectedTurn string, generation uint64, te
 	if kimiNative {
 		defer s.nativeSyncMu.Unlock()
 	}
-	return s.promptTurn(expectedTurn, &generation, text, nil, idleTimeout, budget)
+	return s.promptTurn(expectedTurn, &generation, text, nil, idleTimeout, budget, nil)
 }
 
-func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, text string, extra []*jsoncompat.Object, idleTimeout time.Duration, budget promptBudget, files ...acpadapter.FileSpec) error {
+func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, text string, extra []*jsoncompat.Object, idleTimeout time.Duration, budget promptBudget, receipt *string, files ...acpadapter.FileSpec) error {
 	attachments := make([]*jsoncompat.Object, 0, len(files))
 	for _, file := range files {
 		attachment := jsoncompat.NewObject()
@@ -1331,7 +1349,7 @@ func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, te
 	promptDone := make(chan struct{})
 	s.promptDone = promptDone
 	s.retrying = nil
-	s.View.BeginTurn(text, attachments...)
+	turn := s.View.BeginTurn(text, attachments...)
 	s.signalLocked()
 	slice := s.activitySlice
 	s.mu.Unlock()
@@ -1364,6 +1382,15 @@ func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, te
 		// record a phantom acceptance: pre-write failures may requeue, while
 		// interrupted writes stay unknown and are never auto-retried.
 		return submitErr
+	}
+	if receipt != nil {
+		*receipt = uuid.NewString()
+		s.mu.Lock()
+		if s.submittedTurns == nil {
+			s.submittedTurns = make(map[string]*jsoncompat.Object)
+		}
+		s.submittedTurns[*receipt] = turn
+		s.mu.Unlock()
 	}
 	go s.awaitPrompt(ident, channel, idleTimeout, slice, promptDone, warmup)
 	return nil
@@ -1603,9 +1630,8 @@ func (s *Session) flushResponders() {
 }
 
 // Steer injects a supplementary prompt into the running turn through the
-// agent's steering RPC. claude/dsh answer outcome "injected" and mcode answers
-// mode "steered"; anything else means the turn ended in the race window and
-// the caller should fall back to a normal prompt.
+// agent's steering RPC. A normal prompt is safe only when the agent explicitly
+// requests one instead of injecting into the current turn.
 func (s *Session) Steer(method, text string) (injected bool, err error) {
 	s.mu.Lock()
 	if s.closed || (s.Process != nil && !s.active) {
@@ -1641,12 +1667,16 @@ func (s *Session) Steer(method, text string) (injected bool, err error) {
 		outcome, _ := object.MustGet("outcome").(string)
 		mode, _ := object.MustGet("mode").(string)
 		injected = outcome == "injected" || method == "mcode/session/steer" && mode == "steered"
+		if !injected && (outcome == "promptRequired" || mode == "promptRequired") {
+			return false, nil
+		}
 	}
-	if injected {
-		// A human steered the running turn; re-arm the auto-continue budget.
-		s.NoteHumanAction()
+	if !injected {
+		return false, errors.New("Agent 未确认补充结果，请在聊天中核实")
 	}
-	return injected, nil
+	// A human steered the running turn; re-arm the auto-continue budget.
+	s.NoteHumanAction()
+	return true, nil
 }
 
 // Request sends one generic agent RPC on the session process — the custom

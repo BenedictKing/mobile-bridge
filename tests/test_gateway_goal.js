@@ -112,22 +112,23 @@ function goalComposer({active=false,host='local'}={}){
   const goalStart=source.indexOf('function parseGoalCommand'),goalEnd=source.indexOf('function compactInstructions',goalStart);
   const submitStart=source.indexOf("$('composer').onsubmit="),submitEnd=source.indexOf("$('message').onkeydown",submitStart);
   const steerGuard=source.slice(source.indexOf('function canSteerCurrentTurn('),source.indexOf('function syncSendButton()'));
-  const nodes={composer:new Node('form'),message:new Node('textarea'),'work-mode':new Node('select'),'send-mode':new Node('select'),send:new Node('button'),'send-error':new Node()};
+  const composerStart=source.indexOf('function composerFields()'),composerEnd=source.indexOf('function loadComposerDraft(',composerStart);
+  const receiptStart=source.indexOf('function clearComposerDraft('),receiptEnd=source.indexOf('async function runShellSubmission',receiptStart);
+  const nodes={composer:new Node('form'),message:Object.assign(new Node('textarea'),{selectionStart:0,selectionEnd:0}),'work-mode':new Node('select'),'send-mode':new Node('select'),send:new Node('button'),'send-error':new Node()};
   nodes['work-mode'].option=Object.assign(new Node('option'),{disabled:active,hidden:false});nodes['send-mode'].value='send';
   const values=new Map(),calls=[],drafts=new ComposerDrafts(new MemoryStorage(),'instance');
   const context={
-    $:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},window:{BridgePresentation:{resizeMessage(){}}},
+    $:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},window:{BridgePresentation:{resizeMessage(){},showError(){}}},
     sending:false,currentId:'chat',currentHost:host,currentTeam:null,state:{host,status:active?'active':'idle',capabilities:['goals'],goalRuntimeAvailable:true},
     closeSkillSuggestions(){},parseCompactCommand:()=>null,parseMigrateCommand:()=>null,attachments:{ready:()=>true,ids:()=>[],setLocked(){},clear(){}},
     invalidSkills:new Set(),selectedSkills:new Set(),sessionStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},
     workModes:{selection:null,value:mode=>mode==='steer'?null:nodes['work-mode'].value,render(){},submitted(){}},
     chatKey:()=> host+'|chat',sessionUrl:()=> '/api/sessions/chat/send?host='+host,uuid:()=> 'request-1',
     composerDrafts:drafts,
-    saveDraft(){return drafts.save('chat',host,{text:nodes.message.value,selectionStart:0,selectionEnd:0,workMode:nodes['work-mode'].value,skills:[]});},
     api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},toast(){},syncSendButton(){},
   };
   context.window.BridgePendingCommands=new PendingCommands(new MemoryStorage(),context.sessionStorage);
-  vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+steerGuard+'\n'+source.slice(submitStart,submitEnd),context);
+  vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+source.slice(composerStart,composerEnd)+'\n'+source.slice(receiptStart,receiptEnd)+'\n'+steerGuard+'\n'+source.slice(submitStart,submitEnd),context);
   return{nodes,calls,context};
 }
 
@@ -152,6 +153,48 @@ test('an accepted send keeps a newer draft typed while its ACK was pending',asyn
   acknowledge({status:'accepted'});await submission;
   assert.equal(nodes.message.value,'后来输入');
   assert.equal(context.composerDrafts.load('chat','local').text,'后来输入');
+  assert.equal(context.composerDrafts.load('chat','local').revision,2);
+});
+
+test('a failed duplicate receipt keeps the composer draft and reports failure',async()=>{
+  const {nodes,context}=goalComposer();
+  context.window.BridgePresentation.showError=()=>{};
+  context.api=async()=>({status:'failed',duplicate:true,id:'request-1'});
+  nodes.message.value='原消息';
+  await nodes.composer.onsubmit({preventDefault(){}});
+  assert.equal(nodes.message.value,'原消息');
+  assert.equal(context.composerDrafts.load('chat','local').text,'原消息');
+  assert.match(nodes['send-error'].textContent,/消息尚未送达/);
+});
+
+test('an accepted send preserves a same-text draft with a newer selection revision',async()=>{
+  const {nodes,context}=goalComposer();
+  let acknowledge;
+  context.api=()=>new Promise(resolve=>{acknowledge=resolve;});
+  nodes.message.value='同一正文';
+  const send=context.$('composer').onsubmit({preventDefault(){}});
+  context.composerDrafts.save('chat','local',{text:'同一正文',selectionStart:2,selectionEnd:2,workMode:'default',skills:[]});
+  acknowledge({status:'accepted'});
+  await send;
+  assert.equal(nodes.message.value,'同一正文');
+  assert.equal(context.composerDrafts.load('chat','local').selectionStart,2);
+});
+
+test('submitting again with the same operation id does not transfer ownership to a newer draft',async()=>{
+  const {nodes,context}=goalComposer();
+  const ids=[];
+  context.uuid=()=>`send-${ids.length+1}`;
+  context.api=async(path,body)=>{
+    ids.push(body.id);
+    return {status:ids.length===1?'unknown':'accepted',duplicate:true};
+  };
+  nodes.message.value='同一正文';
+  await nodes.composer.onsubmit({preventDefault(){}});
+  nodes.message.selectionStart=nodes.message.selectionEnd=2;
+  context.saveDraft();
+  await nodes.composer.onsubmit({preventDefault(){}});
+  assert.deepEqual(ids,['send-1','send-1']);
+  assert.equal(nodes.message.value,'同一正文');
   assert.equal(context.composerDrafts.load('chat','local').revision,2);
 });
 
