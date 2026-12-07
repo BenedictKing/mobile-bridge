@@ -218,9 +218,30 @@ func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) {
 }
 
 // OnUpdate mirrors on_update (swallowing per-update failures like Python).
+// 子 Agent 自己的输出（_meta.claudeCode.parentToolUseId 指向派发它的
+// Agent 调用）不属于本会话的时间线：适配器的游标同样跳过它，原生转录
+// 读取也跳过 parent_tool_use_id 事件。放进来会让子 Agent 的工具调用和
+// 正文混进父会话的回合里。
 func (v *View) OnUpdate(update *jsoncompat.Object) {
+	if childUpdate(update) {
+		return
+	}
 	kind, _ := update.MustGet("sessionUpdate").(string)
 	v.apply(kind, update)
+}
+
+// childUpdate 报告一条更新是否来自子 Agent（带非空 parentToolUseId）。
+func childUpdate(update *jsoncompat.Object) bool {
+	meta := obj(update.MustGet("_meta"))
+	if meta == nil {
+		return false
+	}
+	claudeCode := obj(meta.MustGet("claudeCode"))
+	if claudeCode == nil {
+		return false
+	}
+	parent, _ := claudeCode.MustGet("parentToolUseId").(string)
+	return parent != ""
 }
 
 // EndTurn mirrors end_turn, with one deliberate widening over the Python
@@ -467,6 +488,17 @@ func subagentText(metadata *jsoncompat.Object) string {
 	return prompt
 }
 
+// subagentPromptEcho 报告工具输出是否只是子 Agent 提示词的回显：适配器把
+// 提示词同时放进 rawInput 和 content（供客户端展示），正文已经是提示词，
+// 再当作输出拼一份，进行中的行就会把整段提示词显示两遍。
+func subagentPromptEcho(message *jsoncompat.Object, output string) bool {
+	if output == "" || !isSubagentCall(message) {
+		return false
+	}
+	prompt, _ := message.MustGet("subagentPrompt").(string)
+	return strings.TrimSpace(output) == strings.TrimSpace(prompt)
+}
+
 func orArray(list *jsoncompat.Array) *jsoncompat.Array {
 	if list == nil {
 		return &jsoncompat.Array{}
@@ -681,7 +713,7 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		}
 		message.Set("text", text)
 		output := flattenContentText(update.MustGet("content"))
-		if question {
+		if question || subagentPromptEcho(metadata, output) {
 			output = ""
 		}
 		message.Set("output", output)
@@ -746,7 +778,7 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		}
 		if v.questionTools[callID] {
 			message.Set("output", "")
-		} else if output := flattenContentText(update.MustGet("content")); output != "" {
+		} else if output := flattenContentText(update.MustGet("content")); output != "" && !subagentPromptEcho(message, output) {
 			message.Set("output", output)
 		}
 		appendContentAttachments(message, update.MustGet("content"))

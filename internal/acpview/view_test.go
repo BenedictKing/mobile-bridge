@@ -1,6 +1,7 @@
 package acpview
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -272,5 +273,62 @@ func TestOnlySubagentDispatchesAreClassifiedAsSubagents(t *testing.T) {
 		if message.MustGet("kind") != tc.want {
 			t.Errorf("%s: kind = %v, want %s", tc.name, message.MustGet("kind"), tc.want)
 		}
+	}
+}
+
+// 适配器把子 Agent 的提示词同时放进 rawInput 与 content。content 只是回显：
+// 再当作输出拼进正文，进行中的行会把整段提示词显示两遍；真正的结果仍要保留。
+func TestSubagentPromptEchoIsNotOutput(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("派发")
+	input := `{"description":"纠正口径","prompt":"第一行\n第二行","subagent_type":"general-purpose","run_in_background":true}`
+	echo := `[{"type":"content","content":{"type":"text","text":"第一行\n第二行"}}]`
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"纠正口径","kind":"think","status":"pending","rawInput":`+input+`,"content":`+echo+`}`))
+	messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	message, _ := messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("kind") != "subagent" || message.MustGet("text") != "第一行\n第二行" || message.MustGet("output") != "" {
+		t.Fatalf("提示词回显不应成为输出: %s", jsoncompat.EncodeCompact(message))
+	}
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","content":`+echo+`}`))
+	if message.MustGet("output") != "" {
+		t.Fatalf("进行中的更新再次回显提示词，也不应成为输出: %s", jsoncompat.EncodeCompact(message))
+	}
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"已修正"}}]}`))
+	if message.MustGet("output") != "已修正" || message.MustGet("status") != "completed" {
+		t.Fatalf("子 Agent 的结果应作为输出保留: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+// 子 Agent 自己的工具调用与正文（parentToolUseId 指向派发它的调用）不进父会话
+// 的回合；父会话自己的更新照常处理。
+func TestChildAgentUpdatesStayOutOfParentTurn(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("派发")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-agent","title":"补齐网关","status":"pending","rawInput":{"description":"补齐网关","prompt":"做 A3","subagent_type":"general-purpose"}}`))
+	child := `"_meta":{"claudeCode":{"toolName":"Skill","parentToolUseId":"call-agent"}}`
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-skill","title":"Load skill: claude-api","status":"pending","rawInput":{"skill":"claude-api"},`+child+`}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-skill","status":"completed",`+child+`}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"agent_message_chunk","messageId":"child-1","content":{"type":"text","text":"子 Agent 的话"},`+child+`}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"agent_message_chunk","messageId":"root-1","content":{"type":"text","text":"父会话的话"},"_meta":{"claudeCode":{"parentToolUseId":null}}}`))
+	messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	encoded := string(jsoncompat.EncodeCompact(messages))
+	if len(messages.Items) != 3 {
+		t.Fatalf("父回合应只有用户消息、子 Agent 派发与父会话正文: %s", encoded)
+	}
+	for _, leaked := range []string{"Load skill", "子 Agent 的话"} {
+		if strings.Contains(encoded, leaked) {
+			t.Fatalf("子 Agent 的更新不应进入父回合（%s）: %s", leaked, encoded)
+		}
+	}
+	if !strings.Contains(encoded, "父会话的话") {
+		t.Fatalf("父会话自己的正文应保留: %s", encoded)
 	}
 }
