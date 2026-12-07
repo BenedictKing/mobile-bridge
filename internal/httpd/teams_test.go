@@ -1252,6 +1252,29 @@ func TestTeamsStoreIOErrorMaps500(t *testing.T) {
 	}
 }
 
+// 版本冲突的 409 带 code=version_conflict，其它守卫型 409（仍有未结束的 Run）不带：
+// 团队设置据此区分「已在别处更新、同步后重试」与真实拒绝原因。
+func TestTeamsVersionConflictCarriesCode(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, version := env.createTeam(t)
+	response := env.request(http.MethodPatch, "/api/teams/"+teamID,
+		fmt.Sprintf(`{"name":"冲突","version":%d}`, version+7))
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if response.Code != http.StatusConflict || body.Code != "version_conflict" {
+		t.Fatalf("版本冲突应 409 并带 code: %d %s", response.Code, response.Body.String())
+	}
+	if err := env.server.TeamStore.SaveRun(&team.Run{ID: "live-run", TeamID: teamID, Status: team.RunDispatching}); err != nil {
+		t.Fatal(err)
+	}
+	response = env.request(http.MethodDelete, "/api/teams/"+teamID, fmt.Sprintf(`{"version":%d}`, version))
+	if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "version_conflict") || !strings.Contains(response.Body.String(), "未结束的 Run") {
+		t.Fatalf("守卫型 409 不得标成版本冲突: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestTeamsVersionConflicts(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", false)
 	response := env.request(http.MethodPost, "/api/teams", `{"name":"版本团队","members":[]}`)

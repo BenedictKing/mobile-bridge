@@ -46,13 +46,34 @@ func (t *Team) ReviewerMemberID() string {
 
 func reviewFlag(value bool) *bool { return &value }
 
-// IsReviewTask 判定任务是否承担评审维度。review=false 是执行任务的显式标记；
-// 旧任务缺省 review 时保持原语义——默认评审成员承担的都是审查任务。
+// 派发时固化的审查身份（Task.ReviewRole）。
+const (
+	reviewRoleReview    = "review"
+	reviewRoleExecution = "execution"
+)
+
+// IsReviewTask 判定任务是否承担评审维度。review 显式声明时以声明为准（review=true
+// 只能在创建时指派给当时的默认评审成员）；未声明时以派发时固化的 ReviewRole 为准；
+// 都没有（尚未派发或旧任务）才按当前默认评审成员推导——默认评审成员承担的都是审查。
+// 这样更换或停用评审成员后，历史审查不会被改判为执行任务、把未通过的审查洗掉。
 func IsReviewTask(team *Team, task *Task) bool {
-	if team == nil || task == nil || task.Reduction || strings.HasPrefix(task.ID, actionRepairPrefix) ||
-		task.Review != nil && !*task.Review {
+	if team == nil || task == nil || task.Reduction || strings.HasPrefix(task.ID, actionRepairPrefix) {
 		return false
 	}
+	if task.Review != nil {
+		return *task.Review
+	}
+	switch task.ReviewRole {
+	case reviewRoleReview:
+		return true
+	case reviewRoleExecution:
+		return false
+	}
+	return isDefaultReviewTask(team, task)
+}
+
+// isDefaultReviewTask 按当前默认评审成员推导缺省 review 的任务是否承担审查。
+func isDefaultReviewTask(team *Team, task *Task) bool {
 	reviewer := team.ReviewerMemberID()
 	return reviewer != "" && reviewer != team.LeadID && task.MemberID == reviewer
 }

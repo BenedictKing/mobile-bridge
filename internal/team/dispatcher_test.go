@@ -1082,8 +1082,10 @@ func TestRunTimeoutExemptionStackingClosesViaAnswer(t *testing.T) {
 	if taskB := h.taskOf(run.ID, "b"); taskB.Status != TaskRunning {
 		t.Fatalf("有 open 问题的任务不得被批量 failed: %s", taskB.Status)
 	}
-	if len(fresh.PendingActions) != 1 || fresh.PendingActions[0].Status != ActionStatusProposed {
-		t.Fatalf("动作应保持待执行: %+v", fresh.PendingActions)
+	// 超时路径不丢弃待执行动作：它保持 proposed，或已被超时豁免的驻留 pass 执行
+	// （summarize 恒可执行；循环与本断言并发，两种状态都成立）。
+	if len(fresh.PendingActions) != 1 || (fresh.PendingActions[0].Status != ActionStatusProposed && fresh.PendingActions[0].Status != ActionStatusExecuted) {
+		t.Fatalf("动作不得被超时丢弃: %+v", fresh.PendingActions)
 	}
 
 	// 答案路径收口：成员继续、turn 完成（问题随任务终态撤回）→ 全终态 +

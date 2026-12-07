@@ -87,7 +87,8 @@ test('pending writes disable all controls and duplicate clicks share one request
 
 test('network retries reuse operation UUID and conflicts stay visible',async()=>{
   const bodies=[];
-  const {root}=setup(run(),async(url,{body})=>{bodies.push(body);const error=new Error('stale version');error.status=bodies.length===2?409:500;throw error;});
+  const {root}=setup(run(),async(url,{body})=>{bodies.push(body);// 团队 request 把服务端的 code 挂到错误上；版本冲突带 version_conflict。
+  const error=new Error('stale version');error.status=bodies.length===2?409:500;error.code=bodies.length===2?'version_conflict':undefined;throw error;});
   await button(root,'提出验收契约').click();await button(root,'提出验收契约').click();
   assert.equal(bodies[0].id,bodies[1].id);
   assert.match(text(root),/版本已变化/);

@@ -921,7 +921,9 @@ class TeamSettingsDialog{
   // 版本冲突（409）意味着团队已在别处被修改：继续用旧 version 重试只会一直
   // 失败。就地拉取最新团队并说明，用户不必关掉对话框重开。
   async syncConflict(error){
-    if(error?.status!==409||!this.team?.id)return;
+    // 只有版本冲突才是「团队已在别处被修改」；其余 409（仍有未结束的 Run、成员
+    // 已存在等）是服务端拒绝本次操作的真实原因，保留给用户，同步后重试也不会成功。
+    if(error?.status!==409||!this.team?.id||error.code!=='version_conflict')return;
     try{
       const detail=await this.request('/api/teams/'+encodeURIComponent(this.team.id));
       this.team=detail;this.onChange&&this.onChange(detail);

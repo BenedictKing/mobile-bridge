@@ -378,6 +378,9 @@ async function teamRequest(path,{method='GET',body}={}){
     // 400（选项/格式错误，保持卡可重答）分流；既有调用方只读 message 不受影响。
     const error=Error(data.error||(typeof t==='function'?t('请求失败'):'请求失败'));
     error.status=response.status;
+    // 版本冲突（团队已在别处修改）带 code：设置对话框据此同步最新团队，其它 409
+    // （如仍有未结束的 Run）保留服务端给出的真实原因。
+    error.code=data.code;
     throw error;
   }
   return data;

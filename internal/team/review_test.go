@@ -245,3 +245,44 @@ func TestReviewIndependenceLevelUsesExecutedAgentKind(t *testing.T) {
 		t.Fatalf("未知 Agent 类型应返回空档位，得到 %q", got)
 	}
 }
+
+// 缺省 review 的任务在派发时固化审查身份：之后停用或更换默认评审成员，历史审查仍是审查，
+// 不会被改判为执行任务而把未通过的审查从目标证据里洗掉。
+func TestReviewRoleFrozenAtDispatchSurvivesReviewerChange(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.service.Fingerprints = &fakeFingerprint{head: "commit", diff: "diff"}
+	run := h.createRun(t, ModePipeline, []PlanTaskInput{{ID: "review", MemberID: "rev", Prompt: "审查实现"}})
+	h.waitForSubmission(t, "s-rev", "审查实现")
+	dispatched := findTaskIn(h.store.Run(run.ID), "review")
+	if dispatched.ReviewRole != reviewRoleReview {
+		t.Fatalf("派发时应固化审查身份: review=%v role=%q", dispatched.Review, dispatched.ReviewRole)
+	}
+	changed := h.team.Clone()
+	for i := range changed.Members {
+		if changed.Members[i].ID == "rev" {
+			changed.Members[i].Enabled = false
+		}
+	}
+	changed.ReviewerID = ""
+	if !IsReviewTask(changed, dispatched) {
+		t.Fatal("停用评审成员后，已派发的审查仍应是审查")
+	}
+	legacy := *dispatched
+	legacy.ReviewRole = ""
+	if IsReviewTask(changed, &legacy) {
+		t.Fatal("没有固化身份的旧任务仍按当前评审成员推导")
+	}
+	events, err := h.journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.RunID == run.ID && event.Type == EventTaskDispatching && payloadString(event.Payload, "reviewRole") == reviewRoleReview {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("审查身份应随派发事实落 journal，供重建恢复")
+	}
+}

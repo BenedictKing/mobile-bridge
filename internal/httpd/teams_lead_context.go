@@ -61,7 +61,7 @@ func (h *handler) handleTeamLeadContext(teamID string) {
 	// 版本已自增，重放应当原样收敛到同一结果，而不是被 409 挡住。
 	replay := action == "new" && h.server.Creations != nil && h.server.Creations.lookup(requestID) != nil
 	if !replay && version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	targetID := ""

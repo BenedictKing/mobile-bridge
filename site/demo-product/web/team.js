@@ -378,6 +378,9 @@ async function teamRequest(path,{method='GET',body}={}){
     // 400（选项/格式错误，保持卡可重答）分流；既有调用方只读 message 不受影响。
     const error=Error(data.error||(typeof t==='function'?t('请求失败'):'请求失败'));
     error.status=response.status;
+    // 版本冲突（团队已在别处修改）带 code：设置对话框据此同步最新团队，其它 409
+    // （如仍有未结束的 Run）保留服务端给出的真实原因。
+    error.code=data.code;
     throw error;
   }
   return data;
@@ -701,7 +704,7 @@ class TeamRunDialogHost{
       form.append(this.node('p',state.schedule
         ?t('保存后按此模板自动创建 Run；可随时停用或编辑。')
         :state.amend
-        ?t('修订会创建一个新 Run；与父 Run 输入一致且无依赖变化的任务将直接复用其结果（缓存命中）。')
+        ?t('修订会创建一个新 Run；与父 Run 输入一致且无依赖变化的任务将直接复用其结果（缓存命中）。')+(state.amend.supersedes?' '+t('父 Run 正在等待处理：创建后由修订 Run 接替，父 Run 停止，未派发的任务不再执行。'):'')
         :state.mode==='broadcast'
           ?t('同组任务并行执行，互不等待；收集策略为「首个成功即止」时，首个成功会取消其余分支。创建后可在 Run 页随时取消。')
           :t('任务按以上顺序派发；依赖就绪后才实际发送。创建后可在 Run 页随时取消。'),'muted'));
@@ -2396,10 +2399,13 @@ class TeamRunScreen{
       // 直接说明要在团队聊天发送补充需求以启动修订 Run。
       if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
         box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
-      }else if(this.detail.nextAction?.reasonCode==='recovery_drift'){
+      }else if(this.detail.nextAction?.reasonCode==='recovery_drift'||this.detail.nextAction?.reasonCode==='swarm_budget_exhausted'){
         // 重启对账发现的记录不一致（waiting.go recovery_drift）：漂移任务已停止，
-        // 「继续」只按现状收尾，不能修复；引导修订 Run 重新执行。
-        box.append(this.node('span',t('对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。'),'muted team-resume-hint'));
+        // 「继续」只按现状收尾，不能修复；Swarm 评测预算用尽时契约已冻结，继续只会再次
+        // 停靠。两者都引导修订 Run 重新执行。
+        box.append(this.node('span',this.detail.nextAction.reasonCode==='swarm_budget_exhausted'
+          ?t('Swarm 评测预算或期限已用尽，继续无法恢复。请创建修订 Run，并在新契约中放宽评测次数上限。')
+          :t('对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。'),'muted team-resume-hint'));
       }else if(this.detail.nextAction?.reasonCode==='actions_pending'){
         // 自动派发关闭时主控的提议等确认（waiting.go actions_pending）：在下方提议卡逐条处理，
         // 决定后 Run 自动继续；「继续」只会再次停靠，不提供。
@@ -2845,7 +2851,7 @@ class TeamRunScreen{
     const teamId=this.teamId;
     teamRunDialogHost.open({
       team:this.team,
-      amend:{runId:this.runId},
+      amend:{runId:this.runId,supersedes:detail.status==='waiting_input'},
       goal:detail.goal||'',
       mode,
       collect:detail.collectPolicy||'all',

@@ -411,6 +411,14 @@ func (h *handler) handleTeamGet(teamID string) {
 	h.output(http.StatusOK, h.teamProject(teamRow), contentTypeJSON, "")
 }
 
+// versionConflictBody 是团队/成员写接口的乐观版本冲突应答。带 code 供界面区分「团队已在
+// 别处更新、同步后重试」与其它 409（仍有未结束的 Run 等）——后者同步后重试仍会失败。
+func versionConflictBody() *jsoncompat.Object {
+	body := errorBody("版本冲突，请刷新后重试")
+	body.Set("code", "version_conflict")
+	return body
+}
+
 // handleTeamUpdate 处理 PATCH /api/teams/:id：name/leadId/reviewerId/policy 部分更新，
 // 携带期望版本（§8.4，不符 409）。
 func (h *handler) handleTeamUpdate(teamID string) {
@@ -430,7 +438,7 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		return
 	}
 	if version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	if raw, exists := body.Get("project"); exists && objectString(raw) != teamRow.Project {
@@ -523,7 +531,7 @@ func (h *handler) handleTeamDelete(teamID string) {
 		return
 	}
 	if hasVersion && version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
@@ -568,7 +576,7 @@ func (h *handler) handleMemberAdd(teamID string) {
 		return
 	}
 	if version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	if len(teamRow.Members) >= teamMaxMembers {
@@ -653,7 +661,7 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		return
 	}
 	if version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	member := &teamRow.Members[index]
@@ -763,7 +771,7 @@ func (h *handler) handleMemberDelete(teamID, memberID string) {
 		return
 	}
 	if hasVersion && version != teamRow.Version {
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 		return
 	}
 	teamRow.Members = append(teamRow.Members[:index], teamRow.Members[index+1:]...)
@@ -3567,7 +3575,7 @@ func (h *handler) failTeamError(err error) {
 	case errors.Is(err, team.ErrNotFound):
 		h.fail(http.StatusNotFound, errorBody("运行不存在，请刷新列表"))
 	case errors.Is(err, team.ErrVersionConflict):
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 	case errors.Is(err, team.ErrRunFinished), errors.Is(err, team.ErrRunNotWaiting):
 		h.fail(http.StatusConflict, errorBody(err.Error()))
 	default:
@@ -3582,7 +3590,7 @@ func (h *handler) failTeamError(err error) {
 func (h *handler) failTeamStoreError(err error) {
 	switch {
 	case errors.Is(err, team.ErrVersionConflict):
-		h.fail(http.StatusConflict, errorBody("版本冲突，请刷新后重试"))
+		h.fail(http.StatusConflict, versionConflictBody())
 	case errors.Is(err, team.ErrActiveRuns):
 		h.fail(http.StatusConflict, errorBody("团队仍有未结束的 Run，请先取消或等待结束"))
 	case errors.Is(err, team.ErrNotFound):

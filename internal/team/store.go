@@ -997,6 +997,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			task.DiffHash = diffHash
 		}
 		task.ReviewPaths = payloadStrings(event.Payload, "reviewPaths")
+		if role := payloadString(event.Payload, "reviewRole"); role != "" {
+			task.ReviewRole = role
+		}
 		if attempt := payloadInt(event.Payload, "attempt"); attempt > 0 {
 			task.Attempt = attempt
 		}

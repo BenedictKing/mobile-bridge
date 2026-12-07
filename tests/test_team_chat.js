@@ -186,6 +186,29 @@ test('team settings toggles automatic worktree provisioning through policy',asyn
   assert.deepEqual(patched,{version:3,policy:{autoWorktree:true}});
 });
 
+test('team settings only treats a version conflict as edited elsewhere; other 409s keep the real reason',async()=>{
+  const team={...teams[0],version:2};
+  const guardError=Object.assign(new Error('仍有未结束的 Run，请先暂停或完成后再更换主控'),{status:409});
+  let gets=0;
+  const blocked=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(!options.method){gets++;return {...team,version:3};}
+    throw guardError;
+  }});
+  blocked.team=team;
+  await blocked.mutate(()=>blocked.request('/api/teams/team-1',{method:'PATCH',body:{}}));
+  assert.equal(blocked.error,'仍有未结束的 Run，请先暂停或完成后再更换主控');
+  assert.equal(gets,0,'guard rejection must not be reported as an edit elsewhere');
+  const conflict=Object.assign(new Error('版本冲突，请刷新后重试'),{status:409,code:'version_conflict'});
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(!options.method)return {...team,version:3};
+    throw conflict;
+  }});
+  settings.team=team;
+  await settings.mutate(()=>settings.request('/api/teams/team-1',{method:'PATCH',body:{}}));
+  assert.equal(settings.team.version,3);
+  assert.match(settings.error,/已在其他页面更新/);
+});
+
 test('team settings owns lead compaction and reset actions',async()=>{
   const team={...teams[0],version:2};
   const actions=[];
@@ -765,7 +788,8 @@ test('team settings conflict refreshes the team instead of retrying with a stale
   },onChange:value=>changes.push(value)});
   await settings.open(team);
   requests.length=0;
-  await settings.mutate(async()=>{throw Object.assign(Error('版本冲突'),{status:409});});
+  // 真实 request 把服务端的 code 挂到错误上：只有 version_conflict 才按「别处改过」处理。
+  await settings.mutate(async()=>{throw Object.assign(Error('版本冲突'),{status:409,code:'version_conflict'});});
   assert.equal(settings.team.version,5,'冲突后应同步最新团队');
   assert.equal(changes.at(-1).name,'别处改过');
   assert.match(settings.error,/已同步最新设置/);

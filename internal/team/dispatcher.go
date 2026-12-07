@@ -353,6 +353,13 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		}
 		current.ExecutionThreadID = threadID
 		boundThreadID = threadID
+		// 缺省 review 的任务在首次派发时固化审查身份：之后更换评审成员不改写它。
+		if current.Review == nil && current.ReviewRole == "" {
+			current.ReviewRole = reviewRoleExecution
+			if isDefaultReviewTask(team, current) {
+				current.ReviewRole = reviewRoleReview
+			}
+		}
 		event := newEvent(fresh.ID, EventTaskDispatching, "runner", map[string]any{
 			"taskId":       taskID,
 			"sessionId":    providerSessionID,
@@ -364,6 +371,9 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		})
 		if current.ExecutionContext != "" {
 			event.Payload["executionContext"] = current.ExecutionContext
+		}
+		if current.ReviewRole != "" {
+			event.Payload["reviewRole"] = current.ReviewRole
 		}
 		if composed.context.Truncated {
 			event.Payload["contextTruncated"] = true

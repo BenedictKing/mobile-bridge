@@ -164,7 +164,7 @@ class TeamSwarmPanel{
     this.state.busy=true;this.state.error='';this.state.notice=this.text(notice);this.sync();
     let result;
     try{result=await this.request(this.url(action),{method:'POST',body});}
-    catch(error){this.state.error=error.status===409?this.text('版本已变化，请刷新后再操作。')+' '+(error.message||''):error.message||this.text('操作失败');this.state.notice='';this.state.busy=false;this.sync();return;}
+    catch(error){this.state.error=error.status===409&&error.code==='version_conflict'?this.text('版本已变化，请刷新后再操作。')+' '+(error.message||''):error.message||this.text('操作失败');this.state.notice='';this.state.busy=false;this.sync();return;}
     this.absorb(result);this.state.notice=this.text('操作已记录。');
     // 写入已成功时补读失败也不能重新发起该动作。
     try{await this.onChange?.(result);}

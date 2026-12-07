@@ -480,6 +480,10 @@ type Task struct {
 	BaseRevision            string   `json:"baseRevision,omitempty"`
 	WriteLock               string   `json:"writeLock,omitempty"`
 	Review                  *bool    `json:"review,omitempty"`
+	// ReviewRole 是未显式声明 review 的任务在派发时固化的审查身份（"review"/"execution"）：
+	// 缺省口径「默认评审成员承担的任务即审查」只在派发时按当时的评审成员判定一次，
+	// 之后更换或停用评审成员不再改写历史审查的身份。不参与输入哈希。
+	ReviewRole string `json:"reviewRole,omitempty"`
 	// ReviewOf 是审查任务声明的被审任务（阶段 5，docs/team-demand-queue-plan.md
 	// §6）：显式因果绑定，规范化后并入 DependsOn（被审任务完成才可派发审查）。
 	ReviewOf []string `json:"reviewOf,omitempty"`
@@ -707,7 +711,7 @@ var taskKnownFields = map[string]bool{
 	"id": true, "memberId": true, "prompt": true, "phase": true, "issueClassificationOnly": true, "attachments": true, "inputHash": true,
 	"attempt": true, "siteId": true, "ordinal": true, "dependsOn": true,
 	"broadcastGroup": true, "workspaceMode": true, "workspaceId": true,
-	"baseRevision": true, "writeLock": true, "review": true,
+	"baseRevision": true, "writeLock": true, "review": true, "reviewRole": true,
 	"status": true, "submissionId": true, "executionThreadId": true, "executionContext": true,
 	"dispatchSessionId": true,
 	"result":            true, "resultDetail": true,
@@ -1282,6 +1286,9 @@ func (t *Task) jsonObject() *jsoncompat.Object {
 	}
 	if t.Review != nil {
 		object.Set("review", *t.Review)
+	}
+	if t.ReviewRole != "" {
+		object.Set("reviewRole", t.ReviewRole)
 	}
 	if t.Reduction {
 		object.Set("reduction", true)

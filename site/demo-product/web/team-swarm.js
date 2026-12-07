@@ -6,6 +6,7 @@ const TEAM_SWARM_EN={
   '契约待定义':'Contract not defined','契约待接受':'Contract awaiting acceptance','契约已冻结':'Contract frozen',
   '评测状态：':'Evaluation status: ','这次检查是否执行过无法确认，不能原样复验；确认需要时，用上方「运行候选检查」重新发起一次新检查。':'It cannot be confirmed whether this check ran, so it cannot be rechecked as is; if needed, start a new check with Evaluate candidate above.','契约待确认':'Contract awaiting confirmation','检查受阻':'Checks blocked','评测中':'Evaluating',
   '需要修复':'Repair needed','评测预算已用完':'Evaluation budget exhausted',
+  '评测次数按整条修订链累计，已用：':'Evaluations count across the whole revision chain. Used: ',
   '当前版本不支持此契约，请更新客户端。':'Update the client to use this contract version.',
   '还没有评测证据。':'No evaluation evidence yet.','还没有候选产物。':'No candidate artifacts yet.',
   '补充人工确认条件（每行一项）':'Additional human criteria (one per line)',
@@ -115,7 +116,9 @@ class TeamSwarmPanel{
     const key=String(this.teamId)+'|'+String(this.run.id);
     if(!this.drafts.has(key))this.drafts.set(key,{
       human:'',machine:'',command:'',paths:'.',workspaceId:'',taskId:'*',
-      maxRepairs:'2',maxEvals:'12',timeoutSeconds:'600',requireIndependentReview:true,
+      // 评测次数按整条修订链累计：修订 Run 的默认上限在已用次数之上再给 12 次，
+      // 否则新契约一接受就预算用尽。
+      maxRepairs:'2',maxEvals:String(Math.min(64,(Number(this.run.swarm?.budget?.evalsUsed)||0)+12)),timeoutSeconds:'600',requireIndependentReview:true,
       busy:false,error:'',notice:'',operations:new Map(),selectedArtifacts:new Set(),open:new Set(),
     });
     this.state=this.drafts.get(key);this.state.artifactDiffs??=new Map();this.controls=[];
@@ -161,7 +164,7 @@ class TeamSwarmPanel{
     this.state.busy=true;this.state.error='';this.state.notice=this.text(notice);this.sync();
     let result;
     try{result=await this.request(this.url(action),{method:'POST',body});}
-    catch(error){this.state.error=error.status===409?this.text('版本已变化，请刷新后再操作。')+' '+(error.message||''):error.message||this.text('操作失败');this.state.notice='';this.state.busy=false;this.sync();return;}
+    catch(error){this.state.error=error.status===409&&error.code==='version_conflict'?this.text('版本已变化，请刷新后再操作。')+' '+(error.message||''):error.message||this.text('操作失败');this.state.notice='';this.state.busy=false;this.sync();return;}
     this.absorb(result);this.state.notice=this.text('操作已记录。');
     // 写入已成功时补读失败也不能重新发起该动作。
     try{await this.onChange?.(result);}
@@ -244,6 +247,8 @@ class TeamSwarmPanel{
       this.field('检查超时（秒）',this.number('timeoutSeconds',1,600)),
       this.field('每个条件的修复上限',this.number('maxRepairs',0,2)),
       this.field('评测次数上限',this.number('maxEvals',1,64)));
+    const evalsUsed=Number(this.swarm.budget?.evalsUsed)||0;
+    if(evalsUsed>0)advanced.append(this.node('p',this.text('评测次数按整条修订链累计，已用：')+evalsUsed,'muted'));
     const review=this.node('input');review.type='checkbox';review.name='requireIndependentReview';review.checked=this.state.requireIndependentReview;review.addEventListener('change',()=>{this.state.requireIndependentReview=review.checked;});
     advanced.append(this.field('必须经过独立审查',this.control(review)));
     const actions=this.node('div',undefined,'team-run-actions'),submit=this.button('提出验收契约',()=>this.propose(),this.blocked);submit.className='primary';actions.append(submit);form.append(advanced,actions);return form;
