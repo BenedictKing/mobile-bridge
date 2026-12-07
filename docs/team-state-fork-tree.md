@@ -612,3 +612,27 @@ planned/ready → dispatching → running → completed / failed / stopped / can
 
 每一批都要补上前置状态测试，断言 nextAction 与按钮可以执行。N5 需要同时修正 `recovery_test.go:202`。
 
+
+### 10.9 修复记录（2026-12-07）
+
+| 批次 | 问题 | 提交 | 做法 |
+|---|---|---|---|
+| 1 | N2、N3、N30 | `8d5a385` | `RunWaitingAction` 与 `Resume` 共用 `goalLoopRequiresAmend`，上限先于结果未知判定；开启自动派发后续跑待确认停靠 |
+| 2 | N1 | `40bc30d` | 显式修订与对话修订共用接替父 Run 的逻辑 |
+| 3 | N6、N7、N8、N14、N15 | `627034d`、`576ec69` | 归类投影以账本与最新归类 Run 为准；重新归类带附件；归类 Run 免于活跃数准入；删除守卫覆盖重新归类 Run |
+| 4 | N4 | `db9f397` | 补充验收条件时后端补齐原始要求 |
+| 5 | N5、N20 | `7972788` | 哈希漂移只比较同一 attempt；结果未知的中断更新重放后保持未知（`recovery_test.go:202` 同步修正） |
+| 6 | N9、N23、N24 | `1614baf` | Swarm 评测 blocked / 预算用尽即停靠；预算与修订链评测上限口径统一 |
+| 7 | N11、N12 | `66dd9ae` | 版本冲突 409 带 `code=version_conflict`，其余 409 保留真实原因；缺省 review 的任务派发时固化 `ReviewRole` 并落 journal |
+| 8 | N10、N13、N16 | `0c4fb8f` | 撤销/取消的可用性投影与接口共用 `routeMaterialized`；目标未落成的带意图停靠可取消；选定的 Run 结束后以它为父 Run 修订 |
+
+**N13 的取舍**：没有在候选列表里加「修订 / 新事项」两个选项，而是让「选定的 Run 已结束」走未指定目标时同样的修订路径。用户的选择决定修订的父 Run，不会落到无关的 Run 上（`TestRouterPreservesExplicitChoiceWhenTargetEnds` 已改为断言这一点）。
+
+**N16 的取舍**：显式选择也可以撤销。撤销后输入回到排队，由路由器按当前状态重新决定，界面与接口一致。
+
+**验证中修掉的测试问题**：
+- `TestRunTimeoutExemptionStackingClosesViaAnswer` 断言的是与驻留 pass 竞速的中间状态（`66dd9ae`）。
+- 两个重新归类测试在没有执行会话端口的环境里断言「归类进行中」，`-race` 下稳定失败（`576ec69`）。
+- 团队测试环境的数据目录会被常驻路由循环在测试返回后写入，`t.TempDir` 清理偶发报错（`badca65`）。
+
+**仍未处理**：P2 的 N17、N18、N19、N21、N22、N25–N29 与 §10.5 的零星问题；§10.6 的未完成项；§10.7 的文档状态头。
