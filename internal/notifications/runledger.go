@@ -45,7 +45,6 @@ const (
 	runNotifyStallFloor = 20 * time.Minute
 )
 
-
 // runNotificationRow 是一条 Run 通知的账本行。DeliveredAt>0 表示已送达
 // （痕迹，去重用）；否则是待发行：NextAttempt≤now 即到期可试，Attempts
 // 记失败次数并驱动指数退避。
