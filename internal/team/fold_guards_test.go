@@ -156,3 +156,34 @@ func TestPlanResumeLeavesGuardedCompletionToLoop(t *testing.T) {
 		t.Fatalf("无守卫条件时 resume 照常收尾: %+v", transitions)
 	}
 }
+
+// Swarm 评测预算已用尽：任务全部结束后立即停靠并指向修订，不再显示「执行中」直到超时；
+// 检查受阻（blocked）仍保持执行态，以便在 Swarm 面板复验。
+func TestFoldParksSwarmWithExhaustedBudget(t *testing.T) {
+	h := newDispatchHarness(t)
+	for _, testCase := range []struct {
+		status string
+		parked bool
+	}{{"budget_exhausted", true}, {"blocked", false}} {
+		run := &Run{
+			ID: "run-swarm-" + testCase.status, TeamID: h.team.ID, Goal: "实现", Status: RunDispatching, Mode: ModeSingle, Round: 1,
+			Tasks: []Task{{ID: "lead", MemberID: "lead", Status: TaskCompleted, Result: "完成"}},
+			Swarm: &SwarmState{Status: testCase.status, Reason: "执行链评测预算已用尽"},
+		}
+		if err := h.store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+		h.service.passFold(h.service.stateFor(run.ID))
+		fresh := h.store.Run(run.ID)
+		if testCase.parked {
+			if fresh.Status != RunWaitingInput || strings.Contains(fresh.StopReason, "运行超时") || !strings.Contains(fresh.StopReason, swarmUnpassedStopReason) {
+				t.Fatalf("预算用尽应立即停靠且不称超时: %s/%s", fresh.Status, fresh.StopReason)
+			}
+			if action := RunWaitingAction(fresh, PolicyOf(h.store.Team(fresh.TeamID))); action.ReasonCode != "swarm_budget_exhausted" || action.Kind != "revise" {
+				t.Fatalf("预算用尽只能修订: %+v", action)
+			}
+		} else if fresh.Status != RunDispatching {
+			t.Fatalf("检查受阻应保持执行态以便复验: %s", fresh.Status)
+		}
+	}
+}

@@ -2396,10 +2396,13 @@ class TeamRunScreen{
       // 直接说明要在团队聊天发送补充需求以启动修订 Run。
       if(this.detail.nextAction?.reasonCode==='goal_loop_capped'){
         box.append(this.node('span',t('自动续做已到上限，继续无法恢复。请在团队聊天发送补充需求，系统会以本 Run 为父 Run 启动修订 Run，并沿用已有结果。'),'muted team-resume-hint'));
-      }else if(this.detail.nextAction?.reasonCode==='recovery_drift'){
+      }else if(this.detail.nextAction?.reasonCode==='recovery_drift'||this.detail.nextAction?.reasonCode==='swarm_budget_exhausted'){
         // 重启对账发现的记录不一致（waiting.go recovery_drift）：漂移任务已停止，
-        // 「继续」只按现状收尾，不能修复；引导修订 Run 重新执行。
-        box.append(this.node('span',t('对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。'),'muted team-resume-hint'));
+        // 「继续」只按现状收尾，不能修复；Swarm 评测预算用尽时契约已冻结，继续只会再次
+        // 停靠。两者都引导修订 Run 重新执行。
+        box.append(this.node('span',this.detail.nextAction.reasonCode==='swarm_budget_exhausted'
+          ?t('Swarm 评测预算或期限已用尽，继续无法恢复。请创建修订 Run，并在新契约中放宽评测次数上限。')
+          :t('对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。'),'muted team-resume-hint'));
       }else if(this.detail.nextAction?.reasonCode==='actions_pending'){
         // 自动派发关闭时主控的提议等确认（waiting.go actions_pending）：在下方提议卡逐条处理，
         // 决定后 Run 自动继续；「继续」只会再次停靠，不提供。

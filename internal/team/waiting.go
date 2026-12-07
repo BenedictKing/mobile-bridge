@@ -53,7 +53,11 @@ func RunWaitingAction(run *Run, policy TeamPolicy) WaitingAction {
 		}
 		return set("approve_actions", "批准或拒绝主控提议的动作", "actions_pending")
 	}
-	if strings.HasPrefix(run.StopReason, swarmUnpassedStopReason) {
+	if strings.Contains(run.StopReason, swarmUnpassedStopReason) {
+		// 评测预算或期限已用尽：契约已冻结不能原地追加，继续只会再次停靠。
+		if swarmBudgetExhausted(run) {
+			return set("revise", "创建修订 Run 并在新契约中放宽评测预算", "swarm_budget_exhausted")
+		}
 		return set("inspect", "处理 Swarm 检查阻塞后继续", "swarm_unpassed")
 	}
 	// 重启对账发现的记录不一致（输入哈希漂移、计划外任务）不会靠继续自动

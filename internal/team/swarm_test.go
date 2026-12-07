@@ -1014,3 +1014,67 @@ func TestSwarmReviewIndependenceLevelComparesEveryInputAgent(t *testing.T) {
 		t.Fatalf("候选不存在应返回空串，得到 %q", got)
 	}
 }
+
+// 评测次数按整条修订链累计：修订 Run 提出的契约上限不高于链上已用次数时直接拒绝，
+// 而不是接受后一进评测就预算用尽。
+func TestSwarmRevisionContractMustExceedChainEvals(t *testing.T) {
+	h := newDispatchHarness(t)
+	parent := swarmTestRun(t, h, nil, nil)
+	parent.Status = RunCompleted
+	for i := 0; i < 12; i++ {
+		parent.Swarm.Evals = append(parent.Swarm.Evals, SwarmEval{ID: uuid.NewString(), Status: "failed"})
+	}
+	if err := h.store.SaveRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	revision := swarmTestRun(t, h, nil, nil)
+	revision.Status = RunCompleted
+	if err := h.store.SaveRun(revision); err != nil {
+		t.Fatal(err)
+	}
+	contract := swarmTestContract(revision.Goal)
+	contract.MaxEvals = 12
+	request := SwarmRequest{ID: uuid.NewString(), Version: revision.Version, SchemaVersion: 1, Contract: contract}
+	if _, err := h.service.ProposeSwarmContract(revision.ID, request); err == nil || !strings.Contains(err.Error(), "已用 12 次评测") {
+		t.Fatalf("上限不高于链上已用次数应被拒绝: %v", err)
+	}
+	contract.MaxEvals = 24
+	request = SwarmRequest{ID: uuid.NewString(), Version: revision.Version, SchemaVersion: 1, Contract: contract}
+	if _, err := h.service.ProposeSwarmContract(revision.ID, request); err != nil {
+		t.Fatalf("上限高于已用次数应可提出: %v", err)
+	}
+}
+
+// Swarm Run 的预算停靠与续跑用同一策略快照：团队把预算改成 0 后续跑，按快照追加预算，
+// 不会因快照预算与实时预算口径不同而立刻再次停靠。
+func TestSwarmBudgetResumeUsesPolicySnapshot(t *testing.T) {
+	h := newDispatchHarness(t)
+	snapshot := h.team.Policy
+	snapshot.BudgetUnits = 2
+	run := swarmTestRun(t, h, nil, nil)
+	run.Swarm.Policy = &snapshot
+	run.Status, run.StopReason = RunWaitingInput, budgetStopReason(2, 2)
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	h.team.Policy.BudgetUnits = 0
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []string{"a", "b"} {
+		if err := h.journal.Append(newEvent(run.ID, EventTaskDispatching, "runner", map[string]any{"taskId": taskID, "attempt": 1})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := h.service.stateFor(run.ID)
+	state.mu.Lock()
+	err := h.service.resumeBudgetLocked(state, h.store.Run(run.ID))
+	state.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := h.store.Run(run.ID)
+	if budgetExhausted(snapshot.BudgetUnits, fresh.BudgetCeiling, 2) {
+		t.Fatalf("续跑应按快照预算追加额度: ceiling=%d", fresh.BudgetCeiling)
+	}
+}

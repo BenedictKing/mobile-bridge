@@ -914,13 +914,24 @@ func swarmRunPassed(run *Run) bool {
 	return run.Swarm.VerifiedEvidenceHash == swarmCompletionHash(run)
 }
 
-// swarmUnpassedStopReason 是 Swarm 候选检查未通过、运行超时停靠的原因前缀。
-const swarmUnpassedStopReason = "运行超时，Swarm 候选的必要检查仍未通过"
+// swarmUnpassedStopReason 是 Swarm 候选检查未通过停靠的原因（运行超时时带「运行超时，」前缀；
+// RunWaitingAction 按包含关系识别，兼容旧版本落盘的超时停靠）。
+const swarmUnpassedStopReason = "Swarm 候选的必要检查仍未通过"
 
-// parkSwarmUnpassedLocked 在超时路径上停靠 Swarm 未通过的 Run（调用方持有 state.mu），
-// 不收尾为 completed；返回是否已处于停靠（循环据此退出，resume 重臂期限）。
-func (s *Service) parkSwarmUnpassedLocked(run *Run) bool {
+// swarmBudgetExhausted 报告 Swarm 评测预算或执行链期限已用尽：不能再评测或自动修复，
+// 只能修订，Run 不应继续显示「执行中」直到超时。
+func swarmBudgetExhausted(run *Run) bool {
+	return run != nil && run.Swarm != nil && run.Swarm.Status == "budget_exhausted"
+}
+
+// parkSwarmUnpassedLocked 停靠 Swarm 未通过的 Run（调用方持有 state.mu），不收尾为
+// completed：运行超时，或评测预算已用尽（任务已全部结束、再等也不会通过）。返回是否
+// 已处于停靠（循环据此退出，resume 重臂期限）。
+func (s *Service) parkSwarmUnpassedLocked(run *Run, timedOut bool) bool {
 	reason := swarmUnpassedStopReason
+	if timedOut {
+		reason = "运行超时，" + reason
+	}
 	if run.Swarm != nil && strings.TrimSpace(run.Swarm.Reason) != "" {
 		reason += "：" + truncateRunes(run.Swarm.Reason, 300)
 	}

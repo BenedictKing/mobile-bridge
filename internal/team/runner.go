@@ -748,10 +748,7 @@ func (s *Service) passAdvance(state *runState, collectTargets *[]cancelTarget) (
 		return true, false, nil
 	}
 	team := s.store.Team(run.TeamID)
-	policy := policyOf(team)
-	if run.Swarm != nil && run.Swarm.Policy != nil {
-		policy = *run.Swarm.Policy
-	}
+	policy := runPolicy(team, run)
 	if run.Status == RunCreated {
 		// created → dispatching（§4.3；显式计划不经过 planning）。
 		if err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
@@ -1345,11 +1342,8 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		return true // waiting_input 驻留/推进失败的中间态：本轮不派发。
 	}
 	team := s.store.Team(run.TeamID)
-	policy := policyOf(team)
 	// 预算闸门（§9，阶段四 cost-stats）：计量=任务派发次数（journal
-	if run.Swarm != nil && run.Swarm.Policy != nil {
-		policy = *run.Swarm.Policy
-	}
+	policy := runPolicy(team, run)
 	// task_dispatching 计数，可精确重放；token 无法归因到 Run/Task，不做
 	// token 预算——见 stats.go 文件头）。BudgetUnits>0 且已派发数≥
 	// max(BudgetCeiling,BudgetUnits) 时不再选新任务，run 落 waiting_input
@@ -1537,6 +1531,12 @@ func (s *Service) passFold(state *runState) bool {
 			return true
 		}
 		if status == RunCompleted && run.Swarm != nil && !swarmRunPassed(run) {
+			// 评测预算已用尽：再等也不会通过，立即停靠说明原因并通知，而不是显示
+			// 「执行中」直到运行超时。检查受阻（blocked）仍保持执行态——用户可在
+			// Swarm 面板复验或重新运行候选检查（停靠期间不允许发起评测）。
+			if swarmBudgetExhausted(run) {
+				s.parkSwarmUnpassedLocked(run, false)
+			}
 			return true
 		}
 		return s.finishRunLocked(state, run, status, stopReason)
@@ -2645,7 +2645,7 @@ func (s *Service) expireRun(state *runState) (finished, dwellPass bool) {
 				case status == RunCompleted && fresh.Swarm != nil && !swarmRunPassed(fresh):
 					// Swarm 候选检查未通过：超时不得收尾为 completed 并发完成通知。
 					// 停靠说明原因，处理后继续（resume 重臂期限）。
-					finished = s.parkSwarmUnpassedLocked(fresh)
+					finished = s.parkSwarmUnpassedLocked(fresh, true)
 				case status == RunCompleted && len(fresh.VerifyCommand) > 0 && (fresh.Verify == nil || fresh.Verify.ExitCode != 0) &&
 					!(fresh.Status == RunWaitingInput && strings.HasPrefix(fresh.StopReason, StopReasonVerifyFailed)):
 					// 闸门未决或结果未通过：run 超时不得绕过闸门 fold（否则 Agent 的口头
@@ -3593,7 +3593,9 @@ func (s *Service) resumeBudgetLocked(state *runState, run *Run) error {
 		return fmt.Errorf("run %s 预算续跑对账失败: %w", run.ID, err)
 	}
 	used := countRunDispatches(events, run.ID)
-	units := policyOf(s.store.Team(run.TeamID)).BudgetUnits
+	// 与停靠判定同一策略口径：Swarm Run 用创建时的策略快照，否则调整团队预算后续跑，
+	// 快照预算仍参与停靠判定，会立刻再次停靠。
+	units := runPolicy(s.store.Team(run.TeamID), run).BudgetUnits
 	if units < 0 {
 		units = 0
 	}
@@ -4627,6 +4629,14 @@ func policyOf(team *Team) TeamPolicy {
 		return DefaultPolicy()
 	}
 	return team.Policy
+}
+
+// runPolicy 返回 Run 实际生效的策略：Swarm Run 用创建时冻结的策略快照，其余读团队最新策略。
+func runPolicy(team *Team, run *Run) TeamPolicy {
+	if run != nil && run.Swarm != nil && run.Swarm.Policy != nil {
+		return *run.Swarm.Policy
+	}
+	return policyOf(team)
 }
 
 // PolicyOf 是 policyOf 的导出形式，供 HTTP 投影与运行时使用同一策略口径。

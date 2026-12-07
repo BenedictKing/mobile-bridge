@@ -414,6 +414,10 @@ func (s *Service) ProposeSwarmContract(runID string, request SwarmRequest) (*Run
 		if err := validateSwarmContract(run, &request.Contract); err != nil {
 			return err
 		}
+		// 评测次数按整条修订链累计：上限不高于已用次数的契约一接受就会预算用尽。
+		if used := s.swarmEvalCount(run); used > 0 && request.Contract.MaxEvals <= used {
+			return swarmInvalid("执行链已用 %d 次评测，评测次数上限需大于 %d", used, used)
+		}
 		if err := s.validateSwarmScopes(run, request.Contract); err != nil {
 			return err
 		}

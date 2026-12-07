@@ -3290,6 +3290,18 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 		action.Set("actor", run.Tasks[i].MemberID)
 		return action
 	}
+	// Swarm 检查受阻：任务都已结束但候选检查未通过，Run 保持执行态以便在 Swarm 面板
+	// 复验或重新运行候选检查（停靠期间不允许发起评测）；不能只显示「编排推进中」。
+	if run.Swarm != nil && run.Swarm.Status == "blocked" {
+		action.Set("kind", "inspect")
+		action.Set("label", "Swarm 检查受阻：在 Swarm 面板复验或重新运行候选检查，或创建修订 Run")
+		action.Set("reasonCode", "swarm_blocked")
+		action.Set("actor", "user")
+		if reason := strings.TrimSpace(run.Swarm.Reason); reason != "" {
+			action.Set("reason", reason)
+		}
+		return action
+	}
 	action.Set("kind", "advance")
 	action.Set("label", "编排推进中")
 	return action

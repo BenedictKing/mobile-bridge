@@ -2344,6 +2344,7 @@ const en={
   "换绑会话": "Rebind session",
   "保持当前会话": "Keep current session",
   "对账发现任务记录与派发事实不一致，继续不会自动修复。请创建修订 Run 重新执行，或取消本 Run。": "Task records are inconsistent with dispatch facts; continuing will not repair them. Create a revised run or cancel this run.",
+  "Swarm 评测预算或期限已用尽，继续无法恢复。请创建修订 Run，并在新契约中放宽评测次数上限。": "The Swarm evaluation budget or deadline is exhausted; continuing cannot recover. Create a revised run and raise the evaluation limit in its new contract.",
   "团队已在其他页面更新，已同步最新设置，请重新执行刚才的操作。": "The team was updated elsewhere. Latest settings loaded; please retry your action.",
   "启用目标契约与评测（仅新运行）": "Enable goal contracts and evaluations (new runs only)",
   "已加载历史消息并跳转": "Loaded older messages and jumped to the prompt",
