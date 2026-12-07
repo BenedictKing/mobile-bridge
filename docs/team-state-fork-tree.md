@@ -628,7 +628,9 @@ planned/ready → dispatching → running → completed / failed / stopped / can
 | 9 | N17、N18、N28 | `c4525d2` | 停靠重派记 `ParkedRedispatches`（随派发事实落 journal），受限重试预算按 `Attempt-ParkedRedispatches` 计；暂停期间任务超时重臂、resume 后重新起算；`runHaltsDispatch`（暂停/停靠/闸门/终局）在获槽复查与记账两处拦截在途派发 |
 | 10 | N29 | `ed2b9b2` | 手机收件箱对 waiting_input/stall 的幂等键附发生时刻，与 ntfy 账本共用 `runnotification.Recurring` |
 | 11 | N21 | `69ca027` | `TeamWorkspaceRegistry.Cleanup` 删除 worktree 成功后反注册；分支保留，再次供给检出原分支 |
-| 12 | N19 | 本批提交 | 结果未知不释放写锁；用户继续本 Run（`startLoopLocked`）或 Run 终局（`finishLocked` 统一释放）时才释放。重启后内存锁表清空，结果未知任务不再持锁：受 ACP 子进程随网关退出约束，残留风险限于外部会话 |
+| 12 | N19 | `ddc0a90` | 结果未知不释放写锁；用户继续本 Run（`startLoopLocked`）或 Run 终局（`finishLocked` 统一释放）时才释放。重启后内存锁表清空，结果未知任务不再持锁：受 ACP 子进程随网关退出约束，残留风险限于外部会话 |
+| 13 | N25 | `003357c` | 规划未完成时的进度状态收敛为 `plannedProgressStatus`：Run 范围按规划检查，Issue 范围只看本事项自己的条件 |
+| 14 | N26、N27 | `bae0054` | 账本副本按损坏条目（键与原文）指纹命名并原子落盘，重启不再累积；所属团队已不存在的损坏条目在副本留成后停止写回并立即移出账本，提示区分已补回与未补回。`RepairJournal` 保留按序号严格递增的最长一段（序号重复取先写入的），被丢弃的记录写入 `<备份>.dropped.json` 缺口清单 |
 
 **N13 的取舍**：没有在候选列表里加「修订 / 新事项」两个选项，而是让「选定的 Run 已结束」走未指定目标时同样的修订路径。用户的选择决定修订的父 Run，不会落到无关的 Run 上（`TestRouterPreservesExplicitChoiceWhenTargetEnds` 已改为断言这一点）。
 
@@ -639,4 +641,6 @@ planned/ready → dispatching → running → completed / failed / stopped / can
 - 两个重新归类测试在没有执行会话端口的环境里断言「归类进行中」，`-race` 下稳定失败（`576ec69`）。
 - 团队测试环境的数据目录会被常驻路由循环在测试返回后写入，`t.TempDir` 清理偶发报错（`badca65`）。
 
-**仍未处理**：P2 的 N22、N25–N27 与 §10.5 的零星问题；§10.6 的未完成项；§10.7 的文档状态头。
+**N27 的取舍**：缺口标记没有写进 journal 本身。journal 有十余处重放方（Run 恢复、统计、输入队列等），新增事件类型需要逐个兼容；改为在备份旁留缺口清单，逐条列出被丢弃记录的行号、序号、Run、类型与原文。
+
+**仍未处理**：P2 的 N22 与 §10.5 的零星问题；§10.6 的未完成项；§10.7 的文档状态头。
