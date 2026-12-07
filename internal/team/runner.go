@@ -599,9 +599,26 @@ func (s *Service) startLoopLocked(state *runState) {
 	if state.lastSuccessAt.IsZero() {
 		state.lastSuccessAt = s.now()
 	}
+	s.releaseSettledTaskLocksLocked(state)
 	state.loopGeneration++
 	generation := state.loopGeneration
 	go s.runLoop(state, generation)
+}
+
+// releaseSettledTaskLocksLocked 释放已落终态任务仍持有的写锁。只有结果未知的
+// 任务会带锁停在终态（settleUnknown 为可能仍在跑的回合保留写锁）；循环（重新）
+// 启动意味着用户已核查并选择继续本 Run，保留的锁随之释放，否则本 Run 后续的
+// 同目录写任务会被自己的旧锁永久挡住。
+func (s *Service) releaseSettledTaskLocksLocked(state *runState) {
+	run := s.store.Run(state.runID)
+	if run == nil {
+		return
+	}
+	for taskID := range state.taskCwds {
+		if task := findTaskIn(run, taskID); task == nil || terminalTask(task.Status) {
+			s.releaseTaskLockLocked(state, taskID)
+		}
+	}
 }
 
 // loopCurrent 报告 generation 是否仍是存活的一代。
@@ -3657,6 +3674,9 @@ func (s *Service) recordThrottled(runID, bucket string, window int, retryAfter t
 // fold、不重发）。run 已终态或已 waiting_input 时后者幂等跳过。「任务终态 +
 // run waiting_input」在单个 commitRun 内原子落账（评审遗留④：两段式提交的
 // 后段失败会让先落的全终态快照被 passFold 折成 RunStopped，堵死 Resume）。
+// 写锁不在此释放（N19）：结果未知的回合可能仍在成员侧写目录，同目录的其他
+// 写任务必须等用户核查后继续本 Run（startLoopLocked 释放）或 Run 终局
+// （releaseAllTaskLocksLocked）才能派发。
 func (s *Service) settleUnknown(state *runState, runID, taskID, stopReason string) bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -3686,7 +3706,6 @@ func (s *Service) settleUnknown(state *runState, runID, taskID, stopReason strin
 		return false
 	}
 	if applied {
-		s.releaseTaskLockLocked(state, taskID)
 		s.wakeLocked(state)
 	}
 	return applied
@@ -3846,6 +3865,9 @@ func (s *Service) wakeLocked(state *runState) {
 }
 
 func (s *Service) finishLocked(state *runState) {
+	// Run 结束或消失后不得残留任何写锁（结果未知的任务会带锁停在终态，
+	// Resume 直接折叠等路径只经过这里）。幂等。
+	s.releaseAllTaskLocksLocked(state)
 	if !state.finished {
 		state.finished = true
 		close(state.done)

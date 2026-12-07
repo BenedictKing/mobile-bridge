@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// 暂停与停靠后的派发、超时与重试预算（N17/N18/N28）。
+// 暂停与停靠后的派发、超时与重试预算（N17/N18/N28），以及结果未知任务的写锁（N19）。
 
 // 停靠任务经 resume 重派换新 attempt，但这不是失败重试：之后的一次瞬断
 // 仍在受限重试预算内（MaxTaskRetries=1），不会直接 failed。
@@ -129,4 +129,65 @@ func TestPauseDuringDispatchWindowAbandonsDispatch(t *testing.T) {
 	if entries := h.queue.entriesFor("s-lead"); len(entries) != 1 {
 		t.Fatalf("resume 后应恰好派发一次: %+v", entries)
 	}
+}
+
+// unknownExclusive 让 run 的独占写任务 taskID 落 outcome_unknown（账本未知 +
+// 会话空闲且无本任务 turn），run 停 waiting_input。
+func unknownExclusive(t *testing.T, h *dispatchHarness, runID, sessionID, taskID, label string) {
+	t.Helper()
+	sub, _ := h.waitForSubmission(t, sessionID, label)
+	h.queue.setStatus(sessionID, sub, SubStatusUnknown, "")
+	h.resolver.setSession(sessionID, newFakeSession(sessionID, "/shared-ws"))
+	waitFor(t, taskID+" 结果未知", func() bool { return h.taskOf(runID, taskID).Status == TaskOutcomeUnknown })
+	waitFor(t, "run 停靠", func() bool { return h.store.Run(runID).Status == RunWaitingInput })
+}
+
+// 结果未知的回合可能仍在写目录：写锁保留到用户处理，其他 Run 的同目录写任务
+// 不得并发派发；resume 后 Run 直接折叠终局时锁随之释放。
+func TestUnknownOutcomeKeepsWriteLockUntilRunFinishes(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.resolver.setCwd("s-lead", "/shared-ws")
+	h.resolver.setCwd("s-dev", "/shared-ws")
+	run1 := h.createRun(t, ModePipeline, []PlanTaskInput{
+		{ID: "w1", MemberID: "lead", Prompt: "独占写入一", WriteLock: TaskWriteLockExclusive},
+	})
+	unknownExclusive(t, h, run1.ID, "s-lead", "w1", "w1 派发")
+	if holder := h.service.locks.Holder("/shared-ws"); holder != "w1" {
+		t.Fatalf("结果未知的任务应保留写锁，实际持有者 %q", holder)
+	}
+	h.createRun(t, ModePipeline, []PlanTaskInput{
+		{ID: "w2", MemberID: "dev", Prompt: "独占写入二", WriteLock: TaskWriteLockExclusive},
+	})
+	if waitForSoft(300*time.Millisecond, "w2 抢先派发", func() bool {
+		_, ok := h.queue.firstEntry("s-dev")
+		return ok
+	}) {
+		t.Fatal("结果未知的任务持锁期间，同目录写任务不得派发")
+	}
+	if _, err := h.service.Resume(run1.ID); err != nil {
+		t.Fatalf("resume 失败: %v", err)
+	}
+	h.waitForSubmission(t, "s-dev", "run1 终局后 w2 派发")
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+}
+
+// 用户核查后继续本 Run：循环重启即释放结果未知任务保留的锁，本 Run 后续的
+// 同目录写任务不会被自己的旧锁挡住。
+func TestResumeReleasesUnknownTaskLockForOwnRun(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.resolver.setCwd("s-lead", "/shared-ws")
+	h.resolver.setCwd("s-dev", "/shared-ws")
+	run := h.createRun(t, ModePipeline, []PlanTaskInput{
+		{ID: "w1", MemberID: "lead", Prompt: "独占写入一", WriteLock: TaskWriteLockExclusive},
+		{ID: "w2", MemberID: "dev", Prompt: "独占写入二", WriteLock: TaskWriteLockExclusive},
+	})
+	unknownExclusive(t, h, run.ID, "s-lead", "w1", "w1 派发")
+	if _, ok := h.queue.firstEntry("s-dev"); ok {
+		t.Fatal("w1 持锁期间 w2 不应派发")
+	}
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatalf("resume 失败: %v", err)
+	}
+	h.waitForSubmission(t, "s-dev", "resume 后 w2 派发")
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
 }
