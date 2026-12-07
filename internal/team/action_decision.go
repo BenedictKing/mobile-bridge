@@ -88,6 +88,21 @@ func (s *Service) resumeAfterActionDecisionLocked(state *runState, runID string)
 // ErrActionNotPending 表示动作已执行、已拒绝或已批准，不能再次决定（HTTP 409）。
 var ErrActionNotPending = errors.New("动作已处理，请刷新")
 
+// ResumeActionApprovalParks 在团队开启自动派发后续跑「等待确认提议」停靠的 Run：提议
+// 闸门已打开，不再需要逐条批准；若不续跑，界面既没有「继续」也没有批准按钮。
+// 只处理该停靠本身，旧版本的「自动派发关闭」目标停靠仍由用户点继续重新评估。
+func (s *Service) ResumeActionApprovalParks(teamID string) {
+	for _, run := range s.store.RunsByTeam(teamID) {
+		if run.Status != RunWaitingInput || run.StopReason != actionsAwaitingApprovalStopReason {
+			continue
+		}
+		state := s.stateFor(run.ID)
+		state.mu.Lock()
+		s.resumeAfterActionDecisionLocked(state, run.ID)
+		state.mu.Unlock()
+	}
+}
+
 // DecideAction 批准或拒绝一条待确认的 Lead 动作，返回最新 Run 快照。重复批准
 // 同一动作幂等返回；拒绝可附原因（截断到 200 字）。
 func (s *Service) DecideAction(runID, actionKey string, approve bool, reason string) (*Run, error) {

@@ -10,11 +10,18 @@ type WaitingAction struct {
 	Reason     string `json:"reason"`
 }
 
-func RunWaitingAction(run *Run) WaitingAction {
+// RunWaitingAction 给出 waiting_input Run 的下一步。能否「继续」与 Resume 共用同一判定
+// （goalLoopRequiresAmend 等），不按停靠文案另行推断，避免界面给出必然被拒的继续。
+func RunWaitingAction(run *Run, policy TeamPolicy) WaitingAction {
 	action := WaitingAction{Kind: "inspect", Label: "查看阻塞原因", ReasonCode: "blocked", Actor: "user", Reason: DisplayStopReason(run.StopReason)}
 	set := func(kind, label, code string) WaitingAction {
 		action.Kind, action.Label, action.ReasonCode = kind, label, code
 		return action
+	}
+	// 目标续做到上限（任务数或评估轮次，含评估回合里被强制 blocked 的情形）：Resume 必然
+	// 拒绝，先于其余原因判定——即便同时有结果未知的任务，「继续」也恢复不了。
+	if goalLoopRequiresAmend(run, policy) {
+		return set("revise", "在团队聊天发送补充需求，启动修订 Run", "goal_loop_capped")
 	}
 	for _, task := range run.Tasks {
 		if task.Status == TaskOutcomeUnknown {
@@ -40,6 +47,10 @@ func RunWaitingAction(run *Run) WaitingAction {
 		return set("verify", "查看验证失败并重新验证", "verification_failed")
 	}
 	if run.StopReason == actionsAwaitingApprovalStopReason {
+		// 停靠后开启了自动派发：提议闸门已打开，不再需要逐条批准，继续即执行。
+		if !hasUnapprovedPreviewActions(run, policy) {
+			return set("resume", "继续执行主控提议的动作", "actions_ready")
+		}
 		return set("approve_actions", "批准或拒绝主控提议的动作", "actions_pending")
 	}
 	if strings.HasPrefix(run.StopReason, swarmUnpassedStopReason) {
@@ -52,10 +63,11 @@ func RunWaitingAction(run *Run) WaitingAction {
 	}
 	if strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
 		// 目标循环停靠：按原因给出可直接执行的下一步，而不是泛化的「查看阻塞原因」。
+		// 真正到上限的情形已在开头按 goalLoopRequiresAmend 判定；这里的上限文案只剩
+		// 「停靠后调高了任务上限」一种，Resume 会重新评估。
 		switch DisplayStopReason(run.StopReason) {
 		case goalLoopTaskCapReason, goalLoopIterationCapReason:
-			// Resume 在上限处必然拒绝；只能经团队聊天的补充需求启动修订 Run。
-			return set("revise", "在团队聊天发送补充需求，启动修订 Run", "goal_loop_capped")
+			return set("resume", "上限已调整，继续重新评估", "goal_loop_cap_raised")
 		case goalLoopAutoDispatchOffReason:
 			return set("configure", "在团队设置开启自动派发后继续", "auto_dispatch_off")
 		}

@@ -20,7 +20,7 @@ func TestUnapprovedPreviewParksRunUntilApproved(t *testing.T) {
 		fresh := h.store.Run(run.ID)
 		return fresh.Status == RunWaitingInput && fresh.StopReason == actionsAwaitingApprovalStopReason
 	})
-	if action := RunWaitingAction(h.store.Run(run.ID)); action.Kind != "approve_actions" {
+	if action := RunWaitingAction(h.store.Run(run.ID), PolicyOf(h.store.Team(h.store.Run(run.ID).TeamID))); action.Kind != "approve_actions" {
 		t.Fatalf("下一步应为批准或拒绝提议: %+v", action)
 	}
 	key := h.store.Run(run.ID).PendingActions[0].ActionKey
@@ -29,6 +29,28 @@ func TestUnapprovedPreviewParksRunUntilApproved(t *testing.T) {
 	}
 	// 批准后续跑，动作进入执行流（执行与校验由动作执行段负责，这里只验证停靠解除）。
 	waitFor(t, "批准后动作被执行流处理", func() bool {
+		fresh := h.store.Run(run.ID)
+		return fresh.PendingActions[0].Status != ActionStatusProposed && fresh.StopReason != actionsAwaitingApprovalStopReason
+	})
+}
+
+// 待确认提议停靠期间开启自动派发：提议闸门已开，Run 自动续跑执行提议，
+// 不会停在既无「继续」也无批准按钮的状态。
+func TestEnablingAutoDispatchResumesActionApprovalPark(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := h.createAutoPlanRun(t)
+	submissionID, sentText := h.waitForSubmission(t, "s-lead", "lead 任务")
+	h.completeSubmission("s-lead", submissionID, sentText, leadActionReply(validDelegateInner))
+	waitFor(t, "停靠等确认", func() bool {
+		return h.store.Run(run.ID).StopReason == actionsAwaitingApprovalStopReason
+	})
+	teamRow := h.store.Team(h.store.Run(run.ID).TeamID)
+	teamRow.Policy.AutoDispatch = true
+	if err := h.store.SaveTeam(teamRow); err != nil {
+		t.Fatal(err)
+	}
+	h.service.ResumeActionApprovalParks(teamRow.ID)
+	waitFor(t, "开启自动派发后续跑执行提议", func() bool {
 		fresh := h.store.Run(run.ID)
 		return fresh.PendingActions[0].Status != ActionStatusProposed && fresh.StopReason != actionsAwaitingApprovalStopReason
 	})
@@ -102,7 +124,7 @@ func TestExpireRunParksUnpassedSwarm(t *testing.T) {
 	if !finished || fresh.Status != RunWaitingInput || !strings.Contains(fresh.StopReason, "独立审查未取得有效裁决") {
 		t.Fatalf("Swarm 未通过应停靠并说明原因: finished=%v %s/%s", finished, fresh.Status, fresh.StopReason)
 	}
-	if action := RunWaitingAction(fresh); action.ReasonCode != "swarm_unpassed" {
+	if action := RunWaitingAction(fresh, PolicyOf(h.store.Team(fresh.TeamID))); action.ReasonCode != "swarm_unpassed" {
 		t.Fatalf("下一步应指向 Swarm 阻塞: %+v", action)
 	}
 }

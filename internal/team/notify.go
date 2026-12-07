@@ -312,7 +312,7 @@ func RunNotificationText(run *Run, teamRow *Team, kind string) (string, string) 
 	case runnotification.RunNotifyStopped:
 		return notifyTitle("运行已停止", goal), notifyBody(run, true)
 	case runnotification.RunNotifyWaitingInput:
-		return notifyTitle(RunWaitingAction(run).Label, goal), notifyBody(run, false)
+		return notifyTitle(RunWaitingAction(run, policyOf(teamRow)).Label, goal), notifyBody(run, false)
 	case runnotification.RunNotifyStall:
 		return notifyTitle("运行疑似停滞", goal), stallNotifyBody(run, teamRow)
 	}

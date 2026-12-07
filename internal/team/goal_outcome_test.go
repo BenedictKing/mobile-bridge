@@ -443,19 +443,33 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		{Run{StopReason: "任务 impl 输入哈希与派发记录不一致，需修订计划"}, "recovery_drift", "revise"},
 		{Run{StopReason: "对账发现计划外任务 ghost，需人工确认"}, "recovery_drift", "revise"},
 		// 目标循环停靠按原因给出可执行的下一步：到上限只能修订，自动派发关闭去设置，其余按主控阻塞处理。
-		{Run{StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason}, "goal_loop_capped", "revise"},
-		{Run{StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason}, "goal_loop_capped", "revise"},
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason, Planning: &GoalPlanningState{MaxIterations: 3}, Tasks: make([]Task, 12)}, "goal_loop_capped", "revise"},
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason, Planning: &GoalPlanningState{Iteration: 3, MaxIterations: 3}}, "goal_loop_capped", "revise"},
+		// 评估回合里因轮次用尽被强制 blocked：停靠文案是主控的阻塞项，但 Resume 同样拒绝，不能给「继续」。
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + "缺少凭据；达到目标续做轮次上限或连续两轮没有可验证进展", Planning: &GoalPlanningState{Status: "blocked", Iteration: 3, MaxIterations: 3}}, "goal_loop_capped", "revise"},
+		// 已到上限又有结果未知的任务：继续同样被拒，上限优先（核查入口由界面按任务单独给出）。
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason, Planning: &GoalPlanningState{Iteration: 3, MaxIterations: 3}, Tasks: []Task{{Status: TaskOutcomeUnknown, SentText: "原文", SubmissionID: "sub-1"}}}, "goal_loop_capped", "revise"},
+		// 停靠后调高了任务上限：Resume 会重新评估，不再指向修订。
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason, Planning: &GoalPlanningState{Iteration: 1, MaxIterations: 3}, Tasks: make([]Task, 2)}, "goal_loop_cap_raised", "resume"},
 		{Run{StopReason: GoalLoopStopPrefix + goalLoopAutoDispatchOffReason}, "auto_dispatch_off", "configure"},
 		{Run{StopReason: GoalLoopStopPrefix + "缺少生产库只读凭据"}, "goal_blocked", "inspect"},
+		{Run{StopReason: actionsAwaitingApprovalStopReason, PendingActions: []Action{{Type: ActionTypeDelegate, Status: ActionStatusProposed}}}, "actions_pending", "approve_actions"},
 	}
 	for _, scenario := range cases {
-		action := RunWaitingAction(&scenario.run)
+		action := RunWaitingAction(&scenario.run, DefaultPolicy())
 		if action.ReasonCode != scenario.code || action.Kind != scenario.kind || action.Actor != "user" {
 			t.Fatalf("等待原因误分类: %+v", action)
 		}
 		if strings.HasPrefix(action.Reason, GoalLoopStopPrefix) {
 			t.Fatalf("展示给用户的原因不得带 goal_loop 前缀: %+v", action)
 		}
+	}
+	// 待确认提议停靠后开启了自动派发：闸门已开，下一步是继续，而不是已不存在的批准按钮。
+	autoDispatch := DefaultPolicy()
+	autoDispatch.AutoDispatch = true
+	parked := Run{StopReason: actionsAwaitingApprovalStopReason, PendingActions: []Action{{Type: ActionTypeDelegate, Status: ActionStatusProposed}}}
+	if action := RunWaitingAction(&parked, autoDispatch); action.ReasonCode != "actions_ready" || action.Kind != "resume" {
+		t.Fatalf("开启自动派发后应可继续: %+v", action)
 	}
 }
 

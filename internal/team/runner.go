@@ -4037,10 +4037,11 @@ func (s *Service) Resume(runID string) (*Run, error) {
 	if run.Status != RunWaitingInput && run.Status != RunPaused {
 		return nil, fmt.Errorf("%w: 当前状态 %s", ErrRunNotWaiting, run.Status)
 	}
+	// 与 RunWaitingAction 共用 goalLoopRequiresAmend：界面不给「继续」的情形与这里拒绝的情形一致。
+	if goalLoopRequiresAmend(run, policyOf(s.store.Team(run.TeamID))) {
+		return nil, fmt.Errorf("%w: 目标续做上限已到，请通过聊天发送补充需求启动后续修订", ErrRunNotWaiting)
+	}
 	if run.Status == RunWaitingInput && run.Planning != nil && strings.HasPrefix(run.StopReason, GoalLoopStopPrefix) {
-		if run.Planning.Iteration >= run.Planning.MaxIterations || len(run.Tasks) >= policyOf(s.store.Team(run.TeamID)).MaxTasksPerRun {
-			return nil, fmt.Errorf("%w: 目标续做上限已到，请通过聊天发送补充需求启动后续修订", ErrRunNotWaiting)
-		}
 		if err := s.commitRun(runID, func(fresh *Run) ([]*Event, bool) {
 			if fresh.Status != RunWaitingInput {
 				return nil, false
@@ -4624,3 +4625,6 @@ func policyOf(team *Team) TeamPolicy {
 	}
 	return team.Policy
 }
+
+// PolicyOf 是 policyOf 的导出形式，供 HTTP 投影与运行时使用同一策略口径。
+func PolicyOf(team *Team) TeamPolicy { return policyOf(team) }

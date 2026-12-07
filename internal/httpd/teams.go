@@ -496,11 +496,15 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		h.fail(http.StatusBadRequest, errorBody(policyErr.Error()))
 		return
 	}
+	autoDispatchEnabled := policy.AutoDispatch && !teamRow.Policy.AutoDispatch
 	teamRow.Policy = policy
 	teamRow.UpdatedAt = time.Now()
 	if err := h.server.TeamStore.SaveTeam(teamRow); err != nil {
 		h.failTeamStoreError(err)
 		return
+	}
+	if autoDispatchEnabled && h.server.Teams != nil {
+		h.server.Teams.ResumeActionApprovalParks(teamRow.ID)
 	}
 	h.output(http.StatusOK, h.teamProject(teamRow), contentTypeJSON, "")
 }
@@ -3231,7 +3235,7 @@ func teamRunNextAction(teamRow *team.Team, run *team.Run) *jsoncompat.Object {
 	}
 	switch run.Status {
 	case team.RunWaitingInput:
-		return goalObject(team.RunWaitingAction(run)).(*jsoncompat.Object)
+		return goalObject(team.RunWaitingAction(run, team.PolicyOf(teamRow))).(*jsoncompat.Object)
 	case team.RunPaused:
 		action.Set("kind", "resume")
 		action.Set("label", "等待继续")
