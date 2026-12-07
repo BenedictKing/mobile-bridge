@@ -1625,6 +1625,10 @@ func openTeamJournal(path string) (*team.Journal, error) {
 	if repairErr != nil {
 		return nil, fmt.Errorf("%v；修复失败: %w", err, repairErr)
 	}
-	log.Printf("team journal 已修复：保留 %d 条、丢弃 %d 条无法读取的记录，原文件备份 %s", kept, dropped, backup)
+	if dropped > 0 {
+		log.Printf("team journal 已修复：保留 %d 条、丢弃 %d 条无法读取的记录，原文件备份 %s，丢弃明细（缺口清单）%s", kept, dropped, backup, backup+".dropped.json")
+	} else {
+		log.Printf("team journal 已修复：保留 %d 条记录，原文件备份 %s", kept, backup)
+	}
 	return team.OpenJournal(path)
 }

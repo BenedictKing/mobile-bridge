@@ -10,6 +10,7 @@ package team
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -205,13 +206,35 @@ func checkSequence(previous uint64, event *Event) error {
 	return nil
 }
 
+// journalDrop 描述一条被修复丢弃的记录，写入备份旁的缺口清单。
+type journalDrop struct {
+	Line     int    `json:"line"`
+	Reason   string `json:"reason"`
+	ID       string `json:"id,omitempty"`
+	RunID    string `json:"runId,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Sequence uint64 `json:"sequence,omitempty"`
+	Raw      string `json:"raw"`
+}
+
+// journalCandidate 是一条能解析、带序号的记录，参与「保留哪一段」的挑选。
+type journalCandidate struct {
+	line  int
+	raw   []byte
+	event *Event
+}
+
 // RepairJournal 在 OpenJournal 因中途损坏（坏行、缺序号、序号重复或回退）拒绝打开时
-// 修复 journal：原文件完整复制为 <path>.corrupt-<pid>-<nanos> 留存，再只保留能解析且
-// 序号严格递增的记录重写原文件。返回保留与丢弃的记录数及备份路径。
+// 修复 journal：原文件完整复制为 <path>.corrupt-<pid>-<nanos> 留存，再保留按序号
+// 严格递增的最长一段记录重写原文件。返回保留与丢弃的记录数及备份路径。
+//
+// 取最长的一段而不是逐条贪心：贪心会把一条序号被改大的记录留下，其后完好的
+// 记录全部因「序号回退」被丢掉。
 //
 // 原先这类损坏让网关启动直接 Fatal，与团队无关的功能也一并不可用，且没有修复入口。
 // 丢弃的记录只存在于备份里；快照账本（team-runs.json / team-inputs.json）仍保留状态，
-// 被丢弃的事实需要人工从备份核对。
+// 被丢弃的事实需要人工从备份核对。丢弃时在备份旁留一份缺口清单
+// （<备份>.dropped.json，逐条列出被丢弃的记录与原因），核对不必再比对整个备份。
 func RepairJournal(path string) (kept, dropped int, backup string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -221,25 +244,94 @@ func RepairJournal(path string) (kept, dropped int, backup string, err error) {
 	if err := os.WriteFile(backup, raw, 0o600); err != nil {
 		return 0, 0, "", fmt.Errorf("team journal 备份失败，未修改原文件: %w", err)
 	}
-	var cleaned bytes.Buffer
-	previous := uint64(0)
-	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+	var candidates []journalCandidate
+	var drops []journalDrop
+	for i, line := range bytes.Split(raw, []byte{'\n'}) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			continue
 		}
 		event, parseErr := parseEventLine(trimmed)
-		if parseErr != nil || checkSequence(previous, event) != nil {
-			dropped++
+		switch {
+		case parseErr != nil:
+			drops = append(drops, journalDrop{Line: i + 1, Reason: "unparsable", Raw: string(trimmed)})
+		case event.Sequence == 0:
+			drops = append(drops, journalDrop{Line: i + 1, Reason: "missing_sequence", ID: event.ID,
+				RunID: event.RunID, Type: event.Type, Raw: string(trimmed)})
+		default:
+			candidates = append(candidates, journalCandidate{line: i + 1, raw: trimmed, event: event})
+		}
+	}
+	keep := longestIncreasingChain(candidates)
+	var cleaned bytes.Buffer
+	for i, candidate := range candidates {
+		if !keep[i] {
+			drops = append(drops, journalDrop{Line: candidate.line, Reason: "out_of_order", ID: candidate.event.ID,
+				RunID: candidate.event.RunID, Type: candidate.event.Type, Sequence: candidate.event.Sequence,
+				Raw: string(candidate.raw)})
 			continue
 		}
-		previous = event.Sequence
-		cleaned.Write(trimmed)
+		cleaned.Write(candidate.raw)
 		cleaned.WriteByte('\n')
 		kept++
 	}
 	if err := atomicfile.Write(path, cleaned.Bytes()); err != nil {
 		return 0, 0, backup, fmt.Errorf("team journal 修复写入失败（原文件未改，备份 %s）: %w", backup, err)
 	}
-	return kept, dropped, backup, nil
+	if len(drops) > 0 {
+		writeJournalDropList(backup+".dropped.json", drops)
+	}
+	return kept, len(drops), backup, nil
+}
+
+// writeJournalDropList 写出缺口清单；写失败只留痕——修复本身已完成，丢弃的记录
+// 仍在备份里。
+func writeJournalDropList(path string, drops []journalDrop) {
+	data, err := json.Marshal(drops)
+	if err == nil {
+		err = os.WriteFile(path, data, 0o600)
+	}
+	if err != nil {
+		log.Printf("team journal 修复丢弃 %d 条记录，缺口清单写入失败: path=%s err=%v", len(drops), path, err)
+		return
+	}
+	log.Printf("team journal 修复丢弃 %d 条记录，缺口清单: %s", len(drops), path)
+}
+
+// longestIncreasingChain 标记 candidates 中按序号严格递增的最长一段（保持原有
+// 顺序）。其余记录视为序号错乱而被丢弃。序号相同的两条保留先写入的那条：
+// 链长不变，而后写入的那条更可能是序号被改坏的记录。
+func longestIncreasingChain(candidates []journalCandidate) []bool {
+	keep := make([]bool, len(candidates))
+	if len(candidates) == 0 {
+		return keep
+	}
+	// tails[k] 是长度为 k+1 的递增链的最小结尾；prev 记录链上的前一条。
+	tails := make([]int, 0, len(candidates))
+	prev := make([]int, len(candidates))
+	for i, candidate := range candidates {
+		lo, hi := 0, len(tails)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if candidates[tails[mid]].event.Sequence < candidate.event.Sequence {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			prev[i] = tails[lo-1]
+		} else {
+			prev[i] = -1
+		}
+		if lo == len(tails) {
+			tails = append(tails, i)
+		} else if candidates[tails[lo]].event.Sequence != candidate.event.Sequence {
+			tails[lo] = i
+		}
+	}
+	for i := tails[len(tails)-1]; i >= 0; i = prev[i] {
+		keep[i] = true
+	}
+	return keep
 }

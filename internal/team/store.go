@@ -7,6 +7,7 @@ package team
 // 期望版本，不匹配返回 ErrVersionConflict，HTTP 侧映射 409。
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +79,12 @@ type Store struct {
 	// 事实时至少数据还在，不会被下一次 SaveRun 的全量重写永久覆盖。
 	unreadableRuns      map[string]any
 	unreadableRunsOrder []string
+	// runsBackedUp 表示启动时已为无法读取的 Run 条目留好完整副本（副本已存在
+	// 或本次复制成功）：原文另有留存，重建才可以停止写回无法补回的条目。
+	runsBackedUp bool
+	// unreadableRunsDropped 是本次启动中重建确认无法补回、已停止写回账本的
+	// 条目数，只用于账本提示。
+	unreadableRunsDropped int
 }
 
 var _ TeamStore = (*Store)(nil)
@@ -127,11 +135,7 @@ func (s *Store) loadTeams() {
 	}
 	if len(s.unreadableTeamsOrder) > 0 {
 		// 留一份损坏时的完整副本（复制，原文件保持原位继续使用）。
-		if backup, err := backupLedgerFile(s.teamsPath); err != nil {
-			log.Printf("teams.json 有 %d 个团队条目无法读取，备份失败: %v", len(s.unreadableTeamsOrder), err)
-		} else {
-			log.Printf("teams.json 有 %d 个团队条目无法读取（已保留原文，写盘时原样写回）；完整备份: %s", len(s.unreadableTeamsOrder), backup)
-		}
+		backupUnreadableEntries(s.teamsPath, "teams.json", s.unreadableTeamsOrder, s.unreadableTeams)
 	}
 }
 
@@ -166,8 +170,31 @@ func (s *Store) TeamsLedgerWarning() string {
 	if count := len(s.unreadableTeamsOrder); count > 0 {
 		return fmt.Sprintf("有 %d 个团队配置无法读取，未显示在列表中；原文已隔离保留并留有备份（teams.json.corrupt-*），请查看网关日志", count)
 	}
-	if count := len(s.unreadableRunsOrder); count > 0 {
-		return fmt.Sprintf("有 %d 个执行记录无法读取，已按运行日志（journal）补回；原文已隔离保留并留有备份（team-runs.json.corrupt-*），请查看网关日志", count)
+	if count := len(s.unreadableRunsOrder) + s.unreadableRunsDropped; count > 0 {
+		recovered := 0
+		for _, key := range s.unreadableRunsOrder {
+			if s.runs[key] != nil {
+				recovered++
+			}
+		}
+		missing := count - recovered - s.unreadableRunsDropped
+		if missing+s.unreadableRunsDropped == 0 {
+			return fmt.Sprintf("有 %d 个执行记录无法读取，已按运行日志（journal）补回；原文已隔离保留并留有备份（team-runs.json.corrupt-*），请查看网关日志", count)
+		}
+		// 不是每条都能补回：运行日志里没有它的记录，或所属团队已不存在。
+		// 提示按真实结果区分，不笼统写「已补回」。
+		reasons := []string{}
+		if missing > 0 {
+			reasons = append(reasons, "运行日志里没有可补回的记录")
+		}
+		if s.unreadableRunsDropped > 0 {
+			reasons = append(reasons, "所属团队已不存在")
+		}
+		detail := fmt.Sprintf("%d 条未能补回（%s）", missing+s.unreadableRunsDropped, strings.Join(reasons, "、"))
+		if recovered > 0 {
+			detail = fmt.Sprintf("已按运行日志（journal）补回 %d 条，%s", recovered, detail)
+		}
+		return fmt.Sprintf("有 %d 个执行记录无法读取：%s，未显示在列表中；原文已隔离留存并留有备份（team-runs.json.corrupt-*），请查看网关日志", count, detail)
 	}
 	return ""
 }
@@ -194,17 +221,48 @@ func (s *Store) appendUnreadableRunsLocked(dump *jsoncompat.Object) {
 	}
 }
 
-// backupLedgerFile 把账本文件复制为 <path>.corrupt-<pid>-<nanos>，返回备份路径。
-func backupLedgerFile(path string) (string, error) {
+// backupUnreadableEntries 为无法读取的条目留一份账本的完整副本（复制，原文件
+// 保持原位继续使用），返回副本是否可用。隔离的原文随每次写盘写回，条目级损坏
+// 在每次启动都会重新判定：副本按损坏条目（键与原文）的指纹命名，同一组损坏
+// 条目只留一份，不随重启累积。
+func backupUnreadableEntries(path, name string, keys []string, raws map[string]any) bool {
+	backup, created, err := backupLedgerFile(path, keys, raws)
+	if err != nil {
+		log.Printf("%s 有 %d 个条目无法读取，备份失败: %v", name, len(keys), err)
+		return false
+	}
+	kind := "已有备份"
+	if created {
+		kind = "完整备份"
+	}
+	log.Printf("%s 有 %d 个条目无法读取（已保留原文，写盘时原样写回）；%s: %s", name, len(keys), kind, backup)
+	return true
+}
+
+// backupLedgerFile 把账本文件复制为 <path>.corrupt-<指纹>。指纹取自无法读取
+// 的条目（键与原文）：同一组损坏条目已有副本时不再复制，created 为 false。
+// 副本经临时文件改名落盘：同名文件只在完整写入后出现，写入中途崩溃留下的
+// 半截副本不会被下次启动当成「已有备份」而丢掉原文。
+func backupLedgerFile(path string, keys []string, raws map[string]any) (backup string, created bool, err error) {
+	sum := sha256.New()
+	for _, key := range keys {
+		sum.Write([]byte(key))
+		sum.Write([]byte{0})
+		sum.Write(jsoncompat.EncodeCompact(raws[key]))
+		sum.Write([]byte{0})
+	}
+	backup = fmt.Sprintf("%s.corrupt-%x", path, sum.Sum(nil)[:8])
+	if _, err := os.Stat(backup); err == nil {
+		return backup, false, nil
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	backup := fmt.Sprintf("%s.corrupt-%d-%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(backup, raw, 0o600); err != nil {
-		return "", err
+	if err := atomicfile.Write(backup, raw); err != nil {
+		return "", false, err
 	}
-	return backup, nil
+	return backup, true, nil
 }
 
 func (s *Store) loadRuns() {
@@ -232,11 +290,7 @@ func (s *Store) loadRuns() {
 	if len(s.unreadableRunsOrder) > 0 {
 		// 留一份损坏时的完整副本；该 Run 的运行事实随后按 journal 补回。
 		s.runsCorrupt = true
-		if backup, err := backupLedgerFile(s.runsPath); err != nil {
-			log.Printf("team-runs.json 有 %d 个 Run 条目无法读取，备份失败: %v", len(s.unreadableRunsOrder), err)
-		} else {
-			log.Printf("team-runs.json 有 %d 个 Run 条目无法读取（已保留原文，写盘时原样写回；按 journal 重建）；完整备份: %s", len(s.unreadableRunsOrder), backup)
-		}
+		s.runsBackedUp = backupUnreadableEntries(s.runsPath, "team-runs.json", s.unreadableRunsOrder, s.unreadableRuns)
 	}
 }
 
@@ -599,7 +653,9 @@ func (s *Store) runsDumpWithoutTeamLocked(teamID string) *jsoncompat.Object {
 // prompt、依赖、写锁）不在事件载荷里（§10.3 有界 payload），重建后为空
 // ——未派发任务重派发时会因空文本被账本输入校验确定性拒绝，不会静默
 // 发送残缺内容。run_created 载荷的 teamId/goal 是重建能力后补的字段，
-// 旧数据没有 teamId 的 Run 与团队已不存在的 Run 一律跳过并留痕。
+// 旧数据没有 teamId 的 Run 与团队已不存在的 Run 一律跳过并留痕；其中账本里
+// 的损坏条目同时停止写回（原文留在启动时的完整副本里），不会每次启动重新
+// 判定损坏。
 func (s *Store) RebuildRunsFromJournal(events []*Event) {
 	if !s.runsCorrupt {
 		return
@@ -664,6 +720,7 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 		}
 		if run.TeamID == "" || s.teams[run.TeamID] == nil {
 			log.Printf("team-runs.json 重建：跳过 Run %s（缺少 teamId 或团队已删除）", runID)
+			s.dropUnreadableRunLocked(runID)
 			continue
 		}
 		if err := s.saveRunLocked(run); err != nil {
@@ -673,6 +730,40 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 		rebuilt++
 	}
 	log.Printf("team-runs.json 损坏，已按 journal 重建 %d 条 Run（事件 %d 条；已有 %d 条快照保留）", rebuilt, len(events), len(existing))
+	if s.unreadableRunsDropped > 0 {
+		// 停止写回的原文立即移出账本，下次启动不再重新判定损坏。
+		if err := s.persistRunsLocked(); err != nil {
+			log.Printf("team-runs.json 重建：移除无法补回的损坏原文失败（下次写盘时移除）: %v", err)
+		}
+	}
+}
+
+// dropUnreadableRunLocked 在重建确认损坏条目无法补回后，停止把它的原文写回
+// 账本（调用方持有 s.mu）。否则该条目每次启动都会重新判定损坏：所属团队已
+// 不存在的 Run 没有可补回的结果，提示却一直留着。原文以启动时的完整副本
+// （runsBackedUp）为留存处；副本没有留成时继续写回，不丢数据。
+func (s *Store) dropUnreadableRunLocked(runID string) {
+	if !s.runsBackedUp {
+		return
+	}
+	if _, isolated := s.unreadableRuns[runID]; !isolated {
+		return
+	}
+	delete(s.unreadableRuns, runID)
+	s.unreadableRunsOrder = removeKey(s.unreadableRunsOrder, runID)
+	s.unreadableRunsDropped++
+}
+
+// persistRunsLocked 把当前 Run 账本（含仍隔离保留的原文）整体落盘（调用方持有 s.mu）。
+func (s *Store) persistRunsLocked() error {
+	dump := jsoncompat.NewObject()
+	for _, id := range s.runsOrder {
+		if run := s.runs[id]; run != nil {
+			dump.Set(id, run.jsonObject())
+		}
+	}
+	s.appendUnreadableRunsLocked(dump)
+	return s.writeFileLocked(s.runsPath, dump)
 }
 
 // applyJournalEventToRun 把一条 journal 事件应用到重建中的 Run（journal 的
