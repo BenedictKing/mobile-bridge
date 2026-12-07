@@ -264,6 +264,36 @@ func migrationText(text string) string {
 	return text
 }
 
+// migrationAttachmentNote lists a message's attachments by local path. The
+// text transcript cannot carry the binary, but the target agent runs on this
+// host and can open the file, so an image the user sent is not silently lost.
+func migrationAttachmentNote(message *jsoncompat.Object) string {
+	list, _ := message.MustGet("attachments").(*jsoncompat.Array)
+	if list == nil {
+		return ""
+	}
+	lines := []string{}
+	for _, raw := range list.Items {
+		attachment, _ := raw.(*jsoncompat.Object)
+		if attachment == nil {
+			continue
+		}
+		reference := strings.TrimSpace(stringField(attachment, "path"))
+		if reference == "" {
+			reference = strings.TrimSpace(stringField(attachment, "name"))
+		}
+		if reference == "" {
+			continue
+		}
+		label := "[附件 / Attachment] "
+		if kind := stringField(attachment, "type"); kind == "localImage" || kind == "image" {
+			label = "[图片附件 / Image attachment] "
+		}
+		lines = append(lines, label+reference)
+	}
+	return strings.Join(lines, "\n")
+}
+
 type migrationTexts struct {
 	header, title, directory, truncated, sep, cont string
 	roles                                          map[string]string
@@ -368,6 +398,7 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 				}
 				switch {
 				case role == "user" || role == "assistant":
+					owner := -1
 					if text != "" {
 						history, truncated := extractMigrationHistory(migrationEntry{role, text})
 						contentTruncated = contentTruncated || truncated
@@ -378,7 +409,18 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 							}
 							if scope != "latest" || entry.role == "user" || entry.role == "assistant" || entry.text == migrationImageMarker {
 								entries = append(entries, entry)
+								owner = len(entries) - 1
 							}
+						}
+					}
+					// Attachments ride inside their own message so budgeting and
+					// the latest-exchange cut never separate them from it; an
+					// image-only message becomes an entry of its own.
+					if note := migrationAttachmentNote(message); note != "" {
+						if owner >= 0 && entries[owner].role == role {
+							entries[owner].text += "\n" + note
+						} else {
+							entries = append(entries, migrationEntry{role, note})
 						}
 					}
 				case scope != "latest" && (role == "activity" || role == "error"):

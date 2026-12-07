@@ -15,6 +15,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/auth"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 // migrationFakeAgent is a stateless python ACP agent with per-file counters:
@@ -448,6 +449,50 @@ func TestMigrationLatestKeepsQuestionBeforeEncodedImage(t *testing.T) {
 	if len(entries) != 3 || entries[0].text != "第二个问题" || entries[2].text != "第二个回答" ||
 		!strings.Contains(entries[1].text, "图片附件未迁移") {
 		t.Fatalf("latest must retain the question preceding its image: %+v", entries)
+	}
+}
+
+func TestMigrationKeepsUserImageAttachmentsByPath(t *testing.T) {
+	attachment := func(kind, path string) *jsoncompat.Object {
+		item := jsoncompat.NewObject()
+		item.Set("type", kind)
+		item.Set("path", path)
+		item.Set("name", filepath.Base(path))
+		return item
+	}
+	view := transcriptView()
+	turns := view.MustGet("turns").(*jsoncompat.Array)
+	last := turns.Items[len(turns.Items)-1].(*jsoncompat.Object)
+	messages := last.MustGet("messages").(*jsoncompat.Array)
+	question := messages.Items[0].(*jsoncompat.Object)
+	// The restored question still carries the reply convention; the
+	// attachment note must survive its removal.
+	question.Set("text", "第二个问题\n"+textutil.ArtifactPathHint)
+	question.Set("attachments", &jsoncompat.Array{Items: []any{
+		attachment("localImage", "/media/shot.png"), attachment("file", "/work/spec.pdf")}})
+	imageOnly := jsoncompat.NewObject()
+	imageOnly.Set("role", "user")
+	imageOnly.Set("text", "")
+	imageOnly.Set("attachments", &jsoncompat.Array{Items: []any{attachment("localImage", "/media/only.png")}})
+	first := turns.Items[0].(*jsoncompat.Object).MustGet("messages").(*jsoncompat.Array)
+	first.Items = append(first.Items, imageOnly)
+	want := "第二个问题\n[图片附件 / Image attachment] /media/shot.png\n[附件 / Attachment] /work/spec.pdf"
+	for _, scope := range []string{"main", "full", "latest"} {
+		entries, _ := migrationTranscript(view, scope)
+		found := false
+		for _, entry := range entries {
+			found = found || entry.role == "user" && entry.text == want
+		}
+		if !found || entries[len(entries)-1].text != "第二个回答" {
+			t.Fatalf("%s must keep the latest question's attachments with it: %+v", scope, entries)
+		}
+		imageOnlyKept := false
+		for _, entry := range entries {
+			imageOnlyKept = imageOnlyKept || entry.role == "user" && entry.text == "[图片附件 / Image attachment] /media/only.png"
+		}
+		if imageOnlyKept != (scope != "latest") {
+			t.Fatalf("%s image-only message kept=%v: %+v", scope, imageOnlyKept, entries)
+		}
 	}
 }
 

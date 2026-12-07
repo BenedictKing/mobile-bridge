@@ -43,6 +43,12 @@ func TestClaudeBase64HistoryImagesServeThroughTimelineAttachmentIDs(t *testing.T
 	view := acpview.NewView(sessionID, nil, "/work", func() float64 { return 0 })
 	view.ApplyNative(snapshot)
 	state := view.Snapshot()
+	// Gateway compaction/migration rebuilds the chat as text: the persisted
+	// image must stay referenced by its local path beside its question.
+	if entries, _ := migrationTranscript(state, "latest"); len(entries) != 1 ||
+		!strings.HasPrefix(entries[0].text, "看看图片\n[图片附件 / Image attachment] "+filepath.Join(root, "media")) {
+		t.Fatalf("压缩转录丢失了图片附件: %+v", entries)
+	}
 	state.Set("sequence", jsoncompat.Num(1))
 	projection := timeline.New(func() string { return "image-epoch" })
 	projection.Update(state)
