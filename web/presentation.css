@@ -249,9 +249,19 @@ main{background:var(--page);overflow:hidden}
 .reasoning-body{white-space:normal;overflow-wrap:anywhere}
 .activity-body:empty{display:none}
 .activity:not([open]) .detail-more{display:none}
-.message-actions{gap:4px;margin-top:8px}
-.message-actions button{font-size:12px;min-height:36px;padding:6px 9px;border-radius:var(--r-sm);color:var(--muted)}
+/* 消息操作不占独立行：助手（及窄屏用户）消息的图标落在与下一条消息的间距里，
+   宽屏用户消息的图标贴在气泡左侧的留白中。 */
+.message{position:relative}
+.message:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}
+.message-actions{position:absolute;top:100%;left:-4px;margin:2px 0 0;gap:2px;flex-wrap:nowrap}
+.message-actions button{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:var(--r-sm);color:var(--muted)}
 .message-actions button:hover{color:var(--text);background:var(--surface)}
+.message-actions button>span{display:inline-flex}
+.message-actions .icon-done,.message-actions .copied .icon-idle{display:none}
+.message-actions .copied .icon-done{display:inline-flex}
+.message-actions .copied{color:var(--green)}
+.message.user>.message-actions{top:auto;bottom:0;left:auto;right:100%;margin:0 6px 0 0}
+.message.user:has(>.message-actions>button){margin-bottom:var(--message-gap)}
 .markdown-body blockquote{color:var(--muted);border-color:var(--control)}
 .markdown-body code{background:var(--code)}
 .markdown-body pre code{background:none}
@@ -478,7 +488,11 @@ main{background:var(--page);overflow:hidden}
   .message.user{margin-left:24px;padding:11px 14px}
   .message .who{font-size:12px}
   .activity summary{min-height:40px;padding:9px 0}
-  .message-actions button{min-height:44px;padding:9px 10px}
+  /* 气泡左侧只剩 24px，图标改落在气泡下方的间距里，右对齐。 */
+  .message.user>.message-actions{top:100%;bottom:auto;right:0;margin:2px 0 0}
+  .message.user:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}
+  /* 只扩大触控区，不增加布局高度。 */
+  .message-actions button::after{content:"";position:absolute;inset:-10px -4px -2px}
   .notice{padding:10px 16px}
   .approval{padding:16px}
   .approval .actions button{min-height:44px}

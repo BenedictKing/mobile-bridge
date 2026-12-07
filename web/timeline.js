@@ -1,6 +1,19 @@
 'use strict';
 const timelineText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
 
+// 消息操作只用图标、不占独立行：文案走 aria-label/title，复制成功时切换到勾选图标。
+const ACTION_ICON_SVG=paths=>'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths+'</svg>';
+const ACTION_ICONS={
+  copy:'<span class="icon-idle">'+ACTION_ICON_SVG('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>')+'</span><span class="icon-done">'+ACTION_ICON_SVG('<path d="M5 12.5l4.5 4.5L19 7.5"/>')+'</span>',
+  edit:ACTION_ICON_SVG('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  fork:ACTION_ICON_SVG('<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9a6 6 0 0 1-6 6H8a2 2 0 0 0-2 2"/>')
+};
+function labelIconAction(button,label){button.title=label;button.setAttribute('aria-label',label);}
+function iconAction(button,icon,label){
+  if(button.dataset.icon!==icon){button.innerHTML=ACTION_ICONS[icon];button.dataset.icon=icon;}
+  labelIconAction(button,label);
+}
+
 // 工具调用行不止一种 kind：ACP 管线的 toolCall、桌面回放的 storedToolEvent、
 // MCP 的 mcpToolCall/dynamicToolCall。折叠行为按「是否工具行」统一判定。
 const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall|collabAgentToolCall)$/;
@@ -689,7 +702,7 @@ class ChatTimeline {
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       if((row.text||'').trim()){
-        const copy=document.createElement('button');copy.type='button';copy.className='plain message-copy';copy.textContent=timelineText('复制');copy.onclick=()=>window.BridgeClipboard?.copy(()=>this.fullText(row),copy);actions.append(copy);
+        const copy=document.createElement('button');copy.type='button';copy.className='plain icon-action message-copy';iconAction(copy,'copy',timelineText('复制'));copy.onclick=()=>window.BridgeClipboard?.copy(()=>this.fullText(row),copy);actions.append(copy);
       }
       node.append(actions);
     }
@@ -866,7 +879,7 @@ class ChatTimeline {
     for(const [key,{node}] of this.nodes){
       const row=this.rows.get(key)?.row,bar=node.querySelector('.message-actions');if(!bar||!row)continue;
       if(!this.onAction)continue;
-      const add=(action,label,disabled)=>{const cls=action==='fork'?'message-fork':'message-edit';let b=bar.querySelector('.'+cls);if(!b){b=document.createElement('button');b.type='button';b.className='plain '+cls;bar.append(b);}b.textContent=timelineText(label);b.disabled=disabled;b.onclick=()=>this.onAction(action,row,this);};
+      const add=(action,label,disabled)=>{const cls=action==='fork'?'message-fork':'message-edit';let b=bar.querySelector('.'+cls);if(!b){b=document.createElement('button');b.type='button';b.className='plain icon-action '+cls;bar.append(b);}iconAction(b,action==='fork'?'fork':'edit',timelineText(label));b.disabled=disabled;b.onclick=()=>this.onAction(action,row,this);};
       if(row.editable){
         const latest=this.meta?.latestUserTurnId===row.turnId;
         // ACP 的 message-action 只支持 fork/edit-fork；原地 edit 仅有 Codex 原生实现。
@@ -879,7 +892,7 @@ class ChatTimeline {
   }
   relabel(){
     this.refreshActions();
-    this.container.querySelectorAll('.message-copy').forEach(n=>n.textContent=timelineText('复制'));
+    this.container.querySelectorAll('.message-copy').forEach(n=>{if(!n.classList.contains('copied'))labelIconAction(n,timelineText('复制'));});
     this.container.querySelectorAll('.code-copy').forEach(n=>n.textContent=timelineText('复制代码'));
     this.historyStatus();
     for(const [key,entry] of this.nodes){

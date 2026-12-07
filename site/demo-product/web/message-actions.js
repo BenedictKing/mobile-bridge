@@ -3,18 +3,21 @@ const actionText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(sou
 window.BridgeClipboard={
   async copy(getText,button){
     if(button.disabled)return;
+    // 图标按钮的文案在 aria-label/title 上，改写 textContent 会抹掉图标。
+    const iconic=!!button.classList?.contains('icon-action');
+    const setLabel=text=>{if(iconic){button.title=text;button.setAttribute('aria-label',text);}else button.textContent=text;};
     // 连点时始终以首次的原始文案复位，避免按钮卡在「已复制」。
-    const label=button.copyLabel||button.textContent;
+    const label=button.copyLabel||(iconic?button.getAttribute('aria-label'):button.textContent);
     button.copyLabel=label;
     if(button.copyTimer){clearTimeout(button.copyTimer);button.copyTimer=null;}
-    const restore=()=>{button.textContent=label;button.classList?.remove('copied');button.copyTimer=null;};
-    button.disabled=true;button.textContent=actionText('正在读取…');
+    const restore=()=>{setLabel(label);button.classList?.remove('copied');button.copyTimer=null;};
+    button.disabled=true;setLabel(actionText('正在读取…'));
     try{
       const text=await getText();
       try{
         if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
         await navigator.clipboard.writeText(text);
-        button.textContent=actionText('已复制');
+        setLabel(actionText('已复制'));
         button.classList?.add('copied');
         button.copyTimer=setTimeout(restore,1500);
       }catch{

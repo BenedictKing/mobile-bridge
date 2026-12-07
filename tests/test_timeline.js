@@ -397,7 +397,11 @@ test('ACP latest user edits use a branch while Codex keeps in-place edits',()=>{
     let action='';timeline.onAction=value=>{action=value;};
     timeline.refreshActions();
     assert.equal(bar.children.length,1);
-    assert.equal(bar.children[0].textContent,testCase.label);
+    // 图标按钮：文案只在无障碍名称与悬停提示上，不再撑出一行文字。
+    assert.equal(bar.children[0].attributes['aria-label'],testCase.label);
+    assert.equal(bar.children[0].title,testCase.label);
+    assert.equal(bar.children[0].textContent,'');
+    assert.match(bar.children[0].innerHTML,/<svg/);
     bar.children[0].onclick();
     assert.equal(action,testCase.action);
     timeline.dispose();

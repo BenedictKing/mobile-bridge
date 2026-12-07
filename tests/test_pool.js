@@ -150,3 +150,29 @@ test('shared success feedback delegates to the main toast, with a #toast fallbac
   assert.equal(fallback.hidden,false);
   assert.equal(fallback.textContent,'额度已刷新');
 });
+
+test('icon copy buttons signal success through state and labels, keeping their icon markup',async()=>{
+  const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+  const timers=[],copied=[],classes=new Set(['icon-action']);
+  const button={innerHTML:'<svg></svg>',textContent:'',title:'复制',attributes:{'aria-label':'复制'},disabled:false,
+    classList:{contains:name=>classes.has(name),add:name=>classes.add(name),remove:name=>classes.delete(name)},
+    getAttribute(name){return this.attributes[name];},setAttribute(name,value){this.attributes[name]=String(value);}};
+  const context={
+    window:{},document:{},navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
+    BridgeI18n:{t:source=>source},
+    setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},
+    clearTimeout:()=>{},
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','web','message-actions.js'),'utf8'),context);
+  await context.window.BridgeClipboard.copy(()=>'正文',button);
+  assert.deepEqual(copied,['正文']);
+  assert.equal(button.innerHTML,'<svg></svg>','不能用文字覆盖图标');
+  assert.equal(button.textContent,'');
+  assert.equal(button.attributes['aria-label'],'已复制');
+  assert.ok(classes.has('copied'));
+  timers[0].fn();
+  assert.equal(button.attributes['aria-label'],'复制');
+  assert.equal(button.title,'复制');
+  assert.ok(!classes.has('copied'));
+});
