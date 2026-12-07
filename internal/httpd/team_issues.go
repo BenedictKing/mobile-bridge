@@ -119,18 +119,18 @@ func (h *handler) handleTeamIssueBackfill(teamID string) {
 					}
 				}
 				if classifier.Status == team.RunWaitingInput || classifier.Status == team.RunPaused {
-					reason = "歷史歸類任務停在等待狀態，請檢查負責會話後重新整理對話"
+					reason = "历史归类任务停在等待状态，请检查负责会话后重新整理对话"
 					_, _ = h.server.Teams.Cancel(classifier.ID)
 				}
 				if reason == "" {
-					reason = "歷史歸類任務已結束，但沒有提交有效的 Issue 提案"
+					reason = "历史归类任务已结束，但没有提交有效的 Issue 提案"
 				}
 				_, _, _ = h.server.TeamInputs.FailIssueAssociation(teamID, input.ID, reason)
 				failed++
 			}
 			continue
 		}
-		if _, err := h.server.Teams.CreateIssueClassificationRun(teamRow, team.ClassificationRunID(input.ID, input.AssociationAttempt), input.Text); err != nil {
+		if _, err := h.server.Teams.CreateIssueClassificationRun(teamRow, team.ClassificationRunID(input.ID, input.AssociationAttempt), input.Text, nil); err != nil {
 			failed++
 			_, _, _ = h.server.TeamInputs.FailIssueAssociation(teamID, input.ID, err.Error())
 			log.Printf("team %s 历史输入 %s 归类任务创建失败: %v", teamID, input.ID, err)
@@ -248,7 +248,7 @@ func (h *handler) handleTeamIssueDelete(teamID, issueID string) {
 		if input == nil {
 			continue
 		}
-		if classifier := h.server.TeamStore.Run(input.ID); classifier != nil && classifier.IsIssueClassificationOnly() && !team.RunTerminal(classifier.Status) {
+		if classifier := h.server.TeamStore.Run(team.ClassificationRunID(input.ID, input.AssociationAttempt)); classifier != nil && classifier.IsIssueClassificationOnly() && !team.RunTerminal(classifier.Status) {
 			h.fail(http.StatusConflict, errorBody("事项仍在归类，请等待结束后再删除"))
 			return
 		}

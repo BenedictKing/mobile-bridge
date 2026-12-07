@@ -246,3 +246,25 @@ func TestQueueDispatchBudgetParksRouting(t *testing.T) {
 		t.Fatal("恢复后应 routed")
 	}
 }
+
+// TestActiveRunCapExemptsIssueClassification 归类 Run 不占活跃槽，也不受准入限制：
+// 活跃 Run 已满时新消息的归类照常派发，不会停在「正在关联」直到超时。
+func TestActiveRunCapExemptsIssueClassification(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.team.Policy.MaxActiveRuns = 1
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.service.ExecutionSessions = &fakeExecutionSessionProvisioner{resolver: h.resolver, sessions: map[string]string{}}
+	h.createRun(t, ModePipeline, []PlanTaskInput{
+		{ID: "a", MemberID: "dev", Prompt: "实现 A", WriteLock: TaskWriteLockNone},
+	})
+	waitFor(t, "活跃 Run 占住唯一槽位", func() bool { return len(h.queue.entriesFor("s-dev")) == 1 })
+	if _, err := h.service.CreateIssueClassificationRun(h.team, "classify-1", "归类这条消息", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "归类任务照常派发", func() bool {
+		task := findTaskIn(h.store.Run("classify-1"), "lead")
+		return task != nil && task.SubmissionID != ""
+	})
+}

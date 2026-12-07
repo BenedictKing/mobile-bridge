@@ -828,3 +828,120 @@ func TestTeamInputRetryClassificationCreatesFreshClassifier(t *testing.T) {
 		t.Fatalf("待归类的消息不能再次重新归类: %d", again.Code)
 	}
 }
+
+// 归类所在 Run 只是暂停或停靠时不是归类失败：不显示失败与「重新归类」（账本仍为 pending，
+// 重试必被拒）；Run 真正结束才投影为失败。
+func TestIssueRoutingProjectionSuspendedRunIsNotFailure(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	input, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID,
+		"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeee13", "新团队输入", nil, "policy", 64, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamRow := env.store.Team(teamID)
+	h := &handler{server: env.server}
+	for _, status := range []string{team.RunPaused, team.RunWaitingInput} {
+		run := &team.Run{ID: input.ID, TeamID: teamID, Goal: input.Text, Mode: team.ModeSingle, AutoPlan: true,
+			Status: status, Tasks: []team.Task{{ID: "lead", MemberID: teamRow.LeadID, Status: team.TaskStopped, Outcome: "quota"}}}
+		if existing := env.store.Run(input.ID); existing != nil {
+			run.Version = existing.Version
+		}
+		if err := env.store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+		project := h.teamInputProject(input)
+		if got := project.MustGet("associationStatus"); got != team.IssueAssociationPending {
+			t.Fatalf("%s 的 Run 不应投影为归类失败: %v", status, got)
+		}
+		if reason, _ := project.MustGet("associationReason").(string); !strings.Contains(reason, "恢复后继续归类") {
+			t.Fatalf("应说明恢复后继续归类: %q", reason)
+		}
+	}
+}
+
+// 账本仍为 pending 但归类已不会再产出（所在 Run 失败）：界面显示失败，重新归类也必须
+// 能执行，并以本次归类 Run 为准投影，不再沿用原 Run 的失败；附件随归类任务一起交给主控。
+func TestTeamInputRetryClassificationFromProjectedFailure(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	t.Cleanup(func() {
+		for _, run := range env.store.RunsByTeam(teamID) {
+			_, _ = env.server.Teams.Cancel(run.ID)
+		}
+	})
+	const inputID = "7aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee21"
+	input, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID, inputID, "看这张截图", []string{"att-1"}, "policy", 64, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamRow := env.store.Team(teamID)
+	if err := env.store.SaveRun(&team.Run{ID: inputID, TeamID: teamID, Goal: input.Text, Mode: team.ModeSingle, AutoPlan: true,
+		Status: team.RunFailed, Tasks: []team.Task{{ID: "lead", MemberID: teamRow.LeadID, Status: team.TaskFailed, Error: "provider unavailable"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{server: env.server}
+	if got := h.teamInputProject(input).MustGet("associationStatus"); got != team.IssueAssociationFailed {
+		t.Fatalf("前置：应投影为归类失败: %v", got)
+	}
+	body := `{"id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee21","version":` + strconv.FormatUint(input.Version, 10) + `}`
+	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+inputID+"/retry-classification", body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("投影为失败的消息应可重新归类: %d %s", response.Code, response.Body.String())
+	}
+	row := env.server.TeamInputs.Get(teamID, inputID)
+	if row.AssociationStatus != team.IssueAssociationPending || row.AssociationAttempt != 1 {
+		t.Fatalf("应回到待归类并记录次数: %+v", row)
+	}
+	classifier := env.store.Run(team.ClassificationRunID(inputID, 1))
+	if classifier == nil || len(classifier.Tasks) == 0 || len(classifier.Tasks[0].Attachments) != 1 || classifier.Tasks[0].Attachments[0] != "att-1" {
+		t.Fatalf("重新归类应带上原消息附件: %+v", classifier)
+	}
+	if got := h.teamInputProject(row).MustGet("associationStatus"); got != team.IssueAssociationPending {
+		t.Fatalf("重新归类进行中不应沿用原 Run 的失败: %v", got)
+	}
+	// 重新归类 Run 未结束时不能删除消息，投影同样不给删除入口。
+	if project := h.teamInputProject(row); project.MustGet("deleteBlocked") != true {
+		t.Fatalf("重新归类进行中应投影 deleteBlocked: %v", project.MustGet("deleteBlocked"))
+	}
+	deleteBody := `{"version":` + strconv.FormatUint(row.Version, 10) + `}`
+	if r := env.request(http.MethodDelete, "/api/teams/"+teamID+"/inputs/"+inputID, deleteBody); r.Code != http.StatusConflict {
+		t.Fatalf("重新归类进行中删除应 409: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// 重新归类落账后、归类 Run 创建前崩溃：投影为失败并说明原因；同一操作重放即补建。
+func TestTeamInputRetryClassificationReplayRecreatesMissingClassifier(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	t.Cleanup(func() {
+		for _, run := range env.store.RunsByTeam(teamID) {
+			_, _ = env.server.Teams.Cancel(run.ID)
+		}
+	})
+	const inputID = "7aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee31"
+	if _, _, err := env.server.TeamInputs.AcceptWithIssueRouting(teamID, inputID, "整理一下需求", nil, "policy", 64, true); err != nil {
+		t.Fatal(err)
+	}
+	failed, _, err := env.server.TeamInputs.FailIssueAssociation(teamID, inputID, "主控未提交提案")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const opID = "8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee31"
+	// 模拟崩溃窗口：只落账重新归类，不创建归类 Run。
+	retried, _, err := env.server.TeamInputs.RetryIssueAssociation(teamID, inputID, opID, failed.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := (&handler{server: env.server}).teamInputProject(retried)
+	if project.MustGet("associationStatus") != team.IssueAssociationFailed {
+		t.Fatalf("归类 Run 缺失应投影为失败: %v", project.MustGet("associationStatus"))
+	}
+	body := `{"id":"` + opID + `","version":` + strconv.FormatUint(failed.Version, 10) + `}`
+	if r := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+inputID+"/retry-classification", body); r.Code != http.StatusOK {
+		t.Fatalf("重放应成功: %d %s", r.Code, r.Body.String())
+	}
+	if env.store.Run(team.ClassificationRunID(inputID, 1)) == nil {
+		t.Fatal("重放应补建缺失的归类 Run")
+	}
+}

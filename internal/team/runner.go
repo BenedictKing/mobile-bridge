@@ -387,12 +387,13 @@ func (s *Service) createRun(team *Team, runID, goal, mode, collect string, verif
 }
 
 // CreateIssueClassificationRun 创建只做 Issue 归类的 Run；runID 由 ClassificationRunID
-// 按输入标识与重新归类次数派生（首次即输入标识）。
-func (s *Service) CreateIssueClassificationRun(team *Team, runID, text string) (*Run, error) {
-	if team == nil || runID == "" || strings.TrimSpace(text) == "" {
+// 按输入标识与重新归类次数派生（首次即输入标识）。attachments 随归类任务一起交给主控：
+// 靠图片或附件表达的消息不能只凭文字归类（纯附件消息原文可以为空）。
+func (s *Service) CreateIssueClassificationRun(team *Team, runID, text string, attachments []string) (*Run, error) {
+	if team == nil || runID == "" || strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		return nil, errors.New("历史输入归类任务缺少团队、输入标识或原文")
 	}
-	return s.createRunWithOptions(team, runID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", nil, true)
+	return s.createRunWithOptions(team, runID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", attachments, true)
 }
 
 func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool, scheduledFrom, parentRunID string, attachments []string, issueClassificationOnly bool) (*Run, error) {
@@ -1412,7 +1413,9 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 			activeRuns++
 		}
 	}
-	if !selfActive && policy.MaxActiveRuns > 0 && activeRuns >= policy.MaxActiveRuns {
+	// 归类 Run 不占活跃槽，同样不受准入限制：它只做一次主控归类回合，若被挡住，
+	// 新消息会停在「正在关联」且没有任何提示，直到 Run 超时失败。
+	if !selfActive && !run.IsIssueClassificationOnly() && policy.MaxActiveRuns > 0 && activeRuns >= policy.MaxActiveRuns {
 		// 活跃 Run 准入已满：本轮不选任务（等待片节奏重试；在飞收尾后
 		// 槽位自然释放——轮转只跳过没有就绪任务的 Run，不抢占已派发任务）。
 		state.dispatchBlock = DispatchBlock{}

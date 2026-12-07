@@ -620,7 +620,7 @@ class TeamCanvasController{
       if(issueIDs.length){for(const issueID of issueIDs)this.focusItem(issueID);}
       else if(linkedRunID&&this.openRun)this.openRun(this.current.id,linkedRunID);
     });
-    if(!issueIDs.length&&!choosing&&!input.routeRevokeAvailable){
+    if(!issueIDs.length&&!choosing&&!input.routeRevokeAvailable&&!input.deleteBlocked){
       const remove=this.button(this.t('删除消息'),'plain team-canvas-delete-input',event=>{event.stopPropagation();this.deleteInput(input,remove);});
       remove.setAttribute('aria-label',this.t('删除消息')+' #'+String(input.sequence||index).padStart(2,'0'));
       remove.addEventListener('pointerdown',event=>event.stopPropagation());

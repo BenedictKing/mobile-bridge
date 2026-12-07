@@ -51,15 +51,9 @@ func (h *handler) handleTeamInputDelete(teamID, inputID string) {
 		h.fail(http.StatusNotFound, errorBody("消息不存在"))
 		return
 	}
-	runIDs := append(append([]string{}, input.RunIDs...), input.TargetRunID, input.ID)
-	for _, item := range input.WorkItems {
-		runIDs = append(runIDs, item.RunID)
-	}
-	for _, id := range runIDs {
-		if run := h.server.TeamStore.Run(id); run != nil && !team.RunTerminal(run.Status) {
-			h.fail(http.StatusConflict, errorBody("消息仍有未结束的 Run，请先取消或等待结束"))
-			return
-		}
+	if h.teamInputLiveRun(input) != "" {
+		h.fail(http.StatusConflict, errorBody("消息仍有未结束的 Run，请先取消或等待结束"))
+		return
 	}
 	if err := h.server.TeamInputs.DeleteInput(teamID, inputID, version); err != nil {
 		h.failTeamInputError(err)
@@ -338,6 +332,10 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 		return jsoncompat.NewObject()
 	}
 	object := teamQueueInputProject(input)
+	// 删除守卫与 DELETE 同一判定：界面不给必然被拒的删除按钮。
+	if h.teamInputLiveRun(input) != "" {
+		object.Set("deleteBlocked", true)
+	}
 	// 停靠且无路由意图的输入等用户选归属：直出可追加的活跃 Run（对话式单
 	// 模式），前端据此给出选择入口（POST .../retarget）。
 	if input.QueueStatus == team.InputWaitingInput && input.RouteStatus == "" && !input.NewIssue && h.server.TeamStore != nil {
@@ -382,10 +380,60 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 	if !input.IssueRouting || input.AssociationStatus != team.IssueAssociationPending {
 		return object
 	}
+	switch state, reason := h.classificationProgress(input); state {
+	case classificationDead:
+		object.Set("associationStatus", team.IssueAssociationFailed)
+		if reason != "" {
+			object.Set("associationReason", reason)
+		}
+	case classificationSuspended:
+		// 归类所在 Run 暂停或停靠：恢复后继续归类，不是失败（重新归类会另起一份归类）。
+		object.Set("associationReason", "归类所在的 Run 已暂停或等待处理，恢复后继续归类")
+	}
+	return object
+}
+
+// teamInputLiveRun 返回消息仍关联的未结束 Run（路由目标、工作项、对话 Run，以及每次
+// 重新归类的归类 Run）；没有则为空。DELETE 守卫与 deleteBlocked 投影共用。
+func (h *handler) teamInputLiveRun(input *team.TeamInput) string {
+	if h.server.TeamStore == nil {
+		return ""
+	}
+	runIDs := append(append([]string{}, input.RunIDs...), input.TargetRunID, input.ID)
+	for _, item := range input.WorkItems {
+		runIDs = append(runIDs, item.RunID)
+	}
+	for attempt := 1; attempt <= input.AssociationAttempt; attempt++ {
+		runIDs = append(runIDs, team.ClassificationRunID(input.ID, attempt))
+	}
+	for _, id := range runIDs {
+		if id == "" {
+			continue
+		}
+		if run := h.server.TeamStore.Run(id); run != nil && !team.RunTerminal(run.Status) {
+			return run.ID
+		}
+	}
+	return ""
+}
+
+const (
+	classificationRunning   = "running"
+	classificationSuspended = "suspended"
+	classificationDead      = "dead"
+)
+
+// classificationProgress 判定账本仍为 pending 的归类进展：dead 表示归类不会再产出结果
+// （所在 Run 已结束、归类任务失败，或重新归类的 Run 不存在），投影为失败并允许重新归类；
+// suspended 表示所在 Run 暂停或停靠，恢复后仍会归类。投影与重新归类入口共用此判定。
+func (h *handler) classificationProgress(input *team.TeamInput) (string, string) {
+	if h.server.TeamStore == nil {
+		return classificationRunning, ""
+	}
 	var run *team.Run
 	var rootTask *team.Task
-	if input.Historical {
-		if candidate := h.server.TeamStore.Run(input.ID); candidate != nil && candidate.IsIssueClassificationOnly() && candidate.TeamID == input.TeamID {
+	classifierRun := func(runID string) {
+		if candidate := h.server.TeamStore.Run(runID); candidate != nil && candidate.IsIssueClassificationOnly() && candidate.TeamID == input.TeamID {
 			run = candidate
 			for index := range candidate.Tasks {
 				if candidate.Tasks[index].ID == "lead" {
@@ -394,7 +442,17 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 				}
 			}
 		}
-	} else {
+	}
+	switch {
+	case input.AssociationAttempt > 0:
+		// 重新归类：以本次归类 Run 为准，不再看原 Run（原 Run 的失败是上一次的事实）。
+		classifierRun(team.ClassificationRunID(input.ID, input.AssociationAttempt))
+		if run == nil {
+			return classificationDead, "重新归类任务未创建，请再次重新归类"
+		}
+	case input.Historical:
+		classifierRun(input.ID)
+	default:
 		run, rootTask = h.findTeamInput(input.TeamID, input.ID)
 	}
 	task := rootTask
@@ -412,28 +470,24 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 			}
 		}
 	}
-	failedRun := run != nil && (run.Status == team.RunWaitingInput || run.Status == team.RunPaused || team.RunTerminal(run.Status))
-	failedTask := task != nil && (task.Status == team.TaskFailed || task.Status == team.TaskStopped || task.Status == team.TaskCancelled)
-	if !failedRun && !failedTask {
-		return object
+	if run == nil {
+		return classificationRunning, ""
 	}
-	object.Set("associationStatus", team.IssueAssociationFailed)
-	reason := ""
-	if run != nil {
-		reason = strings.TrimSpace(run.StopReason)
+	taskDead := task != nil && (task.Status == team.TaskFailed || task.Status == team.TaskCancelled)
+	if !team.RunTerminal(run.Status) && !taskDead {
+		if run.Status == team.RunWaitingInput || run.Status == team.RunPaused {
+			return classificationSuspended, ""
+		}
+		return classificationRunning, ""
 	}
+	reason := strings.TrimSpace(run.StopReason)
 	if task != nil && task.Error != "" {
 		reason = strings.TrimSpace(task.Error)
 	}
-	if reason == "" {
-		if task != nil {
-			reason = strings.TrimSpace(task.StopReason)
-		}
+	if reason == "" && task != nil {
+		reason = strings.TrimSpace(task.StopReason)
 	}
-	if reason != "" {
-		object.Set("associationReason", reason)
-	}
-	return object
+	return classificationDead, reason
 }
 
 func toAnySlice(values []string) []any {
@@ -649,20 +703,33 @@ func (h *handler) handleTeamInputRetarget(teamID, inputID string) {
 
 // handleTeamInputRetryClassification 是 POST .../inputs/:inputId/retry-classification：
 // 归类失败的消息回到待归类，并以新的归类 Run 重新交给主控归类（旧归类 Run 保留为历史）。
+// 账本仍为 pending、但归类已不会再产出结果（投影为失败）时，先把失败落账再重试，
+// 与界面看到的「归类失败」一致。归类 Run 缺失（重试落账后崩溃）时重放即补建。
 // 建任务失败时如实记回失败，界面仍可再次重试。
 func (h *handler) handleTeamInputRetryClassification(teamID, inputID string) {
 	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		if current := ledger.Get(teamID, inputID); current != nil && current.Version == version &&
+			current.IssueRouting && current.AssociationStatus == team.IssueAssociationPending {
+			if state, reason := h.classificationProgress(current); state == classificationDead {
+				if failed, _, failErr := ledger.FailIssueAssociation(teamID, inputID, reason); failErr == nil && failed != nil {
+					version = failed.Version
+				}
+			}
+		}
 		input, duplicate, err := ledger.RetryIssueAssociation(teamID, inputID, opID, version)
-		if err != nil || duplicate || h.server.Teams == nil {
+		if err != nil || h.server.Teams == nil || input == nil || input.AssociationStatus != team.IssueAssociationPending {
 			return input, duplicate, err
 		}
 		runID := team.ClassificationRunID(input.ID, input.AssociationAttempt)
-		if _, createErr := h.server.Teams.CreateIssueClassificationRun(h.server.TeamStore.Team(teamID), runID, input.Text); createErr != nil {
+		if h.server.TeamStore.Run(runID) != nil {
+			return input, duplicate, nil
+		}
+		if _, createErr := h.server.Teams.CreateIssueClassificationRun(h.server.TeamStore.Team(teamID), runID, input.Text, input.AttachmentIDs); createErr != nil {
 			if failed, _, failErr := ledger.FailIssueAssociation(teamID, inputID, "重新归类任务创建失败："+createErr.Error()); failErr == nil && failed != nil {
 				input = failed
 			}
 		}
-		return input, false, nil
+		return input, duplicate, nil
 	})
 }
 
