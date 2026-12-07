@@ -242,9 +242,11 @@ func claudeProfile(env func(string) string, home string) Profile {
 		Command:           argv,
 		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
-		Capabilities:      []string{"steer", "fork"},
-		EffortMap:         map[string]string{"none": "default", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "max"},
-		SteerMethod:       "_session/steering",
+		// claude-agent-acp advertises installed skills and plugin commands
+		// through available_commands_update right after session/new|load.
+		Capabilities: []string{"skills", "steer", "fork"},
+		EffortMap:    map[string]string{"none": "default", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "max"},
+		SteerMethod:  "_session/steering",
 	}
 }
 

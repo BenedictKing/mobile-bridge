@@ -345,6 +345,12 @@ type Manager struct {
 	listRows []*jsoncompat.Object
 	listIDs  map[string]string
 	listAt   time.Time
+
+	// commandsMu guards the last advertised slash commands (see
+	// advertisedCommands): per cwd, plus the most recent from any cwd.
+	commandsMu     sync.Mutex
+	lastCommands   map[string][]*jsoncompat.Object
+	latestCommands []*jsoncompat.Object
 }
 
 type sessionOpen struct {
@@ -2289,8 +2295,10 @@ func (s *Session) setConfigOption(option *jsoncompat.Object, value string) (bool
 // not expand into the eight bridge levels). Mirrors AcpAdapter.catalog.
 // commandSkillBuiltins mirrors kimi's fixed built-in slash commands: every
 // other advertised command is an activatable skill.
+// "goal" is the gateway's own composer command; listing the agent's copy as a
+// skill would bypass the gateway goal mode.
 var commandSkillBuiltins = map[string]bool{"compact": true, "status": true, "usage": true,
-	"mcp": true, "tasks": true, "help": true}
+	"mcp": true, "tasks": true, "help": true, "goal": true}
 
 // CommandSnapshot returns a detached copy of the session's advertised slash
 // commands. The view's command list is reassigned by session/update
@@ -2304,13 +2312,36 @@ func (s *Session) CommandSnapshot() []*jsoncompat.Object {
 	return commands
 }
 
+// advertisedCommands returns the session's own slash-command list and
+// remembers it per cwd. A pure-history view (OpenHistory) never starts the
+// agent, so it falls back to the list a live session of the same agent last
+// advertised — same cwd first (project skills), then any cwd (user skills) —
+// instead of hiding the picker until the first send attaches the chat.
+func (m *Manager) advertisedCommands(session *Session) []*jsoncompat.Object {
+	commands := session.CommandSnapshot()
+	m.commandsMu.Lock()
+	defer m.commandsMu.Unlock()
+	if len(commands) > 0 {
+		if m.lastCommands == nil {
+			m.lastCommands = map[string][]*jsoncompat.Object{}
+		}
+		m.lastCommands[session.Cwd] = commands
+		m.latestCommands = commands
+		return commands
+	}
+	if cached := m.lastCommands[session.Cwd]; len(cached) > 0 {
+		return cached
+	}
+	return m.latestCommands
+}
+
 // CommandSkills maps the session's advertised slash commands to picker rows
 // (AcpAdapter._command_skills port). The advertised list is read through a
 // locked snapshot: the notification reader goroutine reassigns it while
 // catalog requests walk it.
 func (m *Manager) CommandSkills(session *Session) []*jsoncompat.Object {
 	rows := []*jsoncompat.Object{}
-	for _, command := range session.CommandSnapshot() {
+	for _, command := range m.advertisedCommands(session) {
 		name, _ := command.MustGet("name").(string)
 		if name == "" || commandSkillBuiltins[name] {
 			continue

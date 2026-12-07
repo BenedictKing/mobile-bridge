@@ -307,6 +307,16 @@ func TestClaudeProfileEnablesSteering(t *testing.T) {
 	}
 }
 
+func TestClaudeProfileAdvertisesSkills(t *testing.T) {
+	profile := claudeProfile(emptyEnv, t.TempDir())
+	for _, capability := range profile.Capabilities {
+		if capability == "skills" {
+			return
+		}
+	}
+	t.Fatalf("Claude skills are not advertised: %v", profile.Capabilities)
+}
+
 func TestZcodeDBPathOverrides(t *testing.T) {
 	home := t.TempDir()
 	tests := []struct {
