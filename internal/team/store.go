@@ -1058,7 +1058,6 @@ func applyJournalEventToRun(run *Run, event *Event) {
 		task.Status = taskStoppedStatus(event)
 		task.Outcome = payloadString(event.Payload, "outcome")
 		if payloadString(event.Payload, "updateStatus") == TaskUpdateOutcomeUnknown {
-			task.Status = TaskOutcomeUnknown
 			task.UpdateStatus = TaskUpdateOutcomeUnknown
 		}
 	case EventTaskInputHashMismatch:

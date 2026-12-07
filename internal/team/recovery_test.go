@@ -200,7 +200,7 @@ func TestReconcileRunUnknownNeverRedispatches(t *testing.T) {
 }
 
 func TestReconcileRunInputHashDrift(t *testing.T) {
-	// 同一任务两次派发记录哈希不同 → 漂移。
+	// 同一任务同一 attempt 的两次派发记录哈希不同 → 漂移。
 	run := inflightRun(Task{
 		ID: "a", MemberID: "dev", Status: TaskRunning,
 		SubmissionID: "sub-2", InputHash: "h2",
@@ -1406,5 +1406,43 @@ func TestRebuildRunsFromJournalPausedThenWaitingInputWins(t *testing.T) {
 	store.RebuildRunsFromJournal(events)
 	if run := store.Run("run-p2"); run == nil || run.Status != RunWaitingInput {
 		t.Fatalf("run_waiting_input 应按事件序覆盖 paused，实际 %+v", run)
+	}
+}
+
+// 分诊改派沿用原任务 ID、换成员与 prompt 后以更高 attempt 重新派发：输入哈希合法变化，
+// 重启对账不得误判漂移把在途任务停掉。
+func TestReconcileRunReassignedAttemptIsNotHashDrift(t *testing.T) {
+	run := inflightRun(Task{
+		ID: "a", MemberID: "rev", Status: TaskRunning,
+		SubmissionID: "sub-2", InputHash: "h-reassigned", Attempt: 2,
+	})
+	events := []*Event{
+		dispatchEventAttempt("run-1", "a", "s-dev", "sub-1", "h-original", 1, 1),
+		journalEvent("run-1", EventTaskFailed, 2, map[string]any{"taskId": "a", "attempt": jsoncompat.Num(1), "error": "成员失败"}),
+		dispatchEventAttempt("run-1", "a", "s-rev", "sub-2", "h-reassigned", 2, 3),
+	}
+	probe := newFakeProbe()
+	probe.ledger["s-rev:sub-2"] = SubStatusAccepted
+	probe.live["s-rev"] = true
+	for _, transition := range ReconcileRun(run, events, probe) {
+		if transition.EventType == EventTaskInputHashMismatch || transition.Status == TaskStopped {
+			t.Fatalf("合法改派不应判为哈希漂移: %+v", transition)
+		}
+	}
+}
+
+// 中断更新在结果确认前遇到重启被记为结果未知（以 task_stopped 携带 updateStatus 落账）：
+// 下次重启重放仍是结果未知并等用户处理，不能被静默改成 stopped。
+func TestReconcileRunKeepsUnknownTaskUpdate(t *testing.T) {
+	run := inflightRun(Task{ID: "u", MemberID: "dev", Status: TaskOutcomeUnknown, UpdateStatus: TaskUpdateOutcomeUnknown})
+	events := []*Event{journalEvent("run-1", EventTaskStopped, 1, map[string]any{
+		"taskId": "u", "status": TaskOutcomeUnknown, "updateStatus": TaskUpdateOutcomeUnknown, "stopReason": "中断更新结果未知",
+	})}
+	transitions := ReconcileRun(run, events, newFakeProbe())
+	if transition, ok := findTransition(transitions, TransitionTaskStatus, "u"); ok {
+		t.Fatalf("结果未知的中断更新不应被改写: %+v", transition)
+	}
+	if runTransition, ok := findRunTransition(transitions); !ok || runTransition.Status != RunWaitingInput {
+		t.Fatalf("结果未知仍应让 Run 等待用户处理: %v", transitions)
 	}
 }

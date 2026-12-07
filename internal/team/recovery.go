@@ -137,6 +137,11 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 				// 事件按 journal 乱序处理，不更新记录、不触发终态取代。
 				break
 			}
+			if attempt > record.attempt {
+				// 新 attempt 的派发取代旧输入：分诊改派会换成员与 prompt、重派会刷新
+				// 注入上下文，输入哈希合法地变化。漂移只比较同一 attempt 内的派发。
+				delete(hashes, taskID)
+			}
 			record.attempt = attempt
 			record.sessionID = payloadString(event.Payload, "sessionId")
 			record.submissionID = payloadString(event.Payload, "submissionId")
@@ -212,11 +217,13 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 				needsUser:  true,
 			}
 		case EventTaskStopped:
+			status := taskStoppedStatus(event)
 			terminal[taskID] = &journalTerminal{
-				status:     taskStoppedStatus(event),
+				status:     status,
 				stopReason: payloadString(event.Payload, "stopReason"),
 				outcome:    payloadString(event.Payload, "outcome"),
 				attempt:    payloadInt(event.Payload, "attempt"),
+				needsUser:  status == TaskOutcomeUnknown,
 			}
 		case EventTaskInputHashMismatch:
 			terminal[taskID] = &journalTerminal{
@@ -391,8 +398,13 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 	return transitions
 }
 
-// 旧 task_stopped 无 status；三种固定取消原因对应快照中的 cancelled。
+// 旧 task_stopped 无 status；三种固定取消原因对应快照中的 cancelled。中断更新在结果
+// 确认前遇到重启时以 task_stopped 记为结果未知（updateStatus=outcome_unknown），重放
+// 必须仍是结果未知——只有用户确认后才能转 stopped，不能在下次重启时被静默改写。
 func taskStoppedStatus(event *Event) string {
+	if payloadString(event.Payload, "updateStatus") == TaskUpdateOutcomeUnknown {
+		return TaskOutcomeUnknown
+	}
 	if status := payloadString(event.Payload, "status"); status == TaskCancelled || status == TaskStopped {
 		return status
 	}
