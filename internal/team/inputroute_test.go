@@ -379,3 +379,88 @@ func TestRouterExplicitFollowUpSupportsPipelineRun(t *testing.T) {
 		t.Fatalf("显式计划追问应保留原执行成员: %+v", followUp)
 	}
 }
+
+// 已固定追加意图、但目标 Run 的任务名额已满而停靠的输入（N10）：目标还没落成，界面给出的
+// 撤销与取消都必须可执行；取消后不再占待处理名额。目标一旦落成（任务已建、确认未落账），
+// 撤销与取消都拒绝，投影同样不给按钮。
+func TestRouterParkedIntentCancellableUntilMaterialized(t *testing.T) {
+	h := newRouterHarness(t)
+	h.team.Policy.MaxTasksPerRun = 1
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.team = h.store.Team(h.team.ID)
+	if err := h.store.SaveRun(&Run{ID: "run-full", TeamID: h.team.ID, Goal: "g", Mode: ModeSingle,
+		AutoPlan: true, Status: RunDispatching, Round: 1,
+		Tasks: []Task{{ID: "lead", MemberID: "lead", Status: TaskRunning}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"in-cap", "in-made"} {
+		h.acceptInput(t, id, "补充要求 "+id)
+	}
+	h.service.RoutePendingInputs(h.team.ID)
+	parked := h.service.inputs.Get(h.team.ID, "in-cap")
+	if parked.QueueStatus != InputWaitingInput || parked.RouteStatus != "follow_up" || !strings.Contains(parked.WaitingReason, "上限") {
+		t.Fatalf("前置：应带追加意图停靠在任务上限: %+v", parked)
+	}
+	if !h.service.InputRouteRevocable(parked) || !h.service.InputCancellable(parked) {
+		t.Fatal("目标未落成的停靠输入应可撤销、可取消")
+	}
+	if _, _, err := h.service.CancelInput(h.team.ID, "in-cap", "op-cancel-cap", parked.Version); err != nil {
+		t.Fatalf("目标未落成的停靠输入应可取消: %v", err)
+	}
+	if got := h.service.inputs.Get(h.team.ID, "in-cap"); got.QueueStatus != InputCancelled {
+		t.Fatalf("取消后状态不符: %+v", got)
+	}
+
+	// 另一条：模拟追加任务已建好、确认尚未落账（崩溃窗口）。
+	made := h.service.inputs.Get(h.team.ID, "in-made")
+	run := h.store.Run("run-full")
+	run.Tasks = append(run.Tasks, Task{ID: made.TargetTaskID, MemberID: "lead", Prompt: made.Text, Status: TaskPlanned, Ordinal: 1})
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if h.service.InputRouteRevocable(made) || h.service.InputCancellable(made) {
+		t.Fatal("目标已落成时不应给撤销或取消")
+	}
+	if _, _, err := h.service.CancelInput(h.team.ID, "in-made", "op-cancel-made", made.Version); !errors.Is(err, ErrInputNotQueued) {
+		t.Fatalf("目标已落成时取消应被拒: %v", err)
+	}
+	if _, _, err := h.service.RevokeInputRoute(h.team.ID, "in-made", "op-revoke-made", made.Version); !errors.Is(err, ErrInputNotQueued) {
+		t.Fatalf("目标已落成时撤销应被拒: %v", err)
+	}
+}
+
+// 用户选定的归属 Run 已结束（N13）：候选只有未结束的 Run，停靠等重选会无路可走；
+// 与未指定目标的追加一致，以选定的 Run 为父 Run 修订。
+func TestRouterAmendsWhenSelectedRunEnded(t *testing.T) {
+	h := newRouterHarness(t)
+	for _, id := range []string{"run-a", "run-b"} {
+		if err := h.store.SaveRun(&Run{ID: id, TeamID: h.team.ID, Goal: "g", Mode: ModeSingle,
+			AutoPlan: true, Status: RunDispatching, Round: 1,
+			Tasks: []Task{{ID: "lead", MemberID: "lead", Status: TaskRunning}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.acceptInput(t, "in-x", "补充给 B")
+	h.service.RoutePendingInputs(h.team.ID)
+	parked := h.service.inputs.Get(h.team.ID, "in-x")
+	if _, _, err := h.service.inputs.Retarget(h.team.ID, "in-x", "op-retarget", "run-b", parked.Version); err != nil {
+		t.Fatalf("选择归属失败: %v", err)
+	}
+	ended := h.store.Run("run-b")
+	ended.Status = RunCancelled
+	if err := h.store.SaveRun(ended); err != nil {
+		t.Fatal(err)
+	}
+	if routed := h.service.RoutePendingInputs(h.team.ID); routed != 1 {
+		t.Fatalf("选定 Run 结束后应改为修订并路由，实际 %d: %+v", routed, h.service.inputs.Get(h.team.ID, "in-x"))
+	}
+	input := h.service.inputs.Get(h.team.ID, "in-x")
+	if input.QueueStatus != InputRouted || input.RouteStatus != "amend" {
+		t.Fatalf("应以选定的 Run 修订: %+v", input)
+	}
+	if amend := h.store.Run("in-x"); amend == nil || amend.ParentRunID != "run-b" {
+		t.Fatalf("修订 Run 的父 Run 应是用户选定的 Run: %+v", amend)
+	}
+}

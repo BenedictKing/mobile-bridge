@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/team"
+	"github.com/google/uuid"
 )
 
 // postQueuedTeamInput 是 POST /inputs（queueVersion:2）的快捷封装。
@@ -361,6 +363,66 @@ func TestTeamInputsQueueCrossTeamIDConflictAndRevokeRoute(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queueStatus": "queued"`) ||
 		strings.Contains(response.Body.String(), "fixed-parent") {
 		t.Fatalf("撤销路由意图投影异常: %d %s", response.Code, response.Body.String())
+	}
+}
+
+// 带意图停靠的消息（N10/N16）：撤销与取消按钮与接口同一判定——目标未落成时两者都给、
+// 取消可执行；目标已落成（Run 已建、确认未落账）时都不给，接口同样拒绝。
+func TestTeamInputParkedIntentActionsMatchBackend(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", true)
+	teamID, _ := env.createTeam(t)
+	park := func(inputID, runID string) *team.TeamInput {
+		t.Helper()
+		body := `{"id":"` + inputID + `","text":"补充 ` + inputID + `","queueVersion":"2"}`
+		if response := env.postQueuedTeamInput(teamID, body); response.Code != http.StatusAccepted {
+			t.Fatalf("受理失败: %d %s", response.Code, response.Body.String())
+		}
+		ledger := env.server.TeamInputs
+		intent, err := ledger.MarkRoutingIntent(ledger.Get(teamID, inputID), "amend", runID, "lead", "parent-run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.MarkWaitingInput(intent, "当前 Run 已达 12 个任务的上限"); err != nil {
+			t.Fatal(err)
+		}
+		return ledger.Get(teamID, inputID)
+	}
+	project := func(inputID string) string {
+		t.Helper()
+		response := env.request(http.MethodGet, "/api/teams/"+teamID+"/inputs/"+inputID, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("读取失败: %d %s", response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+
+	const open = "9ddddddd-bbbb-4ccc-8ddd-eeeeeeeeee01"
+	parked := park(open, "not-created-run")
+	if body := project(open); !strings.Contains(body, `"routeRevokeAvailable": true`) || !strings.Contains(body, `"cancelAvailable": true`) {
+		t.Fatalf("目标未落成时应给撤销与取消: %s", body)
+	}
+	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+open+"/cancel",
+		`{"id":"9ddddddd-9999-4999-8999-999999999901","version":`+strconv.FormatUint(parked.Version, 10)+`}`)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queueStatus": "cancelled"`) {
+		t.Fatalf("带意图停靠的消息应可取消: %d %s", response.Code, response.Body.String())
+	}
+
+	const made = "9ddddddd-bbbb-4ccc-8ddd-eeeeeeeeee02"
+	parked = park(made, "made-run")
+	teamRow := env.store.Team(teamID)
+	if err := env.store.SaveRun(&team.Run{ID: "made-run", TeamID: teamID, Goal: "g", Mode: team.ModeSingle, AutoPlan: true,
+		Status: team.RunPaused, Tasks: []team.Task{{ID: "lead", MemberID: teamRow.LeadID, Status: team.TaskPlanned}}}); err != nil {
+		t.Fatal(err)
+	}
+	if body := project(made); strings.Contains(body, "routeRevokeAvailable") || strings.Contains(body, "cancelAvailable") {
+		t.Fatalf("目标已落成时不应给撤销或取消: %s", body)
+	}
+	for _, action := range []string{"cancel", "revoke-route"} {
+		response := env.request(http.MethodPost, "/api/teams/"+teamID+"/inputs/"+made+"/"+action,
+			`{"id":"`+uuid.NewString()+`","version":`+strconv.FormatUint(parked.Version, 10)+`}`)
+		if response.Code != http.StatusConflict {
+			t.Fatalf("目标已落成时 %s 应 409: %d %s", action, response.Code, response.Body.String())
+		}
 	}
 }
 

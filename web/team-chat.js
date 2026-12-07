@@ -427,6 +427,8 @@ class TeamChatController{
       }else if(input.routeRevokeAvailable){
         const actions=this.node('div',undefined,'team-queue-actions');
         actions.append(this.button(t_safe('撤销路由决定'),()=>this.queueAction(input,'revoke-route')));
+        // 已固定归属但目标还没创建（例如追加目标的任务名额已满）：尚未派发，可直接取消。
+        if(input.cancelAvailable)actions.append(this.button(t_safe('取消这条消息'),()=>this.queueAction(input,'cancel')));
         row.append(actions,this.node('p',t_safe('撤销后会按当前状态重新规划，已创建的 Run 不会被撤销。'),'team-queue-reason'));
       }else if(status==='waiting_input'||status==='routing'){
         row.append(this.node('p',t_safe('已确定归属，目标 Run 可以接收后会自动续接。'),'team-queue-reason'));

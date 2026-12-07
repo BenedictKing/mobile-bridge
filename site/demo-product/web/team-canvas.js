@@ -592,7 +592,14 @@ class TeamCanvasController{
     }else if(input.routeRevokeAvailable){
       const revoke=this.button(this.t('撤销路由决定'),'plain team-canvas-revoke-route',event=>{event.stopPropagation();this.inputAction(input,'revoke-route');});
       revoke.addEventListener('pointerdown',event=>event.stopPropagation());
-      card.append(revoke,this.node('p',this.t('撤销后会按当前状态重新规划，已创建的 Run 不会被撤销。'),'team-canvas-message-reason'));
+      card.append(revoke);
+      // 已固定归属但目标还没创建（例如追加目标的任务名额已满）：尚未派发，可直接取消。
+      if(input.cancelAvailable){
+        const drop=this.button(this.t('取消这条消息'),'plain team-canvas-cancel-input',event=>{event.stopPropagation();this.inputAction(input,'cancel');});
+        drop.addEventListener('pointerdown',event=>event.stopPropagation());
+        card.append(drop);
+      }
+      card.append(this.node('p',this.t('撤销后会按当前状态重新规划，已创建的 Run 不会被撤销。'),'team-canvas-message-reason'));
     }else if(input.associationStatus==='clarification'||input.queueStatus==='waiting_input'){
       const reply=this.button(this.t('回复'),'plain team-canvas-reply-input',event=>{
         event.stopPropagation();

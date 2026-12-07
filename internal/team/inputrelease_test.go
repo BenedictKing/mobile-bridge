@@ -42,13 +42,16 @@ func TestRouterPreservesExplicitChoiceWhenTargetEnds(t *testing.T) {
 	if _, err := h.service.Cancel("selected"); err != nil {
 		t.Fatal(err)
 	}
-	if h.service.RoutePendingInputs(h.team.ID) != 0 {
+	if h.service.RoutePendingInputs(h.team.ID) != 1 {
+		t.Fatal("选定的 Run 结束后应以它为父 Run 修订")
+	}
+	if findTaskIn(h.store.Run("unrelated"), ConversationTaskID("reply")) != nil {
 		t.Fatal("不能自动追加到无关 Run")
 	}
-	// 只从 journal 恢复也应保留用户的选择，等待重选或取消。
+	// 用户的选择决定修订的父 Run；只从 journal 恢复也保持同一归属。
 	replayed := LoadInputLedger("", l.journal).Get(h.team.ID, "reply")
-	if replayed.QueueStatus != InputWaitingInput || !replayed.ExplicitTarget || replayed.TargetRunID != "selected" || replayed.RouteStatus != "" {
-		t.Fatalf("用户选择丢失: %+v", replayed)
+	if replayed.QueueStatus != InputRouted || replayed.RouteStatus != "amend" || replayed.ParentRunID != "selected" {
+		t.Fatalf("应以用户选定的 Run 修订: %+v", replayed)
 	}
 }
 

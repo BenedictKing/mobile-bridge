@@ -121,24 +121,65 @@ func (s *Service) routeOneInput(team *Team, input *TeamInput, budgetExceeded boo
 func (s *Service) RevokeInputRoute(teamID, inputID, opID string, version uint64) (*TeamInput, bool, error) {
 	s.inputRouteMu.Lock()
 	defer s.inputRouteMu.Unlock()
-	input := s.inputs.Get(teamID, inputID)
-	if input != nil && input.RouteStatus != "" {
-		materialized := false
-		switch input.RouteStatus {
-		case "follow_up":
-			materialized = s.followUpMaterialized(input.TargetRunID, input.TargetTaskID)
-		case "planned":
-			for _, target := range plannedRouteTargets(input) {
-				materialized = materialized || s.store.Run(target.runID) != nil
-			}
-		default:
-			materialized = s.store.Run(input.TargetRunID) != nil
-		}
-		if materialized && input.QueueStatus != InputRouted {
-			return nil, false, fmt.Errorf("%w：目标已创建，不能撤销，请等待路由对账", ErrInputNotQueued)
-		}
+	if input := s.inputs.Get(teamID, inputID); input != nil && input.RouteStatus != "" &&
+		input.QueueStatus != InputRouted && s.routeMaterialized(input) {
+		return nil, false, fmt.Errorf("%w：目标已创建，不能撤销，请等待路由对账", ErrInputNotQueued)
 	}
 	return s.inputs.RevokeRoutingIntent(teamID, inputID, opID, version)
+}
+
+// CancelInput 取消尚未派发的输入：排队中，或停靠在 waiting_input——包括已固定路由意图、
+// 但目标 Run/Task 还没创建的停靠（例如追加目标的任务名额已满）。目标已创建时副作用
+// 已经发生，只能等路由对账，不能取消。与路由执行互斥，判定和落账之间不会有新的落成。
+func (s *Service) CancelInput(teamID, inputID, opID string, version uint64) (*TeamInput, bool, error) {
+	s.inputRouteMu.Lock()
+	defer s.inputRouteMu.Unlock()
+	if input := s.inputs.Get(teamID, inputID); input != nil && input.QueueStatus == InputWaitingInput &&
+		input.RouteStatus != "" && s.routeMaterialized(input) {
+		return nil, false, fmt.Errorf("%w：目标已创建，不能取消，请等待路由对账", ErrInputNotQueued)
+	}
+	return s.inputs.Cancel(teamID, inputID, opID, version)
+}
+
+// InputRouteRevocable 是「撤销路由决定」的可用性：有尚未确认的路由意图且目标还没落成。
+// 界面投影与 RevokeInputRoute 共用，避免显示必然被拒的按钮。
+func (s *Service) InputRouteRevocable(input *TeamInput) bool {
+	return input != nil && input.RouteStatus != "" &&
+		(input.QueueStatus == InputRouting || input.QueueStatus == InputWaitingInput) && !s.routeMaterialized(input)
+}
+
+// InputCancellable 是「取消这条消息」的可用性，与 CancelInput 同一判定。
+func (s *Service) InputCancellable(input *TeamInput) bool {
+	if input == nil {
+		return false
+	}
+	switch input.QueueStatus {
+	case InputQueued:
+		return true
+	case InputWaitingInput:
+		return input.RouteStatus == "" || !s.routeMaterialized(input)
+	}
+	return false
+}
+
+// routeMaterialized 报告输入的路由意图是否已有落成的目标（追加任务、规划目标 Run、
+// 新建或修订 Run）：落成后再撤销或取消会留下无主的 Run/Task。
+func (s *Service) routeMaterialized(input *TeamInput) bool {
+	switch input.RouteStatus {
+	case "":
+		return false
+	case "follow_up":
+		return s.followUpMaterialized(input.TargetRunID, input.TargetTaskID)
+	case "planned":
+		for _, target := range plannedRouteTargets(input) {
+			if s.store.Run(target.runID) != nil {
+				return true
+			}
+		}
+		return false
+	default:
+		return s.store.Run(input.TargetRunID) != nil
+	}
 }
 
 // routeInput 是 routeOneInput 的主体；retried 表示本轮已因意图过时重新决定过一次，
@@ -169,13 +210,13 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 			sourceTaskID = ""
 		case input.ExplicitTarget && input.TargetTaskID != "" && input.TargetRunID != "":
 			targetRun := s.store.Run(input.TargetRunID)
-			if targetRun == nil || targetRun.TeamID != team.ID || terminalRun(targetRun.Status) || findTaskIn(targetRun, input.TargetTaskID) == nil {
+			if targetRun == nil || targetRun.TeamID != team.ID || findTaskIn(targetRun, input.TargetTaskID) == nil {
 				waitReason = "追问目标不存在，请刷新 Run 后重新选择任务"
 				break
 			}
-			if goalLoopRequiresAmend(targetRun, team.Policy) {
-				// 原 Run 已达到自动续做上限，具体任务入口也必须遵守
-				// 同一修订语义，不能再次把输入塞回已满的 Run。
+			if terminalRun(targetRun.Status) || goalLoopRequiresAmend(targetRun, team.Policy) {
+				// 原 Run 已结束或已达到自动续做上限：与未指定目标的追加一致，以该 Run
+				// 为父 Run 修订，不再停靠等用户选一个已不存在的归属。
 				kind, runID, taskID, parentRunID = "amend", input.ID, "lead", targetRun.ID
 				sourceTaskID = ""
 			} else {
@@ -186,9 +227,11 @@ func (s *Service) routeInput(team *Team, input *TeamInput, budgetExceeded bool, 
 			// 用户为停靠输入选定的归属 Run（InputLedger.Retarget）。
 			targetRun := s.store.Run(input.TargetRunID)
 			switch {
-			case targetRun == nil || targetRun.TeamID != team.ID || terminalRun(targetRun.Status):
-				waitReason = "选择的 Run 已结束或不存在，请重新选择归属"
-			case goalLoopRequiresAmend(targetRun, team.Policy):
+			case targetRun == nil || targetRun.TeamID != team.ID:
+				waitReason = "选择的 Run 不存在，请重新选择归属"
+			case terminalRun(targetRun.Status) || goalLoopRequiresAmend(targetRun, team.Policy):
+				// 选定的 Run 已结束：以它为父 Run 修订（候选列表只有未结束的 Run，
+				// 停靠等用户重选会没有可选项）。
 				kind, runID, taskID, parentRunID = "amend", input.ID, "lead", targetRun.ID
 				sourceTaskID = ""
 			case !targetRun.AutoPlan || targetRun.Mode != ModeSingle:

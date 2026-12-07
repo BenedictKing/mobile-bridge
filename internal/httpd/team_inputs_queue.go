@@ -316,9 +316,6 @@ func teamQueueInputProject(input *team.TeamInput) *jsoncompat.Object {
 	object.Set("revisions", revisions)
 	object.Set("acceptedAt", input.AcceptedAt.Format(time.RFC3339Nano))
 	object.Set("updatedAt", input.UpdatedAt.Format(time.RFC3339Nano))
-	if !input.ExplicitTarget && (input.QueueStatus == team.InputRouting || input.QueueStatus == team.InputWaitingInput) && input.RouteStatus != "" {
-		object.Set("routeRevokeAvailable", true)
-	}
 	if input.Historical {
 		object.Set("historical", true)
 		object.Set("historicalSourceRunId", input.HistoricalSourceRunID)
@@ -332,6 +329,16 @@ func (h *handler) teamInputProject(input *team.TeamInput) *jsoncompat.Object {
 		return jsoncompat.NewObject()
 	}
 	object := teamQueueInputProject(input)
+	// 撤销与取消的可用性与 RevokeInputRoute / CancelInput 同一判定（目标已落成即不可用），
+	// 界面不给必然被拒的按钮。
+	if h.server.Teams != nil {
+		if h.server.Teams.InputRouteRevocable(input) {
+			object.Set("routeRevokeAvailable", true)
+		}
+		if h.server.Teams.InputCancellable(input) {
+			object.Set("cancelAvailable", true)
+		}
+	}
 	// 删除守卫与 DELETE 同一判定：界面不给必然被拒的删除按钮。
 	if h.teamInputLiveRun(input) != "" {
 		object.Set("deleteBlocked", true)
@@ -681,10 +688,13 @@ func (h *handler) handleTeamInputPrioritize(teamID, inputID string) {
 	})
 }
 
-// handleTeamInputCancel 是 POST .../inputs/:inputId/cancel：取消未派发部分；
-// 已进入 routing 的部分按血缘修订处理（阶段 2），排队期直接取消。
+// handleTeamInputCancel 是 POST .../inputs/:inputId/cancel：取消尚未派发的输入（排队中，
+// 或停靠且目标尚未落成）；已进入 routing 的部分按血缘修订处理（阶段 2）。
 func (h *handler) handleTeamInputCancel(teamID, inputID string) {
 	h.teamInputQueueOp(teamID, inputID, func(ledger *team.InputLedger, opID string, version uint64, _ *jsoncompat.Object) (*team.TeamInput, bool, error) {
+		if h.server.Teams != nil {
+			return h.server.Teams.CancelInput(teamID, inputID, opID, version)
+		}
 		return ledger.Cancel(teamID, inputID, opID, version)
 	})
 }

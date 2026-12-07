@@ -877,7 +877,7 @@ test('queue panel can revoke an unmaterialized routing decision',async()=>{
   await withQueueStorage({'teamQueueMode:team-1':'1'},async()=>{
     const posts=[];
     const queueData={pendingCount:1,maxPendingInputs:64,inputs:[
-      {inputId:'in-route',sequence:1,queueStatus:'waiting_input',routeStatus:'follow_up',targetRunId:'run-1',text:'已固定归属但尚未落成',revision:1,version:4,routeRevokeAvailable:true},
+      {inputId:'in-route',sequence:1,queueStatus:'waiting_input',routeStatus:'follow_up',targetRunId:'run-1',text:'已固定归属但尚未落成',revision:1,version:4,routeRevokeAvailable:true,cancelAvailable:true},
     ]};
     const root=new FakeNode('div');
     const controller=new TeamChatController({root,request:async(path,options)=>{
@@ -895,6 +895,11 @@ test('queue panel can revoke an unmaterialized routing decision',async()=>{
     assert.ok(posted&&posted.method==='POST');
     assert.equal(posted.body.version,4);
     assert.ok(posted.body.id);
+    // 目标尚未落成的停靠消息也能直接取消，不必等目标 Run 结束。
+    const drop=find(root,'team-queue-actions')[0].children[1];
+    assert.equal(drop.textContent,'取消这条消息');
+    drop.onclick();await flush();await flush();
+    assert.ok(posts.some(call=>call.path.endsWith('/inputs/in-route/cancel')&&call.method==='POST'));
   });
 });
 

@@ -569,8 +569,9 @@ func (l *InputLedger) Prioritize(teamID, inputID, opID string, expectedVersion u
 	return l.inputs[inputID].Clone(), false, nil
 }
 
-// Cancel 取消输入：阶段 1 全部输入都未派发，直接落 cancelled；阶段 2 起
-// 仅未派发部分可取消（routing 中的部分按血缘修订处理）。
+// Cancel 取消输入：排队中或停靠在 waiting_input 的输入都尚未派发，直接落 cancelled；
+// routing 中的部分按血缘修订处理。停靠且已固定意图时，目标是否已落成由
+// Service.CancelInput 在路由互斥下复核（账本看不到 Run/Task）。
 func (l *InputLedger) Cancel(teamID, inputID, opID string, expectedVersion uint64) (*TeamInput, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -581,7 +582,7 @@ func (l *InputLedger) Cancel(teamID, inputID, opID string, expectedVersion uint6
 	if input == nil || input.TeamID != teamID {
 		return nil, false, ErrNotFound
 	}
-	if input.QueueStatus != InputQueued && !waitingWithoutIntent(input) {
+	if input.QueueStatus != InputQueued && input.QueueStatus != InputWaitingInput {
 		return nil, false, fmt.Errorf("%w：当前 %s", ErrInputNotQueued, input.QueueStatus)
 	}
 	if input.Version != expectedVersion {
