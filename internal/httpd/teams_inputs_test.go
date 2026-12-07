@@ -6,6 +6,7 @@ package httpd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -792,11 +793,29 @@ func TestTeamInputRetargetEndpoint(t *testing.T) {
 	}
 }
 
+// parkClassifierSessions 让归类任务停在申请独立执行会话这一步，直到测试结束：测试环境
+// 没有执行会话端口时归类 Run 会立即失败，断言「归类进行中」的状态就成了与派发协程的竞速。
+// 必须在创建任何 Run 之前调用（之后改端口字段会与派发协程并发读写）。
+func parkClassifierSessions(t *testing.T, env *teamTestEnv) {
+	t.Helper()
+	release := make(chan struct{})
+	env.server.Teams.ExecutionSessions = parkedSessions(release)
+	t.Cleanup(func() { close(release) })
+}
+
+type parkedSessions chan struct{}
+
+func (p parkedSessions) EnsureExecutionSession(string, string, *team.TeamMember, string) (string, error) {
+	<-p
+	return "", errors.New("测试结束，释放挂起的执行会话")
+}
+
 // 归类失败的消息可经 retry-classification 重新交给主控：回到待归类，并以新的归类
 // Run 标识创建归类专用 Run（旧归类 Run 保留为历史）。
 func TestTeamInputRetryClassificationCreatesFreshClassifier(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	teamID, _ := env.createTeam(t)
+	parkClassifierSessions(t, env)
 	t.Cleanup(func() {
 		for _, run := range env.store.RunsByTeam(teamID) {
 			_, _ = env.server.Teams.Cancel(run.ID)
@@ -865,6 +884,7 @@ func TestIssueRoutingProjectionSuspendedRunIsNotFailure(t *testing.T) {
 func TestTeamInputRetryClassificationFromProjectedFailure(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	teamID, _ := env.createTeam(t)
+	parkClassifierSessions(t, env)
 	t.Cleanup(func() {
 		for _, run := range env.store.RunsByTeam(teamID) {
 			_, _ = env.server.Teams.Cancel(run.ID)
