@@ -130,3 +130,37 @@ func TestMemoryDir(t *testing.T) {
 		}
 	}
 }
+
+func TestMetaReaderFollowsBackgroundSubagents(t *testing.T) {
+	root := t.TempDir()
+	id := "134605b1-1d3e-4b89-8f35-2756f8d6570f"
+	project := filepath.Join(root, "-Users-demo-app")
+	main := filepath.Join(project, id+".jsonl")
+	// The main turn hands work to background agents and goes quiet; only the
+	// subagent transcripts keep advancing until they report back.
+	writeTranscript(t, main, `{"type":"assistant","timestamp":"2026-12-07T01:58:43.557Z"}
+`, time.Date(2026, 12, 7, 1, 58, 44, 0, time.UTC))
+	subagents := filepath.Join(project, id, "subagents")
+	writeTranscript(t, filepath.Join(subagents, "agent-active.jsonl"), `{"type":"assistant","timestamp":"2026-12-07T02:24:10.000Z"}
+{"type":"cost-state"}
+`, time.Date(2026, 12, 7, 2, 24, 11, 0, time.UTC))
+	writeTranscript(t, filepath.Join(subagents, "agent-active.meta.json"), `{"timestamp":"2026-12-07T03:00:00.000Z"}`,
+		time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC))
+	// A settled subagent whose mtime predates the main record is never read,
+	// even if its contents claim otherwise.
+	writeTranscript(t, filepath.Join(subagents, "agent-old.jsonl"), `{"type":"assistant","timestamp":"2026-12-07T05:00:00.000Z"}
+`, time.Date(2026, 12, 7, 1, 40, 0, 0, time.UTC))
+	want := time.Date(2026, 12, 7, 2, 24, 10, 0, time.UTC).UnixMilli()
+	if _, updated := MetaReader(root)(id); updated != want {
+		t.Fatalf("updated=%d want %d (newest subagent activity)", updated, want)
+	}
+
+	// Once the main transcript records the report, it wins again.
+	writeTranscript(t, main, `{"type":"assistant","timestamp":"2026-12-07T01:58:43.557Z"}
+{"type":"queue-operation","timestamp":"2026-12-07T02:31:51.717Z"}
+`, time.Date(2026, 12, 7, 2, 31, 52, 0, time.UTC))
+	want = time.Date(2026, 12, 7, 2, 31, 51, 717000000, time.UTC).UnixMilli()
+	if _, updated := MetaReader(root)(id); updated != want {
+		t.Fatalf("updated=%d want %d (main transcript after the report)", updated, want)
+	}
+}

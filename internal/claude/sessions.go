@@ -72,7 +72,7 @@ func MetaReader(root string) func(sessionID string) (string, int64) {
 		if sessionID == "" || strings.ContainsAny(sessionID, `/\`) {
 			return "", 0
 		}
-		return "", lastTimestampedMs(index.resolve(sessionID))
+		return "", lastActivityMs(index.resolve(sessionID))
 	}
 }
 
@@ -138,6 +138,37 @@ const (
 	tailFirstScan = 64 << 10
 	tailMaxScan   = 4 << 20
 )
+
+// lastActivityMs is the session's last interaction across its main
+// transcript and its background subagents' transcripts
+// (<id>/subagents/*.jsonl). While subagents work, the main transcript stays
+// silent until they report back, yet the chat is not idle. A file's records
+// are never newer than its mtime, so only subagent files modified after the
+// current best are tail-scanned; settled ones cost a single stat.
+func lastActivityMs(path string) int64 {
+	best := lastTimestampedMs(path)
+	if path == "" {
+		return best
+	}
+	directory := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return best
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().UnixMilli() <= best {
+			continue
+		}
+		if ms := lastTimestampedMs(filepath.Join(directory, entry.Name())); ms > best {
+			best = ms
+		}
+	}
+	return best
+}
 
 // lastTimestampedMs walks a transcript's tail backwards for the newest
 // record carrying a timestamp. The CLI stamps every conversation event
