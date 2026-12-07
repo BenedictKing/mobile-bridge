@@ -3150,6 +3150,24 @@ func (e *teamTestEnv) emitTeamEvent(t *testing.T, event *team.Event) {
 	e.server.TeamFeeds.Ingest(event)
 }
 
+// awaitTeamSSEBaseline 读掉无 since 订阅的前两帧：ready，然后是服务端按当时
+// feed 计算的 reset 整页。新事件必须在 reset 之后再写：若在 ready 与 reset
+// 之间写入，它会并进 reset 页而不会再单独发 changes 帧——负载下 ready 帧之后
+// 服务端 goroutine 一旦被抢占就会这样，等 changes 的断言随之超时。
+func awaitTeamSSEBaseline(t *testing.T, frames <-chan string) {
+	t.Helper()
+	for _, want := range []string{"ready\n", "reset\n"} {
+		select {
+		case frame := <-frames:
+			if !strings.HasPrefix(frame, want) {
+				t.Fatalf("期望 %q 帧，收到 %q", strings.TrimSpace(want), frame)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("SSE 未在时限内发出 %q 帧", strings.TrimSpace(want))
+		}
+	}
+}
+
 // phase3SampleEvents 构造阶段三七类新事件（载荷形态镜像 runner.go/amend.go/
 // questions.go 的生产构造：有界、字段同名）。
 func phase3SampleEvents(runID string) []*team.Event {
@@ -3333,15 +3351,7 @@ func TestTeamsPhase3EventStreamSSE(t *testing.T) {
 			}
 		}
 	}()
-	// ready 帧先行。
-	select {
-	case frame := <-frames:
-		if !strings.HasPrefix(frame, "ready\n") {
-			t.Fatalf("首帧应 ready: %q", frame)
-		}
-	case <-time.After(8 * time.Second):
-		t.Fatal("SSE 未在时限内发出 ready 帧")
-	}
+	awaitTeamSSEBaseline(t, frames)
 	// 订阅期间落一条新事件 → changes 帧携带它。
 	env.emitTeamEvent(t, &team.Event{
 		ID: "ev-sse", RunID: runID, Type: team.EventQuestionOpened, Source: "watcher",
@@ -4094,21 +4104,12 @@ func TestTeamsStage4EventStreamSSE(t *testing.T) {
 			}
 		}
 	}()
-	select {
-	case frame := <-frames:
-		if !strings.HasPrefix(frame, "ready\n") {
-			t.Fatalf("首帧应 ready: %q", frame)
-		}
-	case <-time.After(8 * time.Second):
-		t.Fatal("SSE 未在时限内发出 ready 帧")
-	}
+	awaitTeamSSEBaseline(t, frames)
 	env.emitTeamEvent(t, &team.Event{
 		ID: "ev-sse4", RunID: runID, Type: team.EventRunStalled, Source: "runner",
 		Payload: map[string]any{"sinceMs": jsoncompat.Num(1200000), "lastTaskId": "lead"},
 	})
-	// Notify 信号可能被当作残留消耗（feed 游标在循环顶兜底重查），此时帧最晚
-	// 随 12s 心跳发出；负载/race 下再留余量，故时限须大于心跳周期。
-	deadline := time.After(20 * time.Second)
+	deadline := time.After(8 * time.Second)
 	for {
 		select {
 		case frame := <-frames:
