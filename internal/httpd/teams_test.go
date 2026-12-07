@@ -208,7 +208,13 @@ type teamTestEnv struct {
 // newTeamTestEnv 搭团队测试环境；agentScript 可选，缺省用 teamsHoldAgent。
 func newTeamTestEnv(t *testing.T, queueStatus string, withAgent bool, agentScript ...func(*testing.T, string) []string) *teamTestEnv {
 	t.Helper()
-	dataDir := t.TempDir()
+	// 输入路由循环是常驻协程、没有停止入口：被唤醒的一轮可能在测试返回后仍在写数据目录，
+	// t.TempDir 的清理会因「目录非空」判测试失败。自建临时目录、清理时容忍残留。
+	dataDir, err := os.MkdirTemp("", "team-test-env-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
 	store := team.LoadStore(filepath.Join(dataDir, "teams.json"), filepath.Join(dataDir, "team-runs.json"))
 	journal, err := team.OpenJournal(filepath.Join(dataDir, "team-journal.jsonl"))
 	if err != nil {
