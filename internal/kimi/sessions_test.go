@@ -211,3 +211,23 @@ func TestMetaReaderPicksNewestCopy(t *testing.T) {
 		t.Fatalf("updated=%d want 3000 (newest copy wins)", updated)
 	}
 }
+
+func TestMetaReaderFollowsSubagentWires(t *testing.T) {
+	root := t.TempDir()
+	// The main agent dispatched a subagent and went quiet; the subagent's own
+	// wire keeps advancing until it returns.
+	writeSessionState(t, root, "wd", "session-sub", "agents/main/wire.jsonl",
+		"{\"type\":\"tool.call\",\"time\":1000}\n")
+	writeSessionState(t, root, "wd", "session-sub", "agents/agent-0/wire.jsonl",
+		"{\"type\":\"message.delta\",\"time\":5000}\n{\"type\":\"metadata\"}\n")
+	old := writeSessionState(t, root, "wd", "session-sub", "agents/agent-1/wire.jsonl",
+		"{\"type\":\"message.delta\",\"time\":9000}\n")
+	// A settled wire whose mtime predates the current best is never read.
+	settled := time.UnixMilli(500)
+	if err := os.Chtimes(old, settled, settled); err != nil {
+		t.Fatal(err)
+	}
+	if _, updated := MetaReader(root)("session-sub"); updated != 5000 {
+		t.Fatalf("updated=%d want 5000 (newest active subagent wire)", updated)
+	}
+}

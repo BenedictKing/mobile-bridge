@@ -213,7 +213,7 @@ func MetaReader(home string) func(sessionID string) (string, int64) {
 		if sessionID == "" || strings.ContainsAny(sessionID, `/\`) {
 			return "", 0
 		}
-		return "", lastWireTimeMs(index.resolve(sessionID))
+		return "", lastActivityMs(index.resolve(sessionID))
 	}
 }
 
@@ -275,6 +275,37 @@ const (
 	wireTailFirstScan = 64 << 10
 	wireTailMaxScan   = 4 << 20
 )
+
+// lastActivityMs is the session's last interaction across the main agent's
+// wire and its subagents' wires (agents/<id>/wire.jsonl). While a subagent
+// works, the main wire can stay silent for minutes, yet the chat is not
+// idle. An event is never newer than its file's mtime, so only subagent
+// wires modified after the current best are tail-scanned.
+func lastActivityMs(mainWire string) int64 {
+	best := lastWireTimeMs(mainWire)
+	if mainWire == "" {
+		return best
+	}
+	agentsDir := filepath.Dir(filepath.Dir(mainWire))
+	entries, err := os.ReadDir(agentsDir)
+	if err != nil {
+		return best
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == "main" {
+			continue
+		}
+		wire := filepath.Join(agentsDir, entry.Name(), "wire.jsonl")
+		info, err := os.Lstat(wire)
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().UnixMilli() <= best {
+			continue
+		}
+		if ms := lastWireTimeMs(wire); ms > best {
+			best = ms
+		}
+	}
+	return best
+}
 
 // lastWireTimeMs walks a wire transcript's tail backwards for the newest
 // event carrying a time. session/load appends nothing here, so the value
