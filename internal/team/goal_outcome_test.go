@@ -572,3 +572,39 @@ func TestCancelledRunShowsClosedAfterClose(t *testing.T) {
 		t.Fatalf("取消后关闭追踪应显示已关闭: %+v", out)
 	}
 }
+
+// 带规划的 Run：结果卡展示规划验收条件（不含原始要求），界面在此基础上补充条件时
+// 不应被「必须保留原始要求」拒绝；网关把原始要求补在首位，原始要求仍不可改写。
+func TestDefineOnPlannedRunKeepsOriginalCriterion(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := goalRun()
+	run.Planning = &GoalPlanningState{Version: 1, Status: "complete", Iteration: 1, MaxIterations: 3,
+		Criteria: []PlanningCriterion{{ID: "delivery", Text: "完整交付"}},
+		Checks:   []PlanningCheck{{ID: "delivery", State: "met", EvidenceTaskIDs: []string{"answer"}}}}
+	_ = h.store.SaveRun(run)
+	run = h.store.Run(run.ID)
+	scope := RunGoalScope(run)
+	projected := EvaluateGoal(run, h.team, scope).Contract
+	if len(projected.Criteria) == 0 || projected.Criteria[0].ID == "original" {
+		t.Fatalf("前置：结果卡应展示规划验收条件: %+v", projected.Criteria)
+	}
+	define := goalRequest(run, scope, "define")
+	contract := projected
+	contract.Criteria = append(append([]GoalCriterion{}, projected.Criteria...), GoalCriterion{ID: "user-2", Text: "补充：附上回归测试"})
+	define.Contract = &contract
+	updated, err := h.service.ReviewGoal(run.ID, scope, define)
+	if err != nil {
+		t.Fatalf("在规划条件基础上补充验收条件应成功: %v", err)
+	}
+	criteria := updated.Goals[scope.ID].Contract.Criteria
+	if len(criteria) != 3 || criteria[0].ID != "original" || criteria[0].Text != scope.Text || criteria[2].ID != "user-2" {
+		t.Fatalf("原始要求应补在首位并保留规划与补充条件: %+v", criteria)
+	}
+	tampered := goalRequest(updated, scope, "define")
+	altered := updated.Goals[scope.ID].Contract
+	altered.Criteria = append([]GoalCriterion{{ID: "original", Text: "被改写的要求"}}, altered.Criteria[1:]...)
+	tampered.Contract = &altered
+	if _, err := h.service.ReviewGoal(run.ID, scope, tampered); !errors.Is(err, ErrGoalReviewInvalid) {
+		t.Fatalf("原始要求仍不可改写: %v", err)
+	}
+}

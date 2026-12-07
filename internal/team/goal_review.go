@@ -64,6 +64,18 @@ func (s *Service) syncIssueGoal(run *Run, scope GoalScope, issueScoped bool) err
 	return s.inputs.ApplyIssueGoal(run.TeamID, run.ID, record)
 }
 
+// withOriginalCriterion 在完成条件缺少原始要求时把它补在首位。带规划的 Run 结果卡
+// 展示的是规划验收条件（不含 original），界面据此补充条件时不应因此被拒；原始要求
+// 仍不可删改——已带 original 的条件原样交给 validateGoalContract 校验。
+func withOriginalCriterion(criteria []GoalCriterion, scope GoalScope) []GoalCriterion {
+	for _, criterion := range criteria {
+		if criterion.ID == "original" {
+			return criteria
+		}
+	}
+	return append([]GoalCriterion{{ID: "original", Text: scope.Text}}, criteria...)
+}
+
 func (s *Service) ReviewGoal(runID string, scope GoalScope, request GoalReviewRequest) (*Run, error) {
 	if _, err := uuid.Parse(request.ID); err != nil {
 		return nil, goalInvalid("操作标识无效")
@@ -78,6 +90,9 @@ func (s *Service) ReviewGoal(runID string, scope GoalScope, request GoalReviewRe
 		if request.Contract == nil {
 			return nil, goalInvalid("缺少完成条件")
 		}
+		contract := *request.Contract
+		contract.Criteria = withOriginalCriterion(contract.Criteria, scope)
+		request.Contract = &contract
 		if err := validateGoalContract(*request.Contract, scope); err != nil {
 			return nil, goalInvalid(err.Error())
 		}
