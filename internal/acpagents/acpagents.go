@@ -27,8 +27,14 @@ type Profile struct {
 	Prepare           func() error
 	InitializeTimeout time.Duration
 	Capabilities      []string
-	EffortMap         map[string]string
-	Canonical         func(id string) string
+	// BuiltinCommands lists the agent's own slash commands — settings, status
+	// and session controls such as model, config and context — that the Skill
+	// picker must not offer. Every other advertised command is a skill. An
+	// agent's goal command belongs here too: it shadows the gateway's own
+	// /goal, and picking it would bypass gateway goal mode.
+	BuiltinCommands []string
+	EffortMap       map[string]string
+	Canonical       func(id string) string
 
 	// SteerMethod names the steering RPC (claude/dsh/mcode); ModeMap translates the
 	// bridge's plan/default work modes onto the agent's own mode ids.
@@ -213,7 +219,10 @@ func kimiProfile(env func(string) string, home string) Profile {
 		Command:           subcommandArgv(discoverExecutable(env, home, "KIMI_BIN", ".kimi-code/bin", "kimi")),
 		InitializeTimeout: 10 * time.Second,
 		Capabilities:      []string{"skills", "fork"},
-		EffortMap:         map[string]string{"none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "ultra": "max"},
+		// kimi's ACP server answers these itself; its bundled skills keep
+		// bare names next to the "skill:"-tagged user skills and stay listed.
+		BuiltinCommands: []string{"compact", "status", "usage", "mcp", "tasks", "help"},
+		EffortMap:       map[string]string{"none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "ultra": "max"},
 	}
 }
 
@@ -245,9 +254,23 @@ func claudeProfile(env func(string) string, home string) Profile {
 		// claude-agent-acp advertises installed skills and plugin commands
 		// through available_commands_update right after session/new|load.
 		Capabilities: []string{"skills", "steer", "fork"},
-		EffortMap:    map[string]string{"none": "default", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "max"},
-		SteerMethod:  "_session/steering",
+		// Claude Code's own controls as the wrapper advertises them: settings,
+		// status, session management and the adapter-served mcp/plugin.
+		// Bundled skills such as init, code-review and run stay listed.
+		BuiltinCommands: claudeBuiltinCommands,
+		EffortMap:       map[string]string{"none": "default", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "max"},
+		SteerMethod:     "_session/steering",
 	}
+}
+
+// claudeBuiltinCommands are the controls in claude-agent-acp's live
+// advertisement; the other 47 of the 74 commands of the Claude Code install
+// of 2026-12 are skills. A later release may add controls not listed here.
+var claudeBuiltinCommands = []string{
+	"__remote-workflow", "agents", "autocompact", "color", "compact", "config", "context",
+	"debug", "doctor", "effort", "fast", "focus", "goal", "heapdump", "insights",
+	"list-agents", "mcp", "model", "output-style", "plugin", "recap", "reload-plugins",
+	"reload-skills", "remote-control", "rename", "usage", "workflow-launch-exec",
 }
 
 func dshProfile(env func(string) string, home string) Profile {
@@ -264,10 +287,13 @@ func dshProfile(env func(string) string, home string) Profile {
 		Command:           argv,
 		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
-		Capabilities:      []string{"steer", "fork"},
-		EffortMap:         map[string]string{"none": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "ultra": "max"},
-		SteerMethod:       "_session/steering",
-		ModeOptionID:      "collaboration_mode",
+		// dsh-acp advertises user-invocable skills as slash commands after its
+		// own commands.
+		Capabilities:    []string{"skills", "steer", "fork"},
+		BuiltinCommands: []string{"status", "model", "compact", "feedback", "goal", "permission", "plan"},
+		EffortMap:       map[string]string{"none": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "ultra": "max"},
+		SteerMethod:     "_session/steering",
+		ModeOptionID:    "collaboration_mode",
 	}
 }
 
@@ -290,10 +316,14 @@ func zcodeProfile(env func(string) string, home string) Profile {
 		Command:           argv,
 		Prepare:           prepare,
 		InitializeTimeout: 180 * time.Second,
-		Capabilities:      []string{"fork"},
-		EffortMap:         map[string]string{"none": "off", "minimal": "enabled", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "ultra"},
-		Canonical:         zcodeCanonicalFactory(env, home),
-		ModeMap:           map[string]string{"plan": "plan", "default": "yolo"},
+		// zcode-acp-server advertises discovered skills next to its static
+		// commands and plugin commands.
+		Capabilities: []string{"skills", "fork"},
+		BuiltinCommands: []string{"auto", "compact", "goal", "fork", "mode", "model", "thought",
+			"quota", "rename", "resume", "mcp", "workflow", "workflows", "worktree"},
+		EffortMap: map[string]string{"none": "off", "minimal": "enabled", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "ultra": "ultra"},
+		Canonical: zcodeCanonicalFactory(env, home),
+		ModeMap:   map[string]string{"plan": "plan", "default": "yolo"},
 		// The wrapper's placeholder → sess_* mapping (and the backend row in
 		// ~/.zcode/cli/db) is written by the first prompt, not by session/new.
 		LazySessions: true,

@@ -83,6 +83,7 @@ func TestACPCommandSkillsSteerAndWorkMode(t *testing.T) {
 	manager := acpruntime.NewCommand(featureAgent(t, dir))
 	manager.Label = "Kimi"
 	manager.Capabilities = []string{"skills", "steer"}
+	manager.BuiltinCommands = []string{"compact"}
 	manager.SteerMethod = "_session/steering"
 	defer manager.Close()
 

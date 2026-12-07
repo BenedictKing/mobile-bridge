@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -222,8 +223,11 @@ type Manager struct {
 	// (bridge/agents/*.py): list rows, views and the settings validator all
 	// read them. InitializeTimeout is the handshake budget — npm-distributed
 	// wrappers keep the long 180s window for their slow cold start.
-	Label             string
-	Capabilities      []string
+	Label        string
+	Capabilities []string
+	// BuiltinCommands are the agent's own advertised slash commands (model,
+	// config, context…) that CommandSkills must not list as skills.
+	BuiltinCommands   []string
 	EffortMap         map[string]string
 	InitializeTimeout time.Duration
 
@@ -2289,17 +2293,6 @@ func (s *Session) setConfigOption(option *jsoncompat.Object, value string) (bool
 	return replaced, nil
 }
 
-// Catalog maps the session's advertised config options onto the phone's
-// model catalog: one entry per model option, efforts folded through the
-// agent's EFFORT_MAP (the exact agent value wins so kimi's low/high/max do
-// not expand into the eight bridge levels). Mirrors AcpAdapter.catalog.
-// commandSkillBuiltins mirrors kimi's fixed built-in slash commands: every
-// other advertised command is an activatable skill.
-// "goal" is the gateway's own composer command; listing the agent's copy as a
-// skill would bypass the gateway goal mode.
-var commandSkillBuiltins = map[string]bool{"compact": true, "status": true, "usage": true,
-	"mcp": true, "tasks": true, "help": true, "goal": true}
-
 // CommandSnapshot returns a detached copy of the session's advertised slash
 // commands. The view's command list is reassigned by session/update
 // notifications on the reader goroutine, so catalog reads must not walk the
@@ -2336,14 +2329,14 @@ func (m *Manager) advertisedCommands(session *Session) []*jsoncompat.Object {
 }
 
 // CommandSkills maps the session's advertised slash commands to picker rows
-// (AcpAdapter._command_skills port). The advertised list is read through a
-// locked snapshot: the notification reader goroutine reassigns it while
-// catalog requests walk it.
+// (AcpAdapter._command_skills port), minus the agent's own controls. The
+// advertised list is read through a locked snapshot: the notification reader
+// goroutine reassigns it while catalog requests walk it.
 func (m *Manager) CommandSkills(session *Session) []*jsoncompat.Object {
 	rows := []*jsoncompat.Object{}
 	for _, command := range m.advertisedCommands(session) {
 		name, _ := command.MustGet("name").(string)
-		if name == "" || commandSkillBuiltins[name] {
+		if name == "" || slices.Contains(m.BuiltinCommands, name) {
 			continue
 		}
 		display := name
@@ -2378,6 +2371,10 @@ func (m *Manager) ResolveCommandSkill(session *Session, ids []string) (string, e
 	return "", errors.New("Skill 不可用，请刷新列表")
 }
 
+// Catalog maps the session's advertised config options onto the phone's
+// model catalog: one entry per model option, efforts folded through the
+// agent's EFFORT_MAP (the exact agent value wins so kimi's low/high/max do
+// not expand into the eight bridge levels). Mirrors AcpAdapter.catalog.
 func (m *Manager) Catalog(session *Session, kindParam, query string, ids []string) *jsoncompat.Object {
 	if kindParam == "skills" {
 		return m.skillCatalog(session, query, ids)

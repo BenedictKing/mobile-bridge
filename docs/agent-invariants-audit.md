@@ -40,6 +40,8 @@
 结论是**动态能力基础已存在，但尚未形成统一的三层判断：协议能力、当前会话状态、网关已验证能力**。不能把 profile 静态声明当成运行时证明。
 
 > **steer/skills 起步收敛（784defa）**：`acpViewState` 的能力列表不再照搬 profile——`steer` 需 `SteerMethod != ""`（与发送路径同一判定，profile 声明 ≠ 运行时证据），`skills` 需会话真实广播过可选命令（`available_commands_update`；仅内置命令或旧会话不广播时隐藏入口，命令到达后随视图信号自动出现），`goals` 维持 transport 门控、`fork` 维持网关合成语义。降级测试覆盖「profile 声明支持但运行时拒绝」「旧会话不广告该能力」「仅内置命令」三形态。未做：统一的 effective-capabilities 框架与其余能力项（steer 运行时拒绝的记忆化降级等）。
+>
+> **历史视图沿用同 Agent 的命令广播（0062b8d）**：只读历史视图（`OpenHistory`）不启动 Agent，收不到 `available_commands_update`；`Manager.CommandSkills` 现沿用同一 Agent 最近一次广播的命令（同 cwd 优先，其次任意 cwd），该 Agent 在本进程内尚无会话广播过时入口仍隐藏。广播里的控制命令按各 profile 的 `BuiltinCommands` 过滤：Claude（27 项，如 model、config、context、compact、mcp）、DeepSeek（status/model/compact/feedback/goal/permission/plan）、ZCode（auto/compact/goal/mode/model/thought 等 14 项）、Kimi（其 ACP 服务器自答的 6 项）不进 Skill 选择器，其余命令一律视为 Skill；OpenCode 未设名单。
 
 ## 4. RPC 成功不等于原生状态已生效
 

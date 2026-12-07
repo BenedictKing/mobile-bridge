@@ -761,6 +761,7 @@ func runGateway(args []string) {
 			if profile := profileByKind[kind]; profile != nil {
 				manager.Label = profile.Label
 				manager.Capabilities = profile.Capabilities
+				manager.BuiltinCommands = profile.BuiltinCommands
 				manager.EffortMap = profile.EffortMap
 				manager.InitializeTimeout = profile.InitializeTimeout
 				manager.SteerMethod = profile.SteerMethod
@@ -816,6 +817,7 @@ func runGateway(args []string) {
 		manager.HostSocket = hostSockets[profile.Kind]
 		manager.Label = profile.Label
 		manager.Capabilities = profile.Capabilities
+		manager.BuiltinCommands = profile.BuiltinCommands
 		manager.EffortMap = profile.EffortMap
 		manager.InitializeTimeout = profile.InitializeTimeout
 		manager.SteerMethod = profile.SteerMethod

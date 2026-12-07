@@ -25,9 +25,9 @@
 | Codex | 原生 App / CLI | 模型与档位、原生 Skill、Plan、原生 Goal、Fast、编辑与原生分支 | App 会话由原桌面 owner 持有 |
 | Kimi | ACP | Plan、斜杠命令 Skill、托管 Goal、账号池 | 不支持 steer；Skill 每次一条 |
 | MiniMax mcode | ACP | 动态模型档位、Plan、扩展 steer / Goal、账号池 | 不提供 Skill 选择 |
-| Claude Code | ACP 包装层 | 模型与 effort、Plan、steer、托管 Goal | 不提供 Skill 选择和账号池 |
-| DeepSeek Harness | ACP 包装层 | 模型与 effort、权限、Plan、steer、托管 Goal | 不提供 Skill 选择和账号池 |
-| ZCode | ACP 包装层 | 动态模型档位、Plan、托管 Goal、账号池与重置卡 | 不支持 steer 和 Skill 选择 |
+| Claude Code | ACP 包装层 | 模型与 effort、Plan、steer、斜杠命令 Skill、托管 Goal | 不提供账号池 |
+| DeepSeek Harness | ACP 包装层 | 模型与 effort、权限、Plan、steer、斜杠命令 Skill、托管 Goal | 不提供账号池 |
+| ZCode | ACP 包装层 | 动态模型档位、Plan、斜杠命令 Skill、托管 Goal、账号池与重置卡 | 不支持 steer |
 | OpenCode | CLI 自带 ACP | 模型变体、Plan、斜杠命令 Skill、托管 Goal | 不支持 steer / Fast；Skill 每次一条 |
 | WorkBuddy（CodeBuddy） | `codebuddy --acp` | 新建会话、托管 Goal、账号池 | 模型、Plan、分支等部分能力尚未验证 |
 | 自定义 acp-agent | PATH 上的 `acp-agent` + 用户配置文件，或显式 `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | 独立执行成员与审核成员 | 角色使用独立状态目录，不建议担任团队 Lead |
@@ -197,7 +197,7 @@ make build-gateway-package
 | 聊天列表 | 最近交互或项目视图、主机标签、运行中与完成未查看标识 |
 | 模型设置 | 更改当前聊天的模型与推理强度，支持自定义模型 ID；符合条件的官方账号可开关 Fast 模式 |
 | 计划与目标模式 | 从网页开启计划、原生目标或 ACP 网关托管目标；计划完成后可直接执行或继续修改，支持计划版本历史、行级 Diff、划选引用与结构化批注 |
-| Skill | Codex 按会话所在主机与工作目录读取已安装技能，随消息发送原生 Skill 引用；Kimi 列出会话广告的技能，每条消息限选一个 |
+| Skill | Codex 按会话所在主机与工作目录读取已安装技能，随消息发送原生 Skill 引用；Kimi、Claude Code、DeepSeek、ZCode 列出会话广告的技能，不含 Agent 自带的 model、config 等控制命令，每条消息限选一个；OpenCode 列出会话广告的全部命令 |
 | ACP 账号池 | Kimi / ZCode / MiniMax / WorkBuddy 多账号池，按 Agent 分 tab 展示：面板内添加账号/重登（设备授权/扫码/OAuth）、捕获本机当前登录、删除快照、查看各账号窗口额度、手动切换；窗口限额（如 Kimi 5 小时窗口）耗尽时自动切到可用账号并续跑中断会话（ZCode 先消耗重置卡），可在面板关闭；Codex 账号只读展示，切换走「账号与接入」 |
 | 登录方式 | 独立账号密码；可配置免密 |
 | 连接方式 | 局域网、临时 Cloudflare 与多个固定 HTTPS 入口可并行；配置可添加、命名、启停和删除 |

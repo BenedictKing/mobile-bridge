@@ -251,7 +251,7 @@ Agent Host（`cmd/agent-host` + `internal/acphost`）：把某个 ACP Agent 的�
 | steer（补充当前任务） | ✓ | ✗（前端隐藏，后端拒绝） | ✓（扩展 RPC） | ✓（`_session/steering`，promptRequired 回落普通发送） | ✓（`_session/steering`，promptRequired 回落普通发送） | ✗（上游 ≥0.16 已删除） | ✗（无扩展 RPC） | ✗（未验证） |
 | goal 模式 | ✓（原生） | ✓（网关托管） | ✓（扩展 RPC） | ✓（网关托管） | ✓（网关托管） | ✓（网关托管） | ✓（网关托管） | ✓（网关托管） |
 | rename/fork | ✓ | fork（网关合成） | fork（网关合成） | fork（网关合成） | fork（网关合成） | fork（网关合成） | fork（网关合成） | ✗（未验证） |
-| Skill 选择 | ✓ | ✓（available_commands 斜杠命令，每次一条） | ✗ | ✗ | ✗ | ✗ | ✓（available_commands_update 斜杠命令，每次一条） | ✗ |
+| Skill 选择 | ✓ | ✓（available_commands 斜杠命令，每次一条） | ✗ | ✓（available_commands_update 斜杠命令，每次一条） | ✓（同上） | ✓（同上） | ✓（available_commands_update 斜杠命令，每次一条） | ✗ |
 | Fast 模式/账号切换 | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | 账号池（多账号切换） | 只读 | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✓（保守门控） |
 

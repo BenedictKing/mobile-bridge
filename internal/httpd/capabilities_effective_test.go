@@ -113,10 +113,11 @@ func TestACPViewCapabilitiesConvergeOnRuntimeEvidence(t *testing.T) {
 		t.Fatalf("证据齐备应为全量，got=%v", got)
 	}
 
-	// 降级二：会话只广播内置命令（compact 等不可作为 Skill 激活）→ skills
-	// 仍隐藏，选择器不会是空列表陷阱。
+	// 降级二：会话只广播该 Agent 自己的控制命令（compact 在其内置名单里，
+	// 不可作为 Skill 激活）→ skills 仍隐藏，选择器不会是空列表陷阱。
 	builtinOnly := acpruntime.NewCommand(capabilitiesAgent(t, true, true))
 	builtinOnly.Capabilities = []string{"steer", "skills", "fork"}
+	builtinOnly.BuiltinCommands = []string{"compact"}
 	builtinOnly.SteerMethod = "_session/steering"
 	t.Cleanup(func() { builtinOnly.Close() })
 	if got := effectiveCapabilities(t, server, builtinOnly, []string{"steer", "fork"}); !equalStrings(got, []string{"steer", "fork"}) {

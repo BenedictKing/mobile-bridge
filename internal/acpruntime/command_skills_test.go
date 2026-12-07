@@ -26,10 +26,28 @@ func skillNames(rows []*jsoncompat.Object) []string {
 	return names
 }
 
+// 只有该 Agent 内置名单里的命令被过滤，其余广播都是 Skill；kimi 的 skill:
+// 前缀只从显示名上去掉。
+func TestCommandSkillsHideOnlyTheAgentsOwnCommands(t *testing.T) {
+	manager := New("")
+	manager.BuiltinCommands = []string{"compact", "model"}
+	rows := manager.CommandSkills(commandSession("/a", "model", "compact", "deploy", "skill:translate"))
+	if got := skillNames(rows); len(got) != 2 || got[0] != "deploy" || got[1] != "skill:translate" {
+		t.Fatalf("内置名单之外的命令应全部保留，got=%v", got)
+	}
+	if display := stringField(rows[1], "name"); display != "translate" {
+		t.Fatalf("skill: 前缀应从显示名去掉，got=%q", display)
+	}
+	if rows := manager.CommandSkills(commandSession("/b", "model", "compact")); len(rows) != 0 {
+		t.Fatalf("只广播控制命令的会话没有可选 Skill，got=%v", skillNames(rows))
+	}
+}
+
 // 被动历史视图（OpenHistory）不启动 Agent、收不到命令广播；Skill 列表应沿用
 // 同一 Agent 活跃会话最近广播的命令：同 cwd 优先，其次任意 cwd。
 func TestCommandSkillsFallBackToLastAdvertisedCommands(t *testing.T) {
 	manager := New("")
+	manager.BuiltinCommands = []string{"compact", "goal"}
 	if rows := manager.CommandSkills(commandSession("/a")); len(rows) != 0 {
 		t.Fatalf("无任何广播时应为空，got=%v", skillNames(rows))
 	}

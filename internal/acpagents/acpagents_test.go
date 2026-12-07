@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -307,14 +308,34 @@ func TestClaudeProfileEnablesSteering(t *testing.T) {
 	}
 }
 
-func TestClaudeProfileAdvertisesSkills(t *testing.T) {
-	profile := claudeProfile(emptyEnv, t.TempDir())
-	for _, capability := range profile.Capabilities {
-		if capability == "skills" {
-			return
+// 开放 Skill 选择器的 Agent 都声明 skills，并各自列出自己的控制命令：
+// 广播里的 model、config、context 这类命令不进选择器。
+func TestSkillProfilesListTheirOwnCommands(t *testing.T) {
+	controls := map[string][]string{
+		"claude": {"model", "config", "context", "goal"},
+		"zcode":  {"model", "mode", "thought", "goal"},
+		"dsh":    {"model", "permission", "plan", "goal"},
+		"kimi":   {"compact", "help"},
+	}
+	seen := map[string]bool{}
+	for _, profile := range Discover(emptyEnv, t.TempDir()) {
+		wanted, ok := controls[profile.Kind]
+		if !ok {
+			continue
+		}
+		seen[profile.Kind] = true
+		if !slices.Contains(profile.Capabilities, "skills") {
+			t.Errorf("%s does not advertise skills: %v", profile.Kind, profile.Capabilities)
+		}
+		for _, name := range wanted {
+			if !slices.Contains(profile.BuiltinCommands, name) {
+				t.Errorf("%s lists %q as a skill: %v", profile.Kind, name, profile.BuiltinCommands)
+			}
 		}
 	}
-	t.Fatalf("Claude skills are not advertised: %v", profile.Capabilities)
+	if len(seen) != len(controls) {
+		t.Fatalf("profiles seen=%v, want %d kinds", seen, len(controls))
+	}
 }
 
 func TestZcodeDBPathOverrides(t *testing.T) {

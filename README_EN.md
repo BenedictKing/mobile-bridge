@@ -25,9 +25,9 @@ Built-in support covers **Codex, Kimi, MiniMax mcode, Claude Code, DeepSeek Harn
 | Codex | Native App / CLI | Model and effort, native Skills, Plan, native Goal, Fast, editing and native branches | App chats retain their original desktop owner |
 | Kimi | ACP | Plan, slash-command Skills, managed Goal, account pool | No steering; one Skill per message |
 | MiniMax mcode | ACP | Dynamic model options, Plan, extension steering / Goal, account pool | No Skill picker |
-| Claude Code | ACP wrapper | Model and effort, Plan, steering, managed Goal | No Skill picker or account pool |
-| DeepSeek Harness | ACP wrapper | Model and effort, permissions, Plan, steering, managed Goal | No Skill picker or account pool |
-| ZCode | ACP wrapper | Dynamic model options, Plan, managed Goal, account pool and reset credits | No steering or Skill picker |
+| Claude Code | ACP wrapper | Model and effort, Plan, steering, slash-command Skills, managed Goal | No account pool |
+| DeepSeek Harness | ACP wrapper | Model and effort, permissions, Plan, steering, slash-command Skills, managed Goal | No account pool |
+| ZCode | ACP wrapper | Dynamic model options, Plan, slash-command Skills, managed Goal, account pool and reset credits | No steering |
 | OpenCode | Native CLI ACP | Model variants, Plan, slash-command Skills, managed Goal | No steering / Fast; one Skill per message |
 | WorkBuddy (CodeBuddy) | `codebuddy --acp` | New chats, managed Goal, account pool | Some model, Plan and branch capabilities remain unverified |
 | Custom acp-agent | `acp-agent` on PATH + user config file, or explicit `ACP_AGENT_BIN` / `ACP_AGENT_REVIEW_BIN` | Separate execution and review members | Roles use separate state directories; not recommended as team leads |
@@ -202,7 +202,7 @@ The switch is independent of chat notifications. Messages use current entries ra
 | Commands | Type `/` for commands: `/new [agent]` starts a chat with the current settings (a fresh lead in team mode); `/compress` (`/compact`) compacts the current context, native or gateway transcript; `/migrate <Agent>` (or the `/Agent` shorthand) migrates the session. Compression and migration accept a scope and follow-up instructions |
 | Local notifications | **Settings → Notifications & results** can raise on-device browser/Android notifications for pending requests and finished turns, independently of Bark/ntfy; delivery still depends on the app or browser process staying alive |
 | Jump to a message | Open **User messages** in a long chat and tap one to scroll back to that question |
-| Model and Skills | Choose model/reasoning effort, toggle Fast for eligible official accounts, or send Skills: Codex reads installed skills from the chat's host (up to 8 per message); Kimi lists the skills the agent advertises, one per message |
+| Model and Skills | Choose model/reasoning effort, toggle Fast for eligible official accounts, or send Skills: Codex reads installed skills from the chat's host (up to 8 per message); Kimi, Claude Code, DeepSeek and ZCode list the skills the agent advertises, minus its own control commands such as model and config, one per message; OpenCode lists every advertised command |
 | ACP account pools | Per-agent tabs for Kimi / ZCode / MiniMax / WorkBuddy: add or re-login accounts in the panel (device flow / QR / OAuth), capture the current local login, delete snapshots, view window quotas and switch manually; when a window limit (such as Kimi's 5-hour window) runs out, switch to an available account and resume the interrupted session (ZCode spends a reset card first); can be disabled per agent; Codex is shown read-only |
 | Plan and Goal modes | Start a plan, native goal or gateway-managed ACP goal from the composer; implement or revise a completed plan in the browser, with plan version history, line-level diffs, selection quotes and structured annotations |
 | Independent authentication | Username/password or explicit passwordless mode |
