@@ -263,7 +263,8 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 	if attempt < firstAttempt {
 		attempt = firstAttempt
 	}
-	if stopOutcomeFreshSubmission(task.Outcome) {
+	parkedRedispatch := stopOutcomeFreshSubmission(task.Outcome)
+	if parkedRedispatch {
 		attempt++
 	}
 	submissionID := TaskSubmissionID(run.TeamID, run.ID, task.ID, attempt)
@@ -291,6 +292,9 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 	err := s.commitRun(run.ID, func(fresh *Run) ([]*Event, bool) {
 		applied = false // 版本冲突重试会在新副本上重跑：以最后一次复查为准
 		boundThreadID = ""
+		if runHaltsDispatch(fresh.Status) {
+			return nil, false // 锁外慢 I/O 期间 Run 被暂停或停靠：放弃本轮
+		}
 		current := findTaskIn(fresh, taskID)
 		if current == nil || (current.Status != TaskPlanned && current.Status != TaskReady) {
 			return nil, false
@@ -301,6 +305,9 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		current.DispatchSessionID = providerSessionID
 		current.InputHash = inputHash
 		current.Attempt = attempt
+		if parkedRedispatch {
+			current.ParkedRedispatches++ // 停靠重飞不占受限重试预算（runner settleTaskFailure）
+		}
 		current.Outcome = "" // 新 attempt 无失败分类（停靠重飞在此清 Outcome）
 		// 派发全文随快照落盘（遗留④）：收养/超时/取消路径复用存量文本，
 		// 策略或上下文合成的后续变更不再让在途任务的 matchTurn 漂移。
@@ -374,6 +381,9 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		}
 		if current.ReviewRole != "" {
 			event.Payload["reviewRole"] = current.ReviewRole
+		}
+		if current.ParkedRedispatches != 0 {
+			event.Payload["parkedRedispatches"] = jsoncompat.Num(current.ParkedRedispatches)
 		}
 		if composed.context.Truncated {
 			event.Payload["contextTruncated"] = true

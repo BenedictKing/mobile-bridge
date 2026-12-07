@@ -471,15 +471,19 @@ type Task struct {
 	Attachments             []string `json:"attachments,omitempty"`
 	InputHash               string   `json:"inputHash"`
 	Attempt                 int      `json:"attempt"`
-	SiteID                  string   `json:"siteId,omitempty"`
-	Ordinal                 int      `json:"ordinal,omitempty"`
-	DependsOn               []string `json:"dependsOn,omitempty"`
-	BroadcastGroup          string   `json:"broadcastGroup,omitempty"`
-	WorkspaceMode           string   `json:"workspaceMode,omitempty"`
-	WorkspaceID             string   `json:"workspaceId,omitempty"`
-	BaseRevision            string   `json:"baseRevision,omitempty"`
-	WriteLock               string   `json:"writeLock,omitempty"`
-	Review                  *bool    `json:"review,omitempty"`
+	// ParkedRedispatches 统计停靠任务（额度/认证/配置/成员停用/工作区不可解析）
+	// 经 resume 重派时为换新 submissionID 递增的 attempt 次数。它们不是失败重试，
+	// 受限重试预算按 Attempt-ParkedRedispatches 计算。
+	ParkedRedispatches int      `json:"parkedRedispatches,omitempty"`
+	SiteID             string   `json:"siteId,omitempty"`
+	Ordinal            int      `json:"ordinal,omitempty"`
+	DependsOn          []string `json:"dependsOn,omitempty"`
+	BroadcastGroup     string   `json:"broadcastGroup,omitempty"`
+	WorkspaceMode      string   `json:"workspaceMode,omitempty"`
+	WorkspaceID        string   `json:"workspaceId,omitempty"`
+	BaseRevision       string   `json:"baseRevision,omitempty"`
+	WriteLock          string   `json:"writeLock,omitempty"`
+	Review             *bool    `json:"review,omitempty"`
 	// ReviewRole 是未显式声明 review 的任务在派发时固化的审查身份（"review"/"execution"）：
 	// 缺省口径「默认评审成员承担的任务即审查」只在派发时按当时的评审成员判定一次，
 	// 之后更换或停用评审成员不再改写历史审查的身份。不参与输入哈希。
@@ -709,7 +713,7 @@ var verifyResultKnownFields = map[string]bool{
 var taskKnownFields = map[string]bool{
 	"workflowId": true, "goalFeedback": true,
 	"id": true, "memberId": true, "prompt": true, "phase": true, "issueClassificationOnly": true, "attachments": true, "inputHash": true,
-	"attempt": true, "siteId": true, "ordinal": true, "dependsOn": true,
+	"attempt": true, "parkedRedispatches": true, "siteId": true, "ordinal": true, "dependsOn": true,
 	"broadcastGroup": true, "workspaceMode": true, "workspaceId": true,
 	"baseRevision": true, "writeLock": true, "review": true, "reviewRole": true,
 	"status": true, "submissionId": true, "executionThreadId": true, "executionContext": true,
@@ -1160,6 +1164,9 @@ func (t *Task) jsonObject() *jsoncompat.Object {
 	}
 	object.Set("inputHash", t.InputHash)
 	object.Set("attempt", jsoncompat.Num(t.Attempt))
+	if t.ParkedRedispatches != 0 {
+		object.Set("parkedRedispatches", jsoncompat.Num(t.ParkedRedispatches))
+	}
 	if t.SiteID != "" {
 		object.Set("siteId", t.SiteID)
 	}

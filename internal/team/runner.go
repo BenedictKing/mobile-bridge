@@ -1606,8 +1606,10 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 	}()
 	// (1) 取消窗口一：获槽后先复查（等待期间状态可能已变）。
+	//     Run 在等待期间被暂停、停靠或进入闸门/终局同样放弃：任务保持
+	//     planned/ready，resume 后由循环重新派发。
 	run := s.store.Run(runID)
-	if run == nil {
+	if run == nil || runHaltsDispatch(run.Status) {
 		return
 	}
 	task := findTaskIn(run, taskID)
@@ -2337,7 +2339,15 @@ func (s *Service) taskTimeoutExpired(state *runState, dispatch *taskDispatch, ta
 		state.mu.Unlock()
 		return false
 	}
-	open := hasOpenQuestion(s.store.Run(state.runID), dispatch.taskID)
+	run := s.store.Run(state.runID)
+	if run != nil && run.Status == RunPaused {
+		// 暂停冻结任务超时（与 run 超时、stall 同调）：软停期间不烧任务时钟，
+		// 重臂后 resume 从当前时刻重新起算，与 run deadline 的重臂语义一致。
+		state.dispatchedAt[dispatch.taskID] = time.Now()
+		state.mu.Unlock()
+		return false
+	}
+	open := hasOpenQuestion(run, dispatch.taskID)
 	state.mu.Unlock()
 	if !open {
 		return true
@@ -3387,7 +3397,7 @@ func (s *Service) settleTaskFailure(state *runState, dispatch *taskDispatch, pol
 }
 
 // retryOrFailTask 处理可重试失败（rate_limited/transient，§6.3 受限重试）：
-// 预算内（task.Attempt < firstAttempt+MaxTaskRetries）单次 commitRun 落
+// 预算内（task.Attempt-ParkedRedispatches < firstAttempt+MaxTaskRetries）单次 commitRun 落
 // task_failed 事实（payload 携带 outcome 与失败 attempt）+ task_retry_scheduled
 // 重臂事件 + attempt+1 回 ready（清 submissionId/inputHash/error——重派按新
 // attempt 派生全新 submissionID，幂等键 attempt 递增）；预算耗尽按确定性
@@ -3420,7 +3430,8 @@ func (s *Service) retryOrFailTask(state *runState, dispatch *taskDispatch, polic
 			"outcome": outcome,
 			"attempt": jsoncompat.Num(failedAttempt),
 		}
-		if task.Attempt >= firstAttempt+budget {
+		// 停靠重派占用的 attempt 不是失败重试：扣除后再比预算（N17）。
+		if task.Attempt-task.ParkedRedispatches >= firstAttempt+budget {
 			// 预算耗尽：确定性失败收场（Outcome 保留分类值供审计）。
 			task.Status = TaskFailed
 			task.StopReason = ""
@@ -4576,6 +4587,17 @@ func runStatusEvent(status string) string {
 		return EventRunOutcomeUnknown
 	}
 	return ""
+}
+
+// runHaltsDispatch 报告 Run 处于不得新派任务的状态：暂停、停靠、验证闸门或
+// 终局。调度循环在这些状态下不派发；已进入派发池的任务在获槽复查与记账时按
+// 同一判定放弃，不能借在途派发绕过暂停或停靠。
+func runHaltsDispatch(status string) bool {
+	switch status {
+	case RunPaused, RunWaitingInput, RunReducing:
+		return true
+	}
+	return terminalRun(status)
 }
 
 func terminalRun(status string) bool {

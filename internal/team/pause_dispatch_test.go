@@ -1,0 +1,132 @@
+package team
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+// 暂停与停靠后的派发、超时与重试预算（N17/N18/N28）。
+
+// 停靠任务经 resume 重派换新 attempt，但这不是失败重试：之后的一次瞬断
+// 仍在受限重试预算内（MaxTaskRetries=1），不会直接 failed。
+func TestParkedRedispatchDoesNotConsumeRetryBudget(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := h.createRun(t, ModeSingle, nil)
+	firstSub, sentText := h.waitForSubmission(t, "s-lead", "lead 任务")
+	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/tmp/lead",
+		turnFailedView(sentText, "账户额度不足，请充值后重试")))
+	h.queue.setStatus("s-lead", firstSub, SubStatusAccepted, "")
+	waitFor(t, "run 停靠", func() bool { return h.store.Run(run.ID).Status == RunWaitingInput })
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatalf("resume 失败: %v", err)
+	}
+	var secondSub string
+	waitFor(t, "停靠任务重派", func() bool {
+		entries := h.queue.entriesFor("s-lead")
+		if len(entries) >= 2 {
+			secondSub = entries[1].submissionID
+			return true
+		}
+		return false
+	})
+	if task := h.taskOf(run.ID, "lead"); task.Attempt != 2 || task.ParkedRedispatches != 1 {
+		t.Fatalf("停靠重派应记 attempt=2、parkedRedispatches=1: %+v", task)
+	}
+	dispatches := aimdEventOf(t, h.journal, run.ID, EventTaskDispatching)
+	if last := dispatches[len(dispatches)-1]; last["parkedRedispatches"] != json.Number("1") {
+		t.Fatalf("派发事实应携带 parkedRedispatches 供 journal 重建: %+v", last)
+	}
+	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/tmp/lead",
+		turnFailedView(sentText, "connection reset by peer")))
+	h.queue.setStatus("s-lead", secondSub, SubStatusAccepted, "")
+	waitFor(t, "瞬断进入受限重试", func() bool {
+		task := h.taskOf(run.ID, "lead")
+		return task.Status == TaskFailed || task.Attempt == 3
+	})
+	if task := h.taskOf(run.ID, "lead"); task.Status == TaskFailed {
+		t.Fatalf("停靠重派不应占用重试预算，瞬断应重试而非失败: %+v", task)
+	}
+}
+
+// 暂停期间在途任务的超时不计时；resume 后从当前时刻重新起算。
+func TestPauseFreezesTaskTimeout(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.team.Policy.TaskTimeoutSecs = 1
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	run := h.createRun(t, ModeSingle, nil)
+	submissionID, sentText := h.waitForSubmission(t, "s-lead", "lead 任务")
+	h.service.cancelAgentTurn = func(Session, string, TeamSubmission) bool { return true }
+	h.queue.setStatus("s-lead", submissionID, SubStatusAccepted, "")
+	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/tmp/lead", turnInProgress(sentText)))
+	waitFor(t, "任务 running", func() bool { return h.taskOf(run.ID, "lead").Status == TaskRunning })
+	if _, err := h.service.Pause(run.ID); err != nil {
+		t.Fatalf("pause 失败: %v", err)
+	}
+	if waitForSoft(1500*time.Millisecond, "暂停期间任务超时", func() bool {
+		return h.taskOf(run.ID, "lead").Status == TaskFailed
+	}) {
+		t.Fatal("暂停期间任务超时不得触发")
+	}
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatalf("resume 失败: %v", err)
+	}
+	if waitForSoft(300*time.Millisecond, "resume 后立即超时", func() bool {
+		return h.taskOf(run.ID, "lead").Status == TaskFailed
+	}) {
+		t.Fatal("resume 后任务超时应从当前时刻重新起算")
+	}
+	waitFor(t, "resume 后照常超时", func() bool { return h.taskOf(run.ID, "lead").Status == TaskFailed })
+}
+
+// 已进入派发池、停在锁外慢 I/O 的任务：期间 Run 被暂停，记账复查放弃派发，
+// 任务保持未派发；resume 后由循环恰好派发一次。
+func TestPauseDuringDispatchWindowAbandonsDispatch(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.resolver.setSession("s-lead", newFakeSession("s-lead", "/tmp/lead"))
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	h.service.Admission = admissionHook(func(task *Task, member *TeamMember, session Session) bool {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return true
+	})
+	run := h.createRun(t, ModeSingle, nil)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("派发 worker 未到达准入缝")
+	}
+	if _, err := h.service.Pause(run.ID); err != nil {
+		t.Fatalf("pause 失败: %v", err)
+	}
+	close(release)
+	waitFor(t, "派发 worker 收尾", func() bool {
+		h.service.mu.Lock()
+		state := h.service.runs[run.ID]
+		h.service.mu.Unlock()
+		if state == nil {
+			return false
+		}
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return !state.pendingDispatch["lead"]
+	})
+	if entries := h.queue.entriesFor("s-lead"); len(entries) != 0 {
+		t.Fatalf("暂停后不应入队: %+v", entries)
+	}
+	if task := h.taskOf(run.ID, "lead"); task.Status != TaskPlanned && task.Status != TaskReady {
+		t.Fatalf("任务应保持未派发: %+v", task)
+	}
+	if _, err := h.service.Resume(run.ID); err != nil {
+		t.Fatalf("resume 失败: %v", err)
+	}
+	h.waitForSubmission(t, "s-lead", "resume 后派发")
+	if entries := h.queue.entriesFor("s-lead"); len(entries) != 1 {
+		t.Fatalf("resume 后应恰好派发一次: %+v", entries)
+	}
+}

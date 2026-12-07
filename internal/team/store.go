@@ -1003,6 +1003,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 		if attempt := payloadInt(event.Payload, "attempt"); attempt > 0 {
 			task.Attempt = attempt
 		}
+		if parked := payloadInt(event.Payload, "parkedRedispatches"); parked > 0 {
+			task.ParkedRedispatches = parked
+		}
 	case EventTaskRunning:
 		task.Status = TaskRunning
 	case EventTaskCompleted, EventTaskFailed:
