@@ -285,6 +285,31 @@ func (b *Bridge) Activity(ids []string) []*jsoncompat.Object {
 	return rows
 }
 
+// PendingChatRequests returns only live, already-followed threads. It never
+// probes another owner or reconnects a thread during activity polling.
+func (b *Bridge) PendingChatRequests() []*jsoncompat.Object {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var rows []*jsoncompat.Object
+	for id, session := range b.sessions {
+		state, _ := session.State.(*jsoncompat.Object)
+		if state == nil || !session.Connected {
+			continue
+		}
+		requests := model.PendingRequests(state)
+		if len(requests.Items) == 0 {
+			continue
+		}
+		row := jsoncompat.NewObject()
+		row.Set("id", id)
+		row.Set("host", b.Host)
+		row.Set("title", state.MustGet("title"))
+		row.Set("requests", requests)
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func (b *Bridge) Wait(id string, timeout time.Duration) *Session {
 	b.mu.Lock()
 	session := b.sessions[id]

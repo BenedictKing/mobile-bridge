@@ -133,6 +133,12 @@ func (m *memStore) Runs() []*Run {
 	return runs
 }
 
+func (m *memStore) RunsWithPendingRequests() []*Run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return runsWithPendingRequests(m.runsOrder, m.runs)
+}
+
 func (m *memStore) RunsByTeam(teamID string) []*Run {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -3345,8 +3345,7 @@ func teamActionsAwaitingApproval(teamRow *team.Team, run *team.Run) int {
 	count := 0
 	for i := range run.PendingActions {
 		action := &run.PendingActions[i]
-		if action.Status == team.ActionStatusProposed && !action.Approved &&
-			(action.Type == team.ActionTypeDelegate || action.Type == team.ActionTypeRequestContext) {
+		if team.ActionAwaitsApproval(*action) {
 			count++
 		}
 	}

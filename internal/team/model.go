@@ -603,6 +603,12 @@ type Action struct {
 	Approved bool `json:"approved,omitempty"`
 }
 
+// ActionAwaitsApproval reports proposals that need approval with auto-dispatch off.
+func ActionAwaitsApproval(action Action) bool {
+	return action.Status == ActionStatusProposed && !action.Approved &&
+		(action.Type == ActionTypeDelegate || action.Type == ActionTypeRequestContext)
+}
+
 // Action 状态取值（§5.2/§12 阶段三）：proposed 已入账待执行；executed 已由
 // 执行流落地（task_planned/task_forwarded 携带 actionKey）；rejected 被执行
 // 流拒绝（Reason 说明原因）。

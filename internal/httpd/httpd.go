@@ -497,6 +497,7 @@ var staticRoutes = map[string]staticRoute{
 	"/shell-command.js":           {"shell-command.js", "text/javascript; charset=utf-8"},
 	"/i18n.js":                    {"i18n.js", "text/javascript; charset=utf-8"},
 	"/icons.js":                   {"icons.js", "text/javascript; charset=utf-8"},
+	"/pending-inbox.js":           {"pending-inbox.js", "text/javascript; charset=utf-8"},
 	"/app.js":                     {"app.js", "text/javascript; charset=utf-8"},
 	"/lazy.js":                    {"lazy.js", "text/javascript; charset=utf-8"},
 	"/pending-commands.js":        {"pending-commands.js", "text/javascript; charset=utf-8"},
@@ -938,6 +939,9 @@ func (h *handler) handleMethod(write bool) {
 		}
 		result := jsoncompat.NewObject()
 		result.Set("sessions", rows)
+		if body.MustGet("includePendingInbox") == true {
+			result.Set("pendingInbox", h.server.pendingInbox())
+		}
 		if discovery := h.server.discovery; discovery != nil {
 			discovery.touch()
 			result.Set("listRevision", discovery.Revision())

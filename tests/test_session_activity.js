@@ -33,7 +33,7 @@ function loadRender(){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const elStart=source.indexOf('function el('),elEnd=source.indexOf('\n',elStart);
   const keyStart=source.indexOf('function chatKey('),keyEnd=source.indexOf('\n',keyStart);
-  const start=source.indexOf('function renderActivity()'),end=source.indexOf('async function refreshActivity',start);
+  const start=source.indexOf('function renderActivity()'),end=source.indexOf('const pendingInbox=',start);
   const chat=row('session',{id:'chat-1',host:'local'},'最近聊天');
   const team=row('session default-team',{project:'codex|/work'},'项目团队');
   const context={

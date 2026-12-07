@@ -560,3 +560,20 @@
 /* Swarm 证据在窄屏保留换行，避免命令和内容身份撑开页面。 */
 .team-swarm-panel pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .team-swarm-panel{min-width:0;overflow-wrap:anywhere}
+
+.pending-inbox-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.pending-inbox-count{display:inline-grid;place-items:center;min-width:18px;min-height:18px;padding:0 4px;border-radius:999px;background:var(--accent);color:var(--page);font-size:11px;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
+.pending-inbox-dialog{width:min(480px,calc(100vw - 32px));max-height:min(75dvh,620px);overflow:auto}
+.pending-inbox-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.pending-inbox-head h2{margin:0}
+.pending-inbox-status:empty{display:none}
+.pending-inbox-items{list-style:none;margin:0;padding:0}
+.pending-inbox-item+.pending-inbox-item{border-top:1px solid var(--line)}
+.pending-inbox-row{width:100%;min-height:44px;display:grid;gap:4px;padding:12px 8px;border:0;border-radius:var(--r-sm);text-align:start;background:transparent;color:inherit}
+.pending-inbox-row:hover{background:var(--active)}
+.pending-inbox-row:focus-visible{outline-offset:-2px}
+.pending-inbox-lead{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.pending-inbox-source,.pending-inbox-summary,.pending-inbox-meta{min-width:0;overflow-wrap:anywhere}
+.pending-inbox-kind,.pending-inbox-meta{color:var(--muted);font-size:12px}
+.pending-inbox-kind{flex:none}
+#approvals [data-request]:focus,#team-run :is([data-question-id],[data-action-key]):focus{outline:2px solid var(--accent);outline-offset:2px}

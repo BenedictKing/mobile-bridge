@@ -193,14 +193,17 @@ func questionEntry(entry *jsoncompat.Object) memberRequest {
 	return request
 }
 
-// QuestionSessionID 返回问题来源任务实际运行的成员会话（执行线程会话优先，
-// 回落成员原会话），供界面「打开成员会话」直达；解析不到返回空串。
-func QuestionSessionID(team *Team, run *Run, taskID string) string {
+// QuestionSession 返回来源成员的 Agent 类型和回答投递所用的执行会话。
+func QuestionSession(team *Team, run *Run, taskID string) (agent, sessionID string) {
 	task := findTaskIn(run, taskID)
 	if task == nil {
-		return ""
+		return "", ""
 	}
-	return taskProviderSessionID(run, task, memberOf(team, task.MemberID))
+	member := memberOf(team, task.MemberID)
+	if member != nil {
+		agent = member.AgentKind
+	}
+	return agent, taskProviderSessionID(run, task, member)
 }
 
 // memberRequest 是会话请求卡提取出的问题形态（kind 为空表示不登记）。

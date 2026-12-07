@@ -5,6 +5,7 @@
 const T=window.demoText;
 const ids=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333'];
 const teamId='website-team',runId='run-2417';
+const runPath='/api/teams/'+teamId+'/runs/'+runId;
 const now=Date.now();
 const projects=[
  {key:'local|website',name:'website',cwd:'/projects/website',host:'local'},
@@ -19,12 +20,16 @@ const agents=[{kind:'claude',label:'Claude'},{kind:'kimi',label:'Kimi'},{kind:'z
 const approval={id:'req-771',method:'item/commandExecution/requestApproval',supported:true,recommend:'accept',
  params:{command:'git push origin main',cwd:'/projects/website',reason:T('推送这次改版提交到远端仓库','Push this revision to the remote repository')},
  assessment:{source:'jev',riskLabel:'elevated',confidence:0.82,reversible:0.94,reason:'recommend_review',negativeSum:0.63,threshold:0.6}};
+const checkInput={id:'req-ops',method:'acp/requestInput',supported:true,
+ params:{message:T('下一次巡检要用哪个环境？','Which environment should the next check use?'),
+  schema:{type:'object',required:['environment'],properties:{environment:{type:'string',title:T('环境','Environment'),
+   oneOf:[{const:'test',title:T('测试环境','Test')},{const:'staging',title:T('预发布环境','Staging')}]}}}}};
 const modelFor=agent=>agent==='claude'?{model:'claude-sonnet-4-6',provider:'anthropic'}:agent==='kimi'?{model:'kimi-k2',provider:'moonshot'}:{model:'gpt-6.1-sol',provider:'openai'};
 const baseMeta=(session,status='idle')=>({connected:true,status,agent:session.agent,...modelFor(session.agent),effort:'high',permissionMode:'ask',serviceTier:'default',collaborationMode:'default',historyComplete:true,readOnly:false,title:session.title,host:session.host,hostLabel:session.hostLabel,cwd:session.cwd,projectName:session.projectName,projectKey:session.projectKey,capabilities:['permissions','plan','goal','queue','skills'],agents,usage:{used:73400,size:200000,stale:false}});
 const meta=new Map([
  [ids[0],{...baseMeta(sessions[0],'active'),requests:[],submissions:[]}],
  [ids[1],{...baseMeta(sessions[1]),requests:[approval],submissions:[{id:'sub-1',text:T('提交前把差异贴给我看一下。','Show me the diff before you commit.'),mode:'queue',status:'queued'}]}],
- [ids[2],{...baseMeta(sessions[2]),requests:[],submissions:[]}]
+ [ids[2],{...baseMeta(sessions[2]),requests:[checkInput],submissions:[]}]
 ]);
 let sequence=1;
 const unread=new Set(ids);
@@ -62,6 +67,8 @@ const run={id:runId,teamId,goal:T('按评审意见完成首页改版并提交','
   {id:'t3',memberId:'builder',status:'planned',dependsOn:['t2'],prompt:T('按评审意见修订并补测试','Apply review feedback and add tests'),instructionsHead:T('按评审意见修订','Apply review feedback')}
  ],
  threads:[{id:'th-1',memberId:'lead',agentKind:'codex',providerSessionId:ids[0]},{id:'th-2',memberId:'builder',agentKind:'kimi',providerSessionId:ids[2]},{id:'th-3',memberId:'reviewer',agentKind:'claude',providerSessionId:ids[1]}],
+ pendingQuestions:[{questionId:'t2:'+approval.id,taskId:'t2',version:1,kind:'permission',status:'open',
+  summary:approval.params.reason,detail:approval.params.command,options:[{id:'accept',label:T('本次允许','Allow once')},{id:'decline',label:T('拒绝','Deny')}]}],
  createdAt:now-9*60000,updatedAt:now-30000};
 const accountsData={accounts:[
   {id:'official',name:T('工作账号','Work account'),kind:'chatgpt',email:'work@example.com',planType:'Plus',details:{usage:{status:'ready',checkedAt:now/1000,limits:[{name:'Codex',windows:[{windowDurationMins:300,remainingPercent:78},{windowDurationMins:10080,remainingPercent:61}]}],resetCredits:{availableCount:2,credits:null}}}},
@@ -99,12 +106,31 @@ window.fetch=async(input,options={})=>{
  if(p==='/api/sessions')return response({sessions:sessions.filter(session=>session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
  if(p==='/api/activity'){
   if(body.visible)unread.delete(body.visible.replace(/^local\|/,''));
-  return response({sessions:sessions.map(session=>({...session,status:'idle',connected:true,turnId:'turn-'+session.id,turnStatus:'completed',pending:unread.has(session.id)}))});
+  const result={sessions:sessions.map(session=>({...session,status:'idle',connected:true,
+   turnId:'turn-'+session.id,turnStatus:'completed',pending:unread.has(session.id),pendingRequests:meta.get(session.id)?.requests.length||0}))};
+  if(body.includePendingInbox){
+   result.pendingInbox=sessions.flatMap(session=>(meta.get(session.id)?.requests||[]).map(request=>{
+    const row={agent:session.agent,host:session.host,sessionId:session.id,requestId:request.id,
+     title:session.title,kind:request===checkInput?'input':'permission',summary:request.params.message||request.params.reason};
+    const question=run.pendingQuestions.find(question=>question.questionId==='t2:'+request.id&&question.status==='open');
+    if(session.id===ids[1]&&question)Object.assign(row,{teamId,runId,teamName:team.name,title:run.goal,questionId:question.questionId});
+    return row;
+   }));
+  }
+  return response(result);
  }
  if(p==='/api/teams')return response({teams:[team]});
  if(p==='/api/teams/'+teamId)return response(team);
  if(p==='/api/teams/'+teamId+'/runs')return response({runs:[{id:run.id,status:run.status,createdAt:run.createdAt}]});
- if(p==='/api/teams/'+teamId+'/runs/'+run.id)return response(run);
+ if(p===runPath)return response(run);
+ if(p===runPath+'/graph'||p===runPath+'/stats')return response({},404);
+ if(p===runPath+'/decision'&&options.method==='POST'){
+  const question=run.pendingQuestions.find(question=>question.questionId===body.questionId&&question.status==='open');
+  if(!question)return unsupported();
+  question.status='answered';
+  meta.get(ids[1]).requests=[];
+  return response({ok:true});
+ }
  if(p==='/api/teams/'+teamId+'/inputs')return response({inputs:[]});
  if(p==='/api/teams/workspaces')return response({workspaces:[]});
  if(p==='/api/accounts')return response(await window.fixtureAccountRequest({action:'list'}));

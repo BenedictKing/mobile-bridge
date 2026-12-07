@@ -149,12 +149,31 @@ function renderActivity(){for(const button of document.querySelectorAll('.sessio
   button.querySelector('.session-activity-label')?.remove();button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
   if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-hidden','true');const label=el('span','session-activity-label',t(indicator.label));button.querySelector('strong').prepend(label,dot);}
 }}
+const pendingInbox=BridgePendingInbox.create({
+  button:$('pending-inbox-button'),badge:$('pending-inbox-count'),dialog:$('pending-inbox-dialog'),
+  list:$('pending-inbox-items'),status:$('pending-inbox-status'),retry:$('pending-inbox-retry'),
+  refresh:refreshActivity,open:openPendingInboxRow
+});
+async function openPendingInboxRow(row){
+  $('pending-inbox-dialog').close();
+  if(row.runId){
+    await openTeamRun(row.teamId,row.runId,false,'',row);
+    return;
+  }
+  if(await openChat(row.sessionId,row.host)&&state){
+    if(!BridgePendingInbox.reveal($('approvals'),'request',row.requestId)){
+      toast('该请求已处理或撤回');
+      refreshActivity();
+    }
+  }
+}
 async function refreshActivity(){
   // 后台标签页默认省流；本设备系统通知开启时仍需轮询才能发现待确认与完成。
   if(activityBusy||$('app').hidden||(document.hidden&&!window.localNotify?.enabled))return;activityBusy=true;
   const hosts={};for(const row of listRows)(hosts[row.host]??=[]).push(row.id);
-  try{const result=await api('/api/activity',{hosts,visible:visibleChat()});
+  try{const result=await api('/api/activity',{hosts,visible:visibleChat(),includePendingInbox:true});
     if(!$('app').hidden){
+      pendingInbox.received(result.pendingInbox);
       // 定时发现的列表版本变化（Agent 侧新开、重命名或删除会话）时自动重载列表；
       // 首次见到的版本只记录基线，不触发重载。空列表也继续轮询，好让第一个
       // 网页之外创建的会话被发现。
@@ -168,7 +187,7 @@ async function refreshActivity(){
         window.localNotify?.notify({key:event.key,title:event.kind==='requests'?t('需要你的确认'):event.kind==='completed'?t('运行完毕'):t('运行已结束'),body:chat?.title||t('Mobile / Bridge'),host:event.host,id:event.id});
       }
     }
-  }catch{}finally{activityBusy=false;}
+  }catch{pendingInbox.fail();}finally{activityBusy=false;}
 }
 setInterval(refreshActivity,5000);
 window.addEventListener('focus',refreshActivity);
@@ -200,7 +219,7 @@ function renderLoginStatus(status=loginStatus){
   $('login-attempts').textContent=loginStatus.blocked?t('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。'):failed?t('剩余尝试次数：')+loginStatus.attemptsRemaining+'/'+loginStatus.attemptLimit+t('；连续输错 5 次将封禁此 IP。'):'';
   $('login-button').disabled=loginStatus.blocked;
 }
-function showLogin(passwordless=false,status){rememberChatPosition();BridgeConnection.unauthenticated();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();accountPanel?.clear();chatTimeline?.dispose();chatTimeline=null;if(typeof teamDashboardPage!=='undefined'&&teamDashboardPage)teamDashboardPage.hidden=true;if(typeof teamsPanel!=='undefined')teamsPanel?.stopPolling();document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless;$('login-attempts').hidden=passwordless;renderLoginStatus(status);BridgeBootstrap?.ready();}
+function showLogin(passwordless=false,status){pendingInbox.reset();rememberChatPosition();BridgeConnection.unauthenticated();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();accountPanel?.clear();chatTimeline?.dispose();chatTimeline=null;if(typeof teamDashboardPage!=='undefined'&&teamDashboardPage)teamDashboardPage.hidden=true;if(typeof teamsPanel!=='undefined')teamsPanel?.stopPolling();document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless;$('login-attempts').hidden=passwordless;renderLoginStatus(status);BridgeBootstrap?.ready();}
 async function start(){
   const auth=await api('/api/auth');BridgeConnection.configure(auth);if(auth.instanceId)composerDrafts.configure(auth.instanceId);
   if(!auth.authenticated){showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;BridgeConnection.authenticated(csrf);await enter();
@@ -2326,7 +2345,7 @@ $('phone-language').value=BridgeI18n.language();
 $('phone-language').onchange=()=>{
   if(approvalBusy||creatingChat)return;
   const replies=[...$('approvals').querySelectorAll('input,textarea,select')].map(node=>({value:node.value,checked:node.checked}));
-  BridgeI18n.setLanguage($('phone-language').value);BridgeI18n.apply();accountPanel?.render();if(typeof accountsPanel!=="undefined")accountsPanel?.render();teamCanvas?.render();renderListMode();renderList();
+  BridgeI18n.setLanguage($('phone-language').value);BridgeI18n.apply();pendingInbox.render();accountPanel?.render();if(typeof accountsPanel!=="undefined")accountsPanel?.render();teamCanvas?.render();renderListMode();renderList();
   if(!$('new-chat-title').dataset.edited)$('new-chat-title').value=t('新聊天');
   renderLoginStatus();
   for(const id of ['login-error','send-error','model-error','skills-error','new-chat-error','notify-error','rename-error','toast'])$(id).textContent=t($(id).textContent);
@@ -2709,7 +2728,7 @@ function closeTeamRunView(){
   if($('chat').hidden)$('welcome').hidden=false;
   syncWorkspaceNavigation();
 }
-function openTeamRun(teamId,runId,fromRoute=false,taskId=''){
+function openTeamRun(teamId,runId,fromRoute=false,taskId='',pendingRow=null){
   if(!teamRunScreen)return;
   invalidatePendingChatOpen();
   loadGraphLayout();loadSwarmPanel();
@@ -2727,7 +2746,15 @@ function openTeamRun(teamId,runId,fromRoute=false,taskId=''){
   $('welcome').hidden=true;$('chat').hidden=true;$('team-run').hidden=false;
   $('app').classList.remove('team-open');$('app').classList.add('chat-open');
   syncWorkspaceNavigation();
-  teamRunScreen.openRun(teamId,runId).then(()=>{syncDocumentTitle();if(taskId)requestAnimationFrame(()=>teamRunScreen.revealTask(taskId));});
+  return teamRunScreen.openRun(teamId,runId).then(()=>{
+    if($('team-run').hidden||teamRunScreen.teamId!==teamId||teamRunScreen.runId!==runId)return;
+    syncDocumentTitle();
+    if(taskId)requestAnimationFrame(()=>teamRunScreen.revealTask(taskId));
+    if(pendingRow&&teamRunScreen.detail&&!teamRunScreen.revealPendingRequest(pendingRow)){
+      toast('该请求已处理或撤回');
+      refreshActivity();
+    }
+  });
 }
 /* 团队工作台独立使用 #teams 深链；Run 摘要只在工作台可见时 15s 轮询。 */
 if(teamsPanel){

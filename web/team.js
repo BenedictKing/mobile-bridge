@@ -2186,10 +2186,18 @@ class TeamRunScreen{
     clearTimeout(this.refetchTimer);this.refetchTimer=null;
     if(this.stopFn){this.stopFn();this.stopFn=null;}
   }
+  revealPendingRequest({questionId,actionKey}){
+    return questionId?BridgePendingInbox.reveal(this.root,'question-id',questionId)
+      :BridgePendingInbox.reveal(this.root,'action-key',actionKey);
+  }
   render(){
     const t=BridgeI18n.t,detail=this.detail;
     if(!detail)return;
     const root=this.root;
+    const active=document.activeElement;
+    const focusedRequest=active?.dataset;
+    // 阶段图、统计与实时帧会重建原卡；仅在用户仍停留在定位卡时恢复焦点。
+    const restorePendingFocus=(focusedRequest?.questionId||focusedRequest?.actionKey)&&root.contains(active);
     // 滚动位置保持：全量重建会新建滚动容器 .team-run-body，先把旧容器的
     // scrollTop 带过去——否则每个事件帧都把用户甩回顶部，运行中的 Run 页
     // 基本无法滚动阅读。
@@ -2288,6 +2296,7 @@ class TeamRunScreen{
     if(tasks.length)body.append(this.renderTaskGroups(tasks));
     root.append(body);
     body.scrollTop=scrollTop;
+    if(restorePendingFocus)this.revealPendingRequest(focusedRequest);
   }
   /* 合并验证事实：命令读 Run 声明的顶层 verifyCommand（string[]，阶段二遗留
    * 修复——detail.verify 是 VerifyResult（exitCode/outputHead/truncated），没有
@@ -2707,7 +2716,7 @@ class TeamRunScreen{
   }
   renderQuestionCard(question){
     const open=(question.status||'open')==='open';
-    return renderTeamQuestionCard(question,{state:open?this.questionEntry(question):null,
+    const card=renderTeamQuestionCard(question,{state:open?this.questionEntry(question):null,
       decide:response=>this.submitDecision(question,response),rerender:()=>this.render(),
       openSession:()=>{
         const task=this.findTask(question.taskId),member=task&&this.teamMember(task.memberId);
@@ -2715,6 +2724,8 @@ class TeamRunScreen{
         if(!sessionId)return;
         this.close();this.openChat&&this.openChat(sessionId,{teamId:this.teamId,runId:this.runId,taskId:task.id});
       }});
+    if(open)card.dataset.questionId=question.questionId;
+    return card;
   }
   submitDecision(question,response){
     const state=this.questionEntry(question);
@@ -2784,6 +2795,7 @@ class TeamRunScreen{
       if(action.approved)card.append(this.node('p',t('已批准，等待执行。'),'muted'));
       else if(TEAM_TERMINAL_RUN_STATUSES.has(this.detail?.status))card.append(this.node('p',t('Run 已结束，未执行的提议已作废。'),'muted'));
       else{
+        card.dataset.actionKey=action.actionKey;
         const decide=this.node('div',undefined,'task-actions team-action-decision');
         const approve=this.button(t('批准执行'),()=>this.postAction('actions',{actionKey:action.actionKey,decision:'approve'}));
         approve.className='primary';approve.disabled=this.actionBusy;

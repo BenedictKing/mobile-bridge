@@ -454,7 +454,7 @@ func (h *handler) teamIssueProject(issue *team.Issue, includeDelivery bool) *jso
 		for i := range viewRun.PendingQuestions {
 			if question := viewRun.PendingQuestions[i]; question.Status == team.QuestionStatusOpen {
 				entry := goalObject(question).(*jsoncompat.Object)
-				if sessionID := team.QuestionSessionID(teamRow, latestRun, question.TaskID); sessionID != "" {
+				if _, sessionID := team.QuestionSession(teamRow, latestRun, question.TaskID); sessionID != "" {
 					entry.Set("sessionId", sessionID)
 				}
 				questions.Items = append(questions.Items, entry)
