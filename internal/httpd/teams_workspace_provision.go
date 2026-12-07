@@ -79,3 +79,21 @@ func (r *TeamWorkspaceRegistry) Provision(run *team.Run, task *team.Task, baseCw
 	}
 	return path, nil
 }
+
+// Cleanup 在注册表互斥下删除 worktree，并在成功后反注册：登记项不删，同一
+// workspaceId 之后再供给会被当成「已登记但不可用」拒绝。分支 team/<id>
+// 保留，再次供给检出该分支，已提交的产出不丢。删除失败（脏区、分离 HEAD）
+// 时登记项原样保留。
+func (r *TeamWorkspaceRegistry) Cleanup(workspaceID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.teamWorkspaceAdapter.Cleanup(workspaceID); err != nil {
+		return err
+	}
+	entries, err := loadTeamWorkspaceRegistry(r.registryPath)
+	if err != nil {
+		return err
+	}
+	delete(entries, workspaceID)
+	return saveTeamWorkspaceRegistry(r.registryPath, entries)
+}

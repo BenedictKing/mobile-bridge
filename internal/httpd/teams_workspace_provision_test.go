@@ -75,3 +75,50 @@ func TestWorkspaceProvisionCreatesReusesAndNeverOverwrites(t *testing.T) {
 		t.Fatal("目录被占用且非 worktree 时必须拒绝，不得覆盖")
 	}
 }
+
+// 清理后反注册：同一 workspaceId 可以再次供给，并检出原分支上已提交的产出。
+func TestWorkspaceCleanupUnregistersSoSameIDCanProvisionAgain(t *testing.T) {
+	main, _ := newGitWorktreeFixture(t, "seed")
+	registry := NewTeamWorkspaceRegistry(filepath.Join(t.TempDir(), "team-workspaces.json"))
+	run := &team.Run{ID: "run-auto", TeamID: "team-1"}
+	task := &team.Task{ID: "impl", WorkspaceMode: team.WorkspaceIsolatedWorktree, WorkspaceID: "auto-impl"}
+	path, err := registry.Provision(run, task, main)
+	if err != nil {
+		t.Fatalf("自动供给失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "work.txt"), []byte("result"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "work.txt"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "work"}} {
+		if _, err := gitWorkspaceOutput(path, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := registry.Cleanup("auto-impl"); err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	entries, err := loadTeamWorkspaceRegistry(registry.registryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := entries["auto-impl"]; ok {
+		t.Fatal("清理成功后登记项应删除")
+	}
+	again, err := registry.Provision(run, task, main)
+	if err != nil {
+		t.Fatalf("清理后同一工作区应能再次供给: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(again, "work.txt")); err != nil {
+		t.Fatal("再次供给应检出原分支上已提交的产出")
+	}
+	// 删除失败时登记项保留。
+	if err := os.WriteFile(filepath.Join(again, "dirty.txt"), []byte("dirty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Cleanup("auto-impl"); err == nil {
+		t.Fatal("脏工作区清理应失败")
+	}
+	if entries, _ := loadTeamWorkspaceRegistry(registry.registryPath); entries["auto-impl"].Path == "" {
+		t.Fatal("清理失败时登记项应保留")
+	}
+}
