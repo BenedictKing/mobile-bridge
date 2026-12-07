@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {createLazyLoader}=require('../web/lazy.js');
 
-function harness(manifest={},failures=[]){
+function harness(manifest={},failures=[],fetchImpl){
   const requests=[],nodes=[];
   const document={
     getElementById:id=>id==='bridge-assets'?{textContent:JSON.stringify(manifest)}:null,
@@ -18,7 +18,7 @@ function harness(manifest={},failures=[]){
       });
     }},
   };
-  return {loader:createLazyLoader(document),requests,nodes};
+  return {loader:createLazyLoader(document,fetchImpl),requests,nodes};
 }
 
 test('lazy groups do not request assets until their entry is used',async()=>{
@@ -79,6 +79,29 @@ test('a failed final resource retries without downloading successful dependencie
   await loader.load('markdown');
   assert.equal(requests.filter(path=>path==='/markdown.js').length,2);
   assert.equal(requests.filter(path=>path==='/vendor/katex/katex.min.js').length,1);
+});
+
+function indexWith(manifest){
+  const html=`<script id="bridge-assets" type="application/json">${JSON.stringify(manifest)}</script>`;
+  return async()=>({ok:true,text:async()=>html});
+}
+
+test('a hashed asset missing after a gateway upgrade asks for a page refresh',async()=>{
+  const canvas='/team-canvas.js',stale={[canvas]:'/team-canvas.aaaaaaaaaaaa.js'};
+  const {loader}=harness(stale,[canvas],indexWith({[canvas]:'/team-canvas.bbbbbbbbbbbb.js'}));
+  await assert.rejects(loader.load('teamCanvas'),error=>error.outdated===true&&/刷新页面/.test(error.message));
+});
+
+test('a hashed asset failure in the current build keeps the original error',async()=>{
+  const canvas='/team-canvas.js',current={[canvas]:'/team-canvas.aaaaaaaaaaaa.js'};
+  const same=harness(current,[canvas],indexWith(current));
+  await assert.rejects(same.loader.load('teamCanvas'),error=>!error.outdated&&/资源加载失败：\/team-canvas\.js/.test(error.message));
+  const offline=harness(current,[canvas],async()=>{throw Error('offline');});
+  await assert.rejects(offline.loader.load('teamCanvas'),error=>!error.outdated&&/资源加载失败/.test(error.message));
+  let fetched=false;
+  const dev=harness({},[canvas],async()=>{fetched=true;return {ok:true,text:async()=>''};});
+  await assert.rejects(dev.loader.load('teamCanvas'),/资源加载失败/);
+  assert.equal(fetched,false);
 });
 
 test('unknown groups fail without side effects',async()=>{

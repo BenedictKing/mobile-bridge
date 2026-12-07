@@ -123,6 +123,8 @@ let catalogData={models:null,skills:null};let catalogResults={models:null,skills
 let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='';
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
 function toast(text){text=t(text);$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4200);}
+// 页面过期时重试同一地址无济于事，直接提示刷新，不附带「重新打开重试」的引导。
+function lazyFailed(prefix,error){toast(error?.outdated?error.message:t(prefix)+error.message);}
 async function api(path,body,signal){const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}const response=await BridgeConnection.request(hostUrl(path),options);const data=await response.json().catch(()=>({}));if(!response.ok){if(response.status===401)showLogin();throw Object.assign(Error(data.error||t('请求失败')),{loginStatus:data.loginStatus,code:data.code,status:response.status,body:data});}if((data.status==='accepted'||data.status==='queued')&&data.inputId&&data.teamId&&data.associationStatus)globalThis.BridgeTeamCanvas?.accepted(data);return data;}
 async function uploadAttachment(key,id,file){const separator=key.indexOf('|'),host=key.slice(0,separator),thread=key.slice(separator+1);const response=await BridgeConnection.request(sessionUrl(thread,'uploads',host)+'&id='+encodeURIComponent(id)+'&name='+encodeURIComponent(file.name),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream','X-CSRF-Token':csrf},body:file});const result=await response.json();if(!response.ok){if(response.status===401)showLogin();const error=Error(result.error||t('附件上传失败，请重试'));error.retryable=response.status>=500||response.status===429;throw error;}return result;}
 async function uploadAttachmentWithRetry(key,id,file){let last;for(let attempt=0;attempt<3;attempt++){try{return await uploadAttachment(key,id,file);}catch(error){last=error;if(error.name==='AbortError'||error.retryable===false||attempt===2)throw error;await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));}}if(last instanceof TypeError)last.message=t('附件上传中断，请重试');throw last;}
@@ -757,10 +759,10 @@ async function openChat(id,host="local",teamId="",refresh=false){
     syncChatStatus(state);syncDocumentTitle();return chatOpenPending?.reading?.then(()=>true)||true;
   }
   try{await BridgeLazy.load('markdown');}
-  catch(error){if(request===openChatRequest)toast(t('消息渲染组件加载失败，请重新打开聊天重试：')+error.message);return false;}
+  catch(error){if(request===openChatRequest)lazyFailed('消息渲染组件加载失败，请重新打开聊天重试：',error);return false;}
   if(request!==openChatRequest)return false;
   if(nextTeam)try{await ensureTeamCanvas();}
-  catch(error){if(request===openChatRequest)toast(t('团队画布加载失败，请重新打开团队聊天重试：')+error.message);return false;}
+  catch(error){if(request===openChatRequest)lazyFailed('团队画布加载失败，请重新打开团队聊天重试：',error);return false;}
   if(request!==openChatRequest)return false;
   if(teamDashboardPage&&!teamDashboardPage.hidden)hideTeamDashboard({fromRoute:true});
   currentTeam=nextTeam;
@@ -2561,7 +2563,7 @@ async function openAccounts(){
     await BridgeLazy.load('accounts');
     if(!accountsPanel)initializeAccounts();
     $('accounts-dialog').showModal();poolTabSections[activePool]?.refresh();
-  }catch(error){toast(t('账号面板加载失败，请再次点击重试：')+error.message);}
+  }catch(error){lazyFailed('账号面板加载失败，请再次点击重试：',error);}
   finally{accountsLoading=false;$('accounts-button').disabled=false;}
 }
 $('accounts-button').onclick=()=>openAccounts();
@@ -2601,11 +2603,11 @@ async function ensureTeamCanvas(){
 }
 function loadSwarmPanel(){
   if(typeof TeamSwarmPanel!=='undefined')return;
-  BridgeLazy.load('swarm').then(()=>teamRunScreen?.render()).catch(error=>toast(t('Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：')+error.message));
+  BridgeLazy.load('swarm').then(()=>teamRunScreen?.render()).catch(error=>lazyFailed('Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：',error));
 }
 function loadGraphLayout(){
   if(globalThis.dagre)return;
-  BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>toast(t('图布局加载失败，已使用列表；下次进入团队视图时重试：')+error.message));
+  BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>lazyFailed('图布局加载失败，已使用列表；下次进入团队视图时重试：',error));
 }
 async function openTeamChat(team){
   const lead=(team.members||[]).find(member=>member.id===team.leadId)||team.members?.[0];
