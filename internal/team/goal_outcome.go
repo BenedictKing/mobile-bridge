@@ -533,15 +533,7 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 			out.CanConfirm = false
 			if run.Status != RunCancelled {
 				if out.Status != "pending_verification" {
-					out.Status = "unassessed"
-					if len(run.Planning.Checks) > 0 {
-						out.Status = "unsatisfied"
-						for _, check := range run.Planning.Checks {
-							if check.State == "met" {
-								out.Status = "partial"
-							}
-						}
-					}
+					out.Status = plannedProgressStatus(run.Planning, out.Contract.Criteria, runScope)
 				}
 				out.Reason = "目标尚未完成，执行后将继续评估缺口。"
 				// 停靠或非完成终局不会再自动评估：展示真实原因（剥除 goal_loop 前缀）。
@@ -566,6 +558,39 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 		out.CanConfirm = false
 	}
 	return out
+}
+
+// plannedProgressStatus 是规划未完成时结果卡的进度状态。Run 范围按规划检查；
+// Issue 范围只看本事项自己的条件——规划检查覆盖整条 Run，别的事项已满足的条件
+// 不能把本事项标成「部分达成」。
+func plannedProgressStatus(planning *GoalPlanningState, criteria []GoalCriterion, runScope bool) string {
+	met, unmet := 0, 0
+	if runScope {
+		for _, check := range planning.Checks {
+			if check.State == "met" {
+				met++
+			} else {
+				unmet++
+			}
+		}
+	} else {
+		for _, criterion := range criteria {
+			switch criterion.State {
+			case "met":
+				met++
+			case "unmet":
+				unmet++
+			}
+		}
+	}
+	switch {
+	case met > 0:
+		return "partial"
+	case unmet > 0:
+		return "unsatisfied"
+	default:
+		return "unassessed"
+	}
 }
 
 // executionGoalReason 按执行状态说明结果为什么暂不能核对：未结束的给出等待原因，

@@ -608,3 +608,38 @@ func TestDefineOnPlannedRunKeepsOriginalCriterion(t *testing.T) {
 		t.Fatalf("原始要求仍不可改写: %v", err)
 	}
 }
+
+// N25：规划检查覆盖整条 Run。规划未完成时，别的事项已满足的条件不能把
+// 尚未评估的事项标成「部分达成」；本事项自己的评估仍按自己的条件计算。
+func TestIssueScopeProgressIgnoresOtherIssuesPlanningChecks(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := goalRun()
+	run.Status = RunWaitingInput
+	run.Planning = &GoalPlanningState{Version: 1, Status: "in_progress", Iteration: 1, MaxIterations: 3,
+		Criteria: []PlanningCriterion{{ID: "delivery", Text: "完整交付"}, {ID: "docs", Text: "补文档"}},
+		Checks:   []PlanningCheck{{ID: "delivery", State: "met", EvidenceTaskIDs: []string{"answer"}}, {ID: "docs", State: "unmet"}}}
+	_ = h.store.SaveRun(run)
+	run = h.store.Run(run.ID)
+	if out := EvaluateGoal(run, h.team, RunGoalScope(run)); out.Status != "partial" || out.CanConfirm {
+		t.Fatalf("Run 范围仍按规划检查计为部分达成: %+v", out)
+	}
+	scope := NewGoalScope("issue-b", "另一个事项")
+	if out := EvaluateGoal(run, h.team, scope); out.Status != "unassessed" || out.CanConfirm {
+		t.Fatalf("未评估的事项不能借用整条 Run 的已满足条件: %+v", out)
+	}
+	define := goalRequest(run, scope, "define")
+	define.Contract = answerContract(scope)
+	define.Contract.Criteria = append(define.Contract.Criteria, GoalCriterion{ID: "analysis", Text: "完成调查"})
+	run, err := h.service.ReviewGoal(run.ID, scope, define)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assess := goalRequest(run, scope, "assess")
+	assess.States = map[string]string{"original": "unmet", "analysis": "unmet"}
+	if run, err = h.service.ReviewGoal(run.ID, scope, assess); err != nil {
+		t.Fatal(err)
+	}
+	if out := EvaluateGoal(run, h.team, scope); out.Status != "unsatisfied" {
+		t.Fatalf("本事项条件全未满足应为未达成: %+v", out)
+	}
+}
