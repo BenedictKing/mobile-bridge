@@ -2,6 +2,7 @@
 
 > 目的：把团队功能所有可能的状态与分支一次列全，标出每个叶子节点上用户看到什么、能做什么、怎么离开，进而定位死路和界面缺口。
 > 依据：`internal/team`、`internal/httpd/team*.go`、`web/team*.js` 源码（2026-12-04，HEAD `5b3b3f13`）。每条结论附 `文件:行号`；标「未核实」的为推断。
+> 2026-12-07 在 HEAD `e132217` 上全量复核过一次，复核后的状态树、「已修」声明的核对结果和新发现的缺口 N1–N30 见 §10。§1–§7 的正文仍是旧基线时的快照。
 
 ## 0. 阅读方式与总览
 
@@ -403,3 +404,211 @@
 8. 其余 P2 按需排期。建议先删掉死代码（#20），减少后续推理的噪音。
 
 每一批都应附上对应的状态测试：在 `internal/team/*_test.go` 里构造该分叉的前置状态，断言出口存在、并且界面拿到的 nextAction 可以执行。
+
+## 10. 2026-12-07 复核（HEAD `e132217`）
+
+> 方法：按输入队列、Run、Task 与成员请求、目标评估/提议/Swarm/定时、文档与策略 5 个域分别逐行读码，然后由主会话复核所有 P1 条目。「已核」表示主会话亲自读过对应源码；「推断」表示时序或窗口依赖推导，尚未实测。基线测试 `go test ./internal/team/... ./internal/httpd/...` 通过。
+> 编号 N1–N30 是本节新增的缺口，与 §8 的 #1–#30 互不重叠。
+
+### 10.1 当前状态树（只列与 §1–§7 有出入的分叉）
+
+```
+TeamInput
+├ queued ── 编辑 / 优先 / 取消 ✓
+├ routing ──（新事项 > 显式任务 > 显式 Run > 引用 Issue > 多 Run 停靠 > 单 Run 追加 > 修订 > 新建）→ routed ✓
+│   └ 建 Run/任务失败 → waiting_input；过时的追加/修订意图释放后本轮重新决定 ✓（#2）
+├ waiting_input·无意图 ── 选归属 / 取消；显式目标全部结束时没有可选归属，只能取消 ⚠ N13
+├ waiting_input·有意图 ── 自动决定可撤销；显式选择不能撤销、不能取消、不能删除，持续占用待处理名额 ⚠⚠ N10
+├ routed ── 删除（守卫漏掉重新归类 Run）⚠ N14
+├ cancelled ── 删除 ✓
+└ failed ── 仍不可达（死常量）
+Issue 归类：pending → linked / clarification / ignored ┃ failed →（重新归类）pending ┃ clarification →（标记已澄清）ignored
+  ⚠ 投影把 Run 暂停/停靠也当成归类失败 N6；重新归类丢附件 N7；活跃 Run 满时归类 Run 不派发 N8
+
+Run
+created → dispatching ⇄ paused；dispatching → reducing → completed ┃ waiting_input(verify_failed) ┃ dispatching（规划未 complete）
+dispatching → waiting_input：额度/认证/成员/环境、工作区丢失、结果未知、预算、verify_failed、goal_loop、
+  待批准提议、Swarm 未通过（仅超时时）、重启对账、中断更新 —— 共 11 个入口
+waiting_input → dispatching：继续 ┃ 聊天追加 ┃ 提议决定后自动续跑；不会自动收尾
+终态 completed / failed / cancelled / stopped / outcome_unknown；只有 outcome_unknown 能经「核查」回到 waiting_input
+⚠ Swarm blocked / 预算用完：Run 仍是 dispatching，要等 runTimeout 才停靠 N9
+⚠ 显式「创建修订 Run」不收尾父 Run N1
+
+Task
+planned/ready → dispatching → running → completed / failed / stopped / cancelled / outcome_unknown；update_pending（中断更新）
+├ stopped(quota/auth/not_configured/member_disabled/workspace_unresolvable) ─继续→ ready(attempt+1) ⚠ 消耗重试名额 N17
+├ 分诊改派沿用同一任务 ID 新派一次 ⚠ 重启时被误判为哈希漂移 N5
+├ outcome_unknown：撤回问题、释放写锁，但不取消可能还在跑的回合 ⚠ N19
+└ paused 期间任务超时仍然计时 ⚠ N18
+```
+
+### 10.2 waiting_input：停靠原因 × 下一步 × 按钮 × 点击结果
+
+下一步来自 `waiting.go` 的 `RunWaitingAction`，按钮来自 `team.js:2378-2451`。
+
+| 停靠原因 | nextAction | 前端按钮 | 点击结果 | 一致 |
+|---|---|---|---|---|
+| 结果未知·可核查 | recheck | 核查 + 继续 + 取消 | 核查后回到 waiting_input；继续把结果未知的任务转 stopped | ✓ |
+| 结果未知·不可核查 | inspect | 提示 + 继续 + 取消 | 不重发 | ✓ |
+| 有待答问题 | answer | 问题卡 + 继续 | 继续只恢复派发，问题仍在 | ✓ |
+| budget_exhausted | resume | 继续 | 追加预算（Swarm 例外，见 N23） | ✓ |
+| verify_failed | verify | 重新验证 | 清掉验证结果后重跑 | ✓ |
+| 待批准提议 | approve_actions | 不给继续，只有提议卡 | 决定后自动续跑；**停靠期间打开自动派发，两个入口同时消失** | ⚠⚠ N2 |
+| goal_loop 任务数/轮次到上限（纯文案） | revise | 不给继续 | 聊天补充 → 修订 Run，并收尾父 Run | ✓ |
+| goal_loop 评估中被强制 blocked（轮次用尽） | inspect/goal_blocked | **继续** | Resume 409 | ⚠⚠ N3 |
+| goal_loop 自动派发关闭 | configure | 继续 | 重新评估 | ✓ |
+| goal_loop 其他阻塞 | inspect | 继续 | 重新评估 | 提示偏泛 |
+| 额度/认证/未配置/成员下线 | configure | 继续（+ 就地让成员重新上线） | 新 submission 重派 | ✓ |
+| workspace_unresolvable | inspect | 继续 | 重派 | ✓ |
+| 工作区丢失 | revise | 继续 | 依赖它的分支终止 | ✓ |
+| 对账漂移/计划外任务 | revise/recovery_drift | 不给继续 | 只能修订或取消；**修订后父 Run 不收尾** | ⚠ N1 |
+| Swarm 未通过（超时） | inspect | 继续 | 回到 dispatching，下次超时再停靠 | 提示偏弱 |
+| 转发违规、核查后、空原因 | inspect（兜底） | 继续 | 按现状收尾 | 提示偏泛 |
+
+
+### 10.3 「已修」声明复核
+
+**成立**：#2、#3、#4、#6、#7、#8、#10、#12、#13、#17、#18、#21、#23、#24、#25、#26、#27、#28，`team-runs.json` 条目隔离，补充表里的 §3 running、§3 update_pending、§4.2、§4.5、§4.7、§5.3、§7.2。
+
+**部分成立**：
+
+| 条目 | 缺口 | 证据 |
+|---|---|---|
+| #1 修订 Run 接管父 Run | 只覆盖两种情况：对话修订，以及 goal_loop 到上限的父 Run。显式「创建修订 Run」不收尾父 Run（N1） | `goal_feedback.go:211-213`，`httpd/teams.go:1509` |
+| #5 Swarm 未通过 | 错误收尾为 completed 的问题已消除；但 blocked 后仍要等 Run 超时才停靠（N9） | `runner.go:1536-1538` |
+| #9 goal_loop 到上限 | 评估回合里因轮次用尽被强制 blocked 的情况没有覆盖（N3） | `waiting.go:56`，`runner.go:4040` |
+| #11 关闭自动派发且有规划 | 循环已解开；但停靠期间打开自动派发后界面没有出口（N2） | `team.js:2403,2776` |
+| #15 归类失败/澄清出口 | 入口齐全，但投影、附件、原子性都有问题（N6、N7、N15） | `httpd/team_inputs_queue.go:415,659` |
+| #16 planned 静默 | 原因只在「本轮零派发且本 Run 没有在途任务」时写入；只要有在途任务，被写锁或工作目录挡住的任务仍只显示「等待 X 完成」 | `runner.go:1445-1447`，`httpd/teams.go:3294` |
+| #22 通知覆盖 | paused、reducing 仍不通知（刻意）；Swarm blocked 要等超时停靠后才通知 | `notify.go:57` |
+| #29 补充验收条件、撤销路由 | 带规划条件的 Run 上补充验收条件必定 400（N4）；撤销按钮的可用性投影不准（N16） | `goal_outcome.go:631`，`httpd/team_inputs_queue.go:325` |
+| §1.2 路由补充 | B1 仍不可达；显式目标全部结束后没有可选归属（N13） | `inputqueue.go:1256` |
+
+**注释与实现矛盾**：`model.go:492` 写着「保持旧行为」，实际已改为按版本绑定判定审查（`goal_outcome.go:349-351`）。
+
+
+### 10.4 新发现的设计缺陷 · P1（界面引导与后端行为不一致，或没有出口）
+
+| # | 问题 | 触发 → 后果 | 证据 | 置信 |
+|---|---|---|---|---|
+| N1 | 显式「创建修订 Run」不收尾父 Run | verify_failed、预算、额度、工作区丢失、对账漂移等停靠的父 Run 在修订后永远是 waiting_input → 删除团队、换主控、换评审、移除成员都 409，定时永久跳过，run 范围不能关闭追踪。#21、#28 的新指引恰好把用户引向这条路径 | `httpd/teams.go:1509`，`goal_feedback.go:211-213`，`schedule.go:889` | 已核 |
+| N2 | 待批准提议停靠期间打开自动派发，界面没有出口 | 前端在 actions_pending 时隐藏「继续」，提议卡又只在 `autoDispatch!==true` 时给批准按钮 → 只剩取消或修订；策略变更也不会唤醒停靠中的 Run | `team.js:2403,2776` | 已核（两个域独立发现） |
+| N3 | 轮次用尽被强制 blocked 后，界面仍显示「继续」，点了 409 | Resume 按数值判断（`Iteration>=Max`），`RunWaitingAction` 按 StopReason 文案相等判断；强制 blocked 的文案带着模型写的阻塞项，于是落到 goal_blocked | `runner.go:3211-3221,4040`，`waiting.go:56` | 已核 |
+| N4 | 带规划条件的 Run 上「补充验收条件」必定 400 | 前端提交投影后的条件（规划 Checks），后端要求 `criteria[0].ID=="original"` 且正文等于原文 | `team.js:209`，`goal_outcome.go:517-529,631` | 已核；审计时用 overlay 单测复现 |
+| N5 | 重启对账把合法的分诊改派误判为「输入哈希漂移」 | 改派沿用原任务 ID，换了成员和 prompt；`hashes[taskID]` 跨 attempt 累积，出现 2 个哈希就判漂移 → 在途时重启，任务 stopped，只能修订 Run。测试把这个行为当成正确结果写死了 | `triage.go:104`，`recovery.go:146-152,539`，`recovery_test.go:202` | 已核 |
+| N6 | 归类投影把 Run 暂停/停靠当成归类失败，「重新归类」必定 409 | `failedRun` 包含 waiting_input/paused；账本状态仍是 pending，重试只接受 failed。重试后投影仍查原 Run，继续显示失败 | `httpd/team_inputs_queue.go:398,415-420`，`issueproposal.go:665` | 已核 |
+| N7 | 重新归类丢附件 | 重试只传 `input.Text`，归类 Run 的附件固定为 nil；靠图片表达的消息会被错误归类 | `httpd/team_inputs_queue.go:659-660`，`runner.go:391-395` | 已核 |
+| N8 | 活跃 Run 数满时，Issue 归类 Run 也被准入挡住 | 归类 Run 不计入活跃数，但同样要过准入；新消息停在「正在关联」，归类 Run 不在列表里，也没有提示，超时后 failed | `runner.go:1411-1424`，`httpd/teams.go:793` | 已核 |
+| N9 | Swarm blocked / 预算用完时 Run 不停靠 | `passFold` 只是返回 → 最长 7200s 显示「执行中」，不通知、没有处理入口，同时挡住定时和团队设置 | `runner.go:1536-1538`，`swarm_runner.go:221-234` | 已核 |
+| N10 | 有意图的停靠消息没有人工出口 | 典型场景：maxTasksPerRun 已满，追加被拒，但意图没有过时，所以不释放；显式选择不能撤销，取消和删除都被拒；消息持续占用 maxPendingInputs | `inputroute.go:298-312`，`inputqueue.go:584`，`conversation.go:90` | 子代理读码 |
+| N11 | 团队设置把守卫型 409 改写成「已在其他页面更新」 | 有未结束的 Run 时换主控、换评审或移除成员：真实原因被覆盖，用户按提示重试仍然失败 | `team-chat.js:917-929`，`httpd/teams.go:464` | 已核 |
+| N12 | 换默认评审或停用 reviewer 后，历史审查不再被认作审查 | `IsReviewTask` 读的是当前的 reviewer → 审查没通过的 Run 可能变成「结果待确认」并可确认；已持久化为 required 的条件则永远停在「待验证」 | `review.go:32-58`，`goal_outcome.go:283-330` | 判定逻辑已核；后果为推导 |
+| N13 | 显式目标全部结束后，停靠消息没有可选归属 | 候选列表只投影未结束的 Run → 只能取消，不能改选修订或新事项 | `httpd/team_inputs_queue.go:343-359`，`inputroute.go:189` | 子代理读码 |
+
+
+### 10.5 新发现的设计缺陷 · P2
+
+| # | 问题 | 证据 | 置信 |
+|---|---|---|---|
+| N14 | 删除消息的守卫漏掉重新归类 Run（`inputId~retry-N`），重新归类还在跑时就能删掉消息；反过来，活跃 Run 时画布仍显示删除按钮 | `httpd/team_inputs_queue.go:54`，`team-canvas.js:623` | 已核 |
+| N15 | 重新归类先写 pending 再建 Run，两步不原子；中间崩溃后无法自愈 | `httpd/team_inputs_queue.go:653-665` | 推断 |
+| N16 | 撤销路由的可用性只看状态，目标已建好但还没 routed 时后端必拒；直接调 API 能撤销显式选择，并清空 selectedRunId | `httpd/team_inputs_queue.go:325`，`inputroute.go:121-141` | 子代理读码 |
+| N17 | 停靠后重派会把 attempt+1，消耗 maxTaskRetries（默认 1）：点一次「继续」后，任何瞬断都直接 failed | `dispatcher.go:262-268`，`runner.go:3420` | 子代理读码 |
+| N18 | 暂停不冻结任务超时：watcher 仍会把在途任务置 failed 并取消回合 | `runner.go:725-732` 对比 `2316-2319` | 子代理读码 |
+| N19 | outcome_unknown 释放写锁，但不取消可能仍在跑的回合；之后同目录的 exclusive 任务会与它并发写 | `runner.go:2344,3672-3674` | 推断 |
+| N20 | 中断更新的 outcome_unknown 下次重启时被重放成 stopped，绕过「结果未知只能由用户确认」 | `taskupdate.go:276-279`，`recovery.go:214-220` | 子代理读码 |
+| N21 | 清理 worktree 不删注册表项，同一 `workspaceId` 之后无法再次供给 | `worktree.go:74-96`，`httpd/teams_workspace_provision.go:44-50` | 子代理读码 |
+| N22 | 同一段文本重派时，旧的 failed turn 可能结算到新 attempt 上 | `dispatcher.go:525-528`，`runner.go:2389-2448` | 推断 |
+| N23 | Swarm Run 的预算停靠用快照里的 units，续跑用实时 units：把 budgetUnits 改成 0 再继续，会立刻再次停靠 | `runner.go:1349,3593`，`stats.go:89-98` | 子代理读码 |
+| N24 | Swarm 修订 Run 的评测按整条链累计，新契约默认 maxEvals=12 不扣减已用次数 → 父链已用尽时一进评测就 budget_exhausted | `swarm.go:626-634`，`team-swarm.js:120` | 子代理读码 |
+| N25 | Issue 范围的标签借用整条 Run 的 Planning.Checks：别的事项条件 met，会把本事项标成「部分达成」 | `goal_outcome.go:532-545` | 子代理实测 |
+| N26 | 被隔离的孤儿 Run 条目每次重启都重新判损坏、再生成一份备份，并且永久提示「已按 journal 补回」 | `store.go:160-195,665-668` | 子代理读码 |
+| N27 | RepairJournal 静默丢弃记录，不留缺口标记；一条序号被改大的坏记录会让其后的记录全部被丢 | `journal.go:215-245` | 推断 |
+| N28 | 派发执行与记账只复查任务状态、不查 run.Status：已进入派发池的任务在暂停或停靠后仍会入队 | `runner.go:1606-1613`，`dispatcher.go:295` | 子代理读码 |
+| N29 | 手机收件箱按 run+kind 永久去重，同一 Run 第二次停靠不会出现新条目，文案停在第一次 | `mobileevents.go:330-334` | 子代理读码 |
+| N30 | `RunWaitingAction` 先判结果未知、后判 goal_loop 上限：任务被对账改成未知后，到上限的 Run 会显示「继续」，点了 409 | `waiting.go:19-27,53` | 推断 |
+
+零星问题：
+- 任务名额满时无法创建 actfix，评估任务直接失败（`runner.go:3070`）。
+- goal_loop 上限停靠里已批准的提议永久显示「已批准，等待执行」（`team.js:2778`）。
+- 定时的挂起触发不写 LastNotice（`schedule.go:794`）。
+- 「创建修订 Run」按钮不继承 Planning，与聊天修订的评估口径不同（`amend.go:191-206`）。
+- 队列 cancelled/ignored：在线路径记 stopped，恢复路径记 cancelled（`runner.go:2395`，`recovery.go:360`）。
+- 未核查时也会显示「结果未知任务已核查」（`team.js:2359`）。
+- 历史归类提示是繁体中文（`httpd/team_issues.go:121`）。
+- 可以把已停用的成员设为主控或默认评审（`httpd/teams.go:461-492`）。
+- 换绑会话不中断在途任务，也没有提示（`dispatcher.go:61-75`）。
+
+
+### 10.6 仍未完成
+
+**接口与入口**
+- 任务级 retry / cancel / reassign / apply 接口仍不存在（`httpd/teams.go:212-223`）。任务更新（enqueue/interrupt）只有 API，前端没有入口。
+- worktree 没有 apply 或合并路径，`autoApplyChanges=true` 仍直接 400；工作区注册表没有反注册入口（N21）。
+- 终态 Run 不能原地重试，只能修订（刻意设计）。outcome_unknown 终态的 Run 不能继续（`runner.go:4037`）。
+- 前端没有「下线成员」入口，只有「重新上线」。
+
+**死状态与死字段**
+- Run 的 `planning` / `collecting`、`InputFailed`、TargetTaskID（B1）仍然保留。
+- `writePolicy`、`autoApplyChanges` 两个字段仍没有任何读取点。
+- `/propose` 没有前端调用。
+- 路由层建 Run 前不检查 maxActiveRuns。
+
+**策略**
+- 界面不能改：maxRounds、maxTaskRetries、taskTimeoutSecs、runTimeoutSecs、maxContextChars、maxResultChars、maxProviderConcurrency。
+- 生效时机：taskTimeoutSecs 在派发时固定（`runner.go:2291`）；runTimeoutSecs 只在 startLoop/resume 时重新计时（`runner.go:589`）；Swarm 派发用快照，但续跑时的预算追加和上限检查读的是实时值。§6.2「Swarm 一律用快照」的说法不精确。
+- 默认值不一致：API 默认关闭 autoDispatch，界面新建默认开启。
+
+**刻意保留**
+- 分诊只看第一个失败任务，主控修复失败会直接让 Run failed。
+- actfix 修复任务计入 maxTasksPerRun。
+- 结果卡「只能确认符合」。
+- paused / reducing 不发通知。
+
+**Codex 成员**（`95a840a` 已支持普通成员）
+- 不能换绑会话，只能重新添加。
+- 会话丢失后的重建只查 ACP Manager（`httpd/teams_adapter.go:263-280`）。
+- 不能担任主控或默认评审。
+
+**特性文档承诺但尚未实现**
+- 自治字段：autoRouteFeedback、autoProvisionMembers、autoReview、autoVerify、maxReviewRounds。
+- 成员供给 `ensure_member`。
+- `integration_conflict` / `base_stale`。
+- 审查结论体系：approved / changes_requested + findings（现为 passed / failed / unknown，revfix 上限 1 次）。
+- steer：路由注入正在执行的回合。
+- 结果 schema 与 `result_not_submitted`。
+- 开启自动派发时保留首批动作预览。
+- Run 级 workspaceMode / writePolicy。
+- 任务卡显示输入哈希状态。
+- 实时面板：聊天旁常驻面板与手机底栏（现已嵌入画布详情）。
+- Review 侧 `<team-checks>` 逐项协议。
+- Pi RPC、OpenCode 原生驱动。
+
+### 10.7 特性文档状态头过时
+
+| 文档 | 现状态头 | 应改为 |
+|---|---|---|
+| `TODO.md`（Codex 成员） | 待实施 | 已完成（`95a840a`），只保留 §10.6 列出的三项 Codex 限制 |
+| `team-orchestration-brainstorm.md` | 尚未实现 | 阶段 0–6 已实施（2026-11-12） |
+| `team-requirement-checks.md` | 设计草案，未实施 | 核心判定已由目标规划落地（冻结条件、逐项 met、证据引用）；Review 侧逐项协议未实施 |
+| `team-live-run-panel-plan.md` | 待评审 | 已实施，并入画布详情；聊天旁常驻面板未做 |
+| `team-orchestration-plan.md` | 设计中 | 阶段一–四已实现；Policy 表、runId 返回值、Codex 主控验收、跨项目绑定等描述已过时 |
+| `team-autonomous-feedback-plan.md` | 设计中 | 机械路由与 autoWorktree 已实现；成员供给、自动审查/验证策略、集成冲突未实现 |
+| `team-swarm-riding-design.md` / `team-swarm-implementation.md` | 自动工作区供给为后续 | 需要补注 autoWorktree 已落地（单 Run 上限 16） |
+| `team-overall-design.md` §8 | 成员遇到问题时 Task 进 waiting_input | 实际是任务保持 running、Run 不停靠 |
+
+### 10.8 建议修复顺序
+
+多数 P1 的根因相同：**同一件事由两处各自判断**。例如 `RunWaitingAction` 与 `Resume`、前端按钮条件与后端守卫、归类投影与账本状态。修复时应收敛成同一个谓词，不要各自打补丁。
+
+1. **停靠出口一致性**（N2、N3、N30）：`waiting.go` 与 `Resume` 共用一个 `resumeBlocked(run, policy)`。actions_pending 下，提议卡的批准按钮不再看 autoDispatch，或者在打开自动派发时唤醒停靠中的 Run。
+2. **父 Run 接替统一**（N1）：显式修订与对话修订走同一个 `supersede`，接替条件从「goal_loop 到上限」放宽到「父 Run 为 waiting_input，且所有任务都已终态」。
+3. **归类链**（N6、N7、N8、N14、N15）：投影以账本状态和最新的 `ClassificationRunID` 为准；重新归类时带上附件；归类 Run 免于 maxActiveRuns 准入；删除守卫覆盖重新归类 Run。
+4. **补充验收条件**（N4）：前端提交原始契约（以 `original` 开头），或者后端接受带规划条件的投影。
+5. **重启对账**（N5、N20）：哈希漂移只比较同一 attempt 内的记录；task_stopped 重放时保留 outcome_unknown。
+6. **Swarm 停靠**（N9、N23、N24）：blocked / budget_exhausted 立即停靠并通知；预算口径统一用快照，或统一用实时值。
+7. **设置与评审**（N11、N12）：只有版本冲突才触发同步与改写文案；审查任务在派发时固化身份标记，不在事后按当前 reviewer 推导。
+8. **队列出口**（N10、N13、N16）：显式选择允许撤销或改选；候选列表加入「修订」和「新事项」。
+
+每一批都要补上前置状态测试，断言 nextAction 与按钮可以执行。N5 需要同时修正 `recovery_test.go:202`。
+
