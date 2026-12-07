@@ -653,24 +653,66 @@ func TestGoalWorkflowTaskLimitChatStartsAmendRun(t *testing.T) {
 	}
 	// 重放（崩溃窗口）幂等：不重复记账。
 	version := h.store.Run(parentID).Version
-	h.service.supersedeGoalLoopParent(h.team, parentID, inputID)
+	h.service.SupersedeParent(h.team, parentID, inputID)
 	if h.store.Run(parentID).Version != version {
 		t.Fatal("重复接替不应再次写入父 Run")
 	}
 }
 
-func TestSupersedeGoalLoopParentLeavesRunsWithLiveTasks(t *testing.T) {
+func TestSupersedeParentLeavesRunsWithLiveTasks(t *testing.T) {
 	h := newDispatchHarness(t)
 	parent := &Run{ID: "live", TeamID: h.team.ID, AutoPlan: true, Mode: ModeSingle,
 		Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason,
 		Planning: &GoalPlanningState{Version: 1, Iteration: 3, MaxIterations: 3},
-		Tasks:    []Task{{ID: "done", MemberID: "dev", Status: TaskCompleted}, {ID: "update", MemberID: "dev", Status: TaskPlanned}}}
+		Tasks: []Task{{ID: "done", MemberID: "dev", Status: TaskCompleted},
+			{ID: "inflight", MemberID: "dev", Status: TaskDispatching, SubmissionID: "sub-1"}}}
 	if err := h.store.SaveRun(parent); err != nil {
 		t.Fatal(err)
 	}
-	h.service.supersedeGoalLoopParent(h.team, parent.ID, "child")
+	h.service.SupersedeParent(h.team, parent.ID, "child")
 	if got := h.store.Run(parent.ID); got.Status != RunWaitingInput {
-		t.Fatalf("仍有未结束任务的父 Run 不应被自动收尾：%s", got.Status)
+		t.Fatalf("仍有在途任务的父 Run 不应被自动收尾：%s", got.Status)
+	}
+}
+
+// 显式「创建修订 Run」也接替任何停靠中的父 Run（不限 goal_loop 上限）：未派发的任务
+// 同批落 stopped，父 Run 收尾，不再永驻 waiting_input 挡住删团队、换主控与定时。
+func TestSupersedeParentStopsParkedParentAndUndispatchedTasks(t *testing.T) {
+	h := newDispatchHarness(t)
+	parent := &Run{ID: "parked", TeamID: h.team.ID, Mode: ModePipeline,
+		Status: RunWaitingInput, StopReason: "budget_exhausted（已用 10/10）",
+		Tasks: []Task{{ID: "done", MemberID: "dev", Status: TaskCompleted},
+			{ID: "next", MemberID: "dev", Status: TaskPlanned}}}
+	if err := h.store.SaveRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	h.service.SupersedeParent(h.team, parent.ID, "child-run")
+	got := h.store.Run(parent.ID)
+	if got.Status != RunStopped || got.StopReason != supersededByAmendStopReason("child-run") {
+		t.Fatalf("停靠的父 Run 应由修订 Run 接替收尾：status=%s reason=%q", got.Status, got.StopReason)
+	}
+	if task := findTaskIn(got, "next"); task.Status != TaskStopped || task.StopReason != supersededByAmendStopReason("child-run") {
+		t.Fatalf("未派发的任务应随父 Run 落 stopped：%+v", task)
+	}
+	// 任务与 Run 的终局同批落 journal，重建时与快照一致。
+	events, err := h.journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, event := range events {
+		if event.RunID == parent.ID {
+			seen[event.Type] = true
+		}
+	}
+	if !seen[EventTaskStopped] || !seen[runStatusEvent(RunStopped)] {
+		t.Fatalf("接替收尾应记 task_stopped 与 Run 终局事件：%v", seen)
+	}
+	// 终态父 Run 不受影响（修订 Run 本身绝不改写已结束的父 Run）。
+	version := got.Version
+	h.service.SupersedeParent(h.team, parent.ID, "another-child")
+	if h.store.Run(parent.ID).Version != version {
+		t.Fatal("已结束的父 Run 不应被再次写入")
 	}
 }
 

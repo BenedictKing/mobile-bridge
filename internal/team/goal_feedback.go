@@ -188,11 +188,11 @@ func supersededByAmendStopReason(childRunID string) string {
 	return "已由修订 Run " + short + " 接替"
 }
 
-// supersedeGoalLoopParent 在对话修订 Run 落账后收尾已达自动续做上限的父 Run。
-// 父 Run 在上限处无法 Resume，若不收尾会永远停在 waiting_input，持续阻塞删团队、
-// 换成员、定时触发与关闭目标追踪。只处理仍满足 goalLoopRequiresAmend 且任务
-// 全部终态的父 Run（其余情形维持原状，由用户决定）；幂等，重复调用为 no-op。
-func (s *Service) supersedeGoalLoopParent(team *Team, parentRunID, childRunID string) {
+// SupersedeParent 在修订 Run 落账后收尾停靠中的父 Run（对话修订与显式「创建修订
+// Run」共用）。停靠的父 Run 若不收尾会永远停在 waiting_input，持续阻塞删团队、换主控、
+// 换成员、定时触发与关闭目标追踪。只处理 supersedable 的父 Run（停靠且没有在途任务），
+// 终态、执行中、暂停的父 Run 维持原状；幂等，重复调用为 no-op。
+func (s *Service) SupersedeParent(team *Team, parentRunID, childRunID string) {
 	if team == nil || parentRunID == "" || childRunID == "" || parentRunID == childRunID {
 		return
 	}
@@ -203,21 +203,66 @@ func (s *Service) supersedeGoalLoopParent(team *Team, parentRunID, childRunID st
 	if parent == nil || parent.TeamID != team.ID {
 		return
 	}
-	s.supersedeGoalLoopParentLocked(state, parent, childRunID)
+	s.supersedeParentLocked(state, parent, childRunID)
 }
 
-// supersedeGoalLoopParentLocked 是 supersedeGoalLoopParent 的持锁主体（调用方持有
-// 父 Run 的 state.mu）；返回 true 表示父 Run 已收尾。
-func (s *Service) supersedeGoalLoopParentLocked(state *runState, parent *Run, childRunID string) bool {
-	if parent == nil || childRunID == "" || childRunID == parent.ID || !goalLoopRequiresAmend(parent, policyOf(s.store.Team(parent.TeamID))) {
+// supersedable 报告父 Run 能否被修订 Run 接替：停在 waiting_input，且除从未派发的
+// planned/ready 任务外全部终态（在途任务的结果仍会回来，不能替用户放弃）。
+func supersedable(run *Run) bool {
+	if run == nil || run.Status != RunWaitingInput {
 		return false
 	}
-	for _, task := range parent.Tasks {
-		if !terminalTask(task.Status) {
-			return false
+	for _, task := range run.Tasks {
+		if terminalTask(task.Status) {
+			continue
 		}
+		if (task.Status == TaskPlanned || task.Status == TaskReady) && task.SubmissionID == "" && task.UpdateStatus == "" {
+			continue
+		}
+		return false
 	}
-	return !s.finishRunLocked(state, parent, RunStopped, supersededByAmendStopReason(childRunID))
+	return true
+}
+
+// supersedeParentLocked 是 SupersedeParent 的持锁主体（调用方持有父 Run 的
+// state.mu）；返回 true 表示父 Run 已收尾。未派发的任务与 Run 同批落 stopped。
+func (s *Service) supersedeParentLocked(state *runState, parent *Run, childRunID string) bool {
+	if childRunID == "" || childRunID == parent.ID || !supersedable(parent) {
+		return false
+	}
+	reason := supersededByAmendStopReason(childRunID)
+	applied := false
+	err := s.commitRun(parent.ID, func(fresh *Run) ([]*Event, bool) {
+		applied = false
+		if !supersedable(fresh) {
+			return nil, false
+		}
+		var events []*Event
+		for i := range fresh.Tasks {
+			task := &fresh.Tasks[i]
+			if terminalTask(task.Status) {
+				continue
+			}
+			task.Status, task.StopReason = TaskStopped, reason
+			events = append(events, newEvent(fresh.ID, EventTaskStopped, "runner", map[string]any{
+				"taskId": task.ID, "status": TaskStopped, "stopReason": reason,
+			}))
+		}
+		fresh.Status, fresh.StopReason = RunStopped, reason
+		events = append(events, newEvent(fresh.ID, runStatusEvent(RunStopped), "runner", map[string]any{"stopReason": reason}))
+		events = append(events, withdrawRunQuestions(fresh, questionWithdrawRunFinished, "runner")...)
+		applied = true
+		return events, true
+	})
+	if err != nil {
+		log.Printf("team run %s 由修订 Run %s 接替的收尾记账失败: %v", parent.ID, childRunID, err)
+		return false
+	}
+	if applied {
+		s.releaseAllTaskLocksLocked(state)
+		s.finishLocked(state)
+	}
+	return applied
 }
 
 // latestChildRunID 返回以 parentRunID 为父 Run 的最新修订 Run 标识；没有则为空。

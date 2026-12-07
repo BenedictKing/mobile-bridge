@@ -378,7 +378,7 @@ func (s *Service) materializeRoute(team *Team, input *TeamInput, kind, runID, ta
 			}
 			if kind == "amend" {
 				// 崩溃窗口：修订 Run 已落账而父 Run 尚未收尾，重放时补齐（幂等）。
-				s.supersedeGoalLoopParent(team, parentRunID, runID)
+				s.SupersedeParent(team, parentRunID, runID)
 			}
 			return nil
 		}

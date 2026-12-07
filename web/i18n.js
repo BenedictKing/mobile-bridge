@@ -2078,6 +2078,7 @@ const en={
   "创建修订 Run": "Create amended run",
   "验证命令（可选，空格分隔，如 make check）": "Verify command (optional, space-separated, e.g. make check)",
   "修订会创建一个新 Run；与父 Run 输入一致且无依赖变化的任务将直接复用其结果（缓存命中）。": "The amendment creates a new run; tasks whose inputs and dependencies are unchanged reuse the parent run's results (cache hits).",
+  "父 Run 正在等待处理：创建后由修订 Run 接替，父 Run 停止，未派发的任务不再执行。": "The parent run is waiting for you: once created, the amended run takes over, the parent stops, and its undispatched tasks will not run.",
   "已创建修订 Run；": "Amended run created; ",
   " 个任务命中缓存，未重复执行。": " task(s) reused cached results and did not run again.",
   "团队信息不可用，无法创建修订 Run。": "Team details are unavailable; the amended run cannot be created.",

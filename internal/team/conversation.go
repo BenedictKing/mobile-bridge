@@ -25,7 +25,7 @@ func (s *Service) CreateConversationAmendRun(team *Team, parentRunID, runID, goa
 	if err != nil {
 		return nil, err
 	}
-	s.supersedeGoalLoopParent(team, parentRunID, run.ID)
+	s.SupersedeParent(team, parentRunID, run.ID)
 	return run, nil
 }
 

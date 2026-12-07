@@ -1438,8 +1438,10 @@ func (h *handler) handleRunQuestions(teamID, runID string) {
 // 400、父 Run 不存在 404。成功返回新 Run 的 RunDetail + cacheImports
 // （从新 Run 快照的 CachedFrom 任务合成：taskId/parentTaskId/inputHash/
 // sessionId/turnId 引用，§6.5——结果正文已在 tasks[].result，不重复携带）；
-// duplicate 重放附 duplicate:true。父 Run 的 journal/快照/版本不因 amend
-// 改变（Service 硬边界，amend.go）。
+// duplicate 重放附 duplicate:true。CreateAmendRun 本身不写父 Run（Service 硬边界，
+// amend.go）；创建成功后若父 Run 停在 waiting_input 且没有在途任务，由修订 Run 接替
+// 并收尾为 stopped（SupersedeParent），否则父 Run 永驻停靠、挡住删团队与定时。
+// 终态、执行中、暂停的父 Run 不受影响。
 func (h *handler) handleRunAmend(teamID, runID string) {
 	teamRow := h.loadTeam(teamID)
 	if teamRow == nil {
@@ -1524,6 +1526,8 @@ func (h *handler) handleRunAmend(teamID, runID string) {
 		}
 		return
 	}
+	// 同 id 重放也补一次：创建落账后、接替前崩溃的窗口在此收口（幂等）。
+	h.server.Teams.SupersedeParent(teamRow, runID, run.ID)
 	result := h.teamRunDetail(run)
 	result.Set("cacheImports", teamCacheImports(run))
 	if duplicate {

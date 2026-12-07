@@ -701,7 +701,7 @@ class TeamRunDialogHost{
       form.append(this.node('p',state.schedule
         ?t('保存后按此模板自动创建 Run；可随时停用或编辑。')
         :state.amend
-        ?t('修订会创建一个新 Run；与父 Run 输入一致且无依赖变化的任务将直接复用其结果（缓存命中）。')
+        ?t('修订会创建一个新 Run；与父 Run 输入一致且无依赖变化的任务将直接复用其结果（缓存命中）。')+(state.amend.supersedes?' '+t('父 Run 正在等待处理：创建后由修订 Run 接替，父 Run 停止，未派发的任务不再执行。'):'')
         :state.mode==='broadcast'
           ?t('同组任务并行执行，互不等待；收集策略为「首个成功即止」时，首个成功会取消其余分支。创建后可在 Run 页随时取消。')
           :t('任务按以上顺序派发；依赖就绪后才实际发送。创建后可在 Run 页随时取消。'),'muted'));
@@ -2845,7 +2845,7 @@ class TeamRunScreen{
     const teamId=this.teamId;
     teamRunDialogHost.open({
       team:this.team,
-      amend:{runId:this.runId},
+      amend:{runId:this.runId,supersedes:detail.status==='waiting_input'},
       goal:detail.goal||'',
       mode,
       collect:detail.collectPolicy||'all',

@@ -3080,6 +3080,36 @@ func TestTeamsRunAmendAutoPlan(t *testing.T) {
 	}
 }
 
+// TestTeamsRunAmendSupersedesParkedParent 显式「创建修订 Run」接替停靠中的父 Run：
+// 父 Run 收尾为 stopped，不再永驻 waiting_input 挡住删除团队、换主控与定时。
+func TestTeamsRunAmendSupersedesParkedParent(t *testing.T) {
+	env := newTeamTestEnv(t, "queued", false)
+	teamID := env.seedRunTeam(t)
+	now := time.Now()
+	parent := &team.Run{ID: "parked-parent", TeamID: teamID, Goal: "原始目标", Mode: team.ModeSingle,
+		Status: team.RunWaitingInput, StopReason: "verify_failed（退出码 1）",
+		Tasks:     []team.Task{{ID: "lead", MemberID: "lead", Status: team.TaskCompleted, Result: "完成"}},
+		CreatedAt: now, UpdatedAt: now}
+	if err := env.server.TeamStore.SaveRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+parent.ID+"/amend",
+		`{"goal":"修复验证失败","mode":"single"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("修订应 200: %d %s", response.Code, response.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("amend 响应异常: %v %s", err, response.Body.String())
+	}
+	got := env.server.TeamStore.Run(parent.ID)
+	if got.Status != team.RunStopped || !strings.Contains(got.StopReason, "接替") {
+		t.Fatalf("停靠的父 Run 应由修订 Run 接替收尾: %s %q", got.Status, got.StopReason)
+	}
+}
+
 // emitTeamEvent 走生产同款装配（journal.Append 编号 → TeamFeeds.Ingest 并入）
 // 把一条事件送进 run 的事件流——Service.OnEvent 的等价物，用于证实新事件
 // 类型无白名单直通。

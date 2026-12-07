@@ -4226,9 +4226,9 @@ func (s *Service) RecoverRun(runID string) error {
 			s.finishLocked(state)
 			return nil
 		}
-		// 存量补偿：修订 Run 已建、父 Run 仍停在 goal_loop 上限（早于对话修订接替父
-		// Run 的版本遗留）→ 收尾父 Run，不再驻留。
-		if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeGoalLoopParentLocked(state, fresh, child) {
+		// 存量补偿：修订 Run 已建、父 Run 仍停靠（早于修订 Run 接替父 Run 的版本遗留，
+		// 含显式「创建修订 Run」）→ 收尾父 Run，不再驻留。
+		if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeParentLocked(state, fresh, child) {
 			return nil
 		}
 		// 中断更新的意图在结果确认前遇到重启：停止是否生效无法确认，记为结果未知并停靠，
