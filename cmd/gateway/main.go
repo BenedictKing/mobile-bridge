@@ -1521,7 +1521,8 @@ func recordTeamRunNotification(ledger *notifications.RunNotificationLedger, stor
 // appendTeamRunMobileEvent 把团队 Run 状态事件投影进手机收件箱 feed：
 // 与 recordTeamRunNotification 同一漏斗（OnRunStatus），ntfy/Bark 账本之外
 // 的第三目的地。深链指向主控成员会话（threadId=主控 SessionID）；幂等键
-// 与 Run 账本同形（runID+kind），漏斗重放不会重复入箱。kind 映射上游收件
+// 与 Run 账本同形（runID+kind），漏斗重放不会重复入箱；可重复类别
+// （waiting_input/stall）的键再带发生时刻，同一 Run 的每次停靠各入箱一次。kind 映射上游收件
 // 约定：waiting_input→request（等待确认），failed/stall→attention，
 // completed/cancelled/stopped→completion。
 func appendTeamRunMobileEvent(feed *notifications.MobileEvents, store *team.Store, runID, kind string, at time.Time) {
@@ -1554,7 +1555,11 @@ func appendTeamRunMobileEvent(feed *notifications.MobileEvents, store *team.Stor
 		// 没有可用主控会话时退回 run 标识：事件仍可读，只是深链不可用。
 		thread = runID
 	}
-	if err := feed.Append([]string{"run", runID, kind}, thread, "local", title, body, inboxKind, provider); err != nil {
+	keys := []string{"run", runID, kind}
+	if runnotification.Recurring(kind) {
+		keys = append(keys, strconv.FormatInt(at.UnixNano(), 10))
+	}
+	if err := feed.Append(keys, thread, "local", title, body, inboxKind, provider); err != nil {
 		log.Printf("team run %s 收件箱写入失败（%s）: %v", runID, kind, err)
 	}
 }

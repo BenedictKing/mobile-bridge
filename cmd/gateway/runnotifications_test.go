@@ -82,6 +82,27 @@ func TestTeamRunMobileInboxRecoversFailedAppend(t *testing.T) {
 	}
 }
 
+// 同一 Run 每次停靠都是新事实，各自入箱；终态只入箱一次；同一事实重放仍幂等。
+func TestTeamRunMobileInboxKeepsEachParkEpisode(t *testing.T) {
+	dir := t.TempDir()
+	store := team.LoadStore(filepath.Join(dir, "teams.json"), filepath.Join(dir, "team-runs.json"))
+	at := time.Now()
+	run := &team.Run{ID: "run", TeamID: "team", Goal: "原始目标", UpdatedAt: at}
+	if err := store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	feed := notifications.NewMobileEvents(dir)
+	appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyWaitingInput, at)
+	appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyWaitingInput, at)
+	appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyWaitingInput, at.Add(time.Minute))
+	appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyCompleted, at.Add(2*time.Minute))
+	appendTeamRunMobileEvent(feed, store, run.ID, runnotification.RunNotifyCompleted, at.Add(3*time.Minute))
+	events := feed.Read(0, nil).Events
+	if len(events) != 3 || events[0].Kind != "request" || events[1].Kind != "request" || events[2].Kind != "completion" {
+		t.Fatalf("两次停靠各一条、终态一条，实际 %+v", events)
+	}
+}
+
 func (c *runNotifyCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer r.Body.Close()
 	var payload struct{ Title, Message string }

@@ -184,7 +184,7 @@ func TestRunLedgerEventRearmWithUnsavedReceipt(t *testing.T) {
 			next := at.Add(time.Minute)
 			for _, title := range []string{"第二段", "更新后的第二段"} {
 				err := ledger.Record("run", "team", kind, title, "", next)
-				if (err != nil) != runNotifyRecurring(kind) {
+				if (err != nil) != runnotification.Recurring(kind) {
 					t.Fatalf("终态应去重，反复类应报告重臂写失败: %v", err)
 				}
 			}
@@ -200,7 +200,7 @@ func TestRunLedgerEventRearmWithUnsavedReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "首次"
-			if runNotifyRecurring(kind) {
+			if runnotification.Recurring(kind) {
 				want += ",更新后的第二段"
 			}
 			if strings.Join(titles, ",") != want || !restarted.Delivered("run", kind) {

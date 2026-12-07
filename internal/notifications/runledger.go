@@ -45,12 +45,6 @@ const (
 	runNotifyStallFloor = 20 * time.Minute
 )
 
-// runNotifyRecurring 报告该类别是否随 Run 生命周期反复出现：waiting_input
-// （一次 Run 可能多次停靠）与 stall（每段停滞各一次）送达后可重臂；终态
-// 四类一经送达永久去重。
-func runNotifyRecurring(kind string) bool {
-	return kind == runnotification.RunNotifyWaitingInput || kind == runnotification.RunNotifyStall
-}
 
 // runNotificationRow 是一条 Run 通知的账本行。DeliveredAt>0 表示已送达
 // （痕迹，去重用）；否则是待发行：NextAttempt≤now 即到期可试，Attempts
@@ -130,7 +124,7 @@ func (l *RunNotificationLedger) recordLocked(fact RunBackfillCandidate, at time.
 	}
 	key := runNotifyKey(fact.RunID, fact.Kind)
 	row := l.rows[key]
-	if row != nil && row.DeliveredAt > 0 && !runNotifyRecurring(fact.Kind) {
+	if row != nil && row.DeliveredAt > 0 && !runnotification.Recurring(fact.Kind) {
 		return nil
 	}
 	if row == nil || row.DeliveredAt > 0 {
