@@ -72,3 +72,21 @@ test('visualize directives inside code blocks stay literal',()=>{
   assert.equal(find(node,'artifact-preview').length,0);
   assert.match(text(node),/visualize/);
 });
+
+test('code-comment directives become one collapsible comments card outside code blocks',()=>{
+  const directive=String.raw`::code-comment{title="[P2] 零命中搜索抛 traceback" body="webserver 返回 \"Files\": null，改成 r.get('Files') or []。" file="/Users/me/works/codehub/server/codehub-server" start=590 end=590 priority=2}`;
+  const second='::code-comment{title="缺少超时" body="请求没有设置超时" file="client/ga" start=12 end=18 priority=1}';
+  const node=render('发现的 bug：\n\n'+directive+'\n\n'+second+'\n\n我没有动代码。\n\n```text\n'+directive+'\n```\n');
+  const cards=find(node,'code-comments');
+  assert.equal(cards.length,1,'adjacent comments share one card');
+  const card=text(cards[0]);
+  assert.match(card,/^2 条评论/);
+  assert.match(card,/P2零命中搜索抛 traceback/,'priority badge replaces the [P2] title prefix');
+  assert.match(card,/server\/codehub-server:590/);assert.doesNotMatch(card,/:590-590/);
+  assert.match(card,/client\/ga:12-18/);
+  assert.match(card,/"Files": null/,'escaped quotes in the body are unescaped');
+  assert.equal(find(node,'code-comment-location')[0].title,'/Users/me/works/codehub/server/codehub-server');
+  const rest=text(node).replace(card,'');
+  assert.match(rest,/发现的 bug/);assert.match(rest,/我没有动代码/);
+  assert.equal(rest.split('::code-comment{').length,2,'only the fenced example stays as raw text');
+});

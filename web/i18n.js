@@ -2308,6 +2308,7 @@ const en={
   "账号或配置问题，任务已停靠": "account or configuration problem; task parked",
   "接口不存在": "Endpoint not found",
   "评论": "Comment",
+  "条评论": "comments",
   "执行": "Run",
   "执行选中的 ! 命令": "Run the selected ! command",
   "这条聊天当前只读，不能执行命令": "This chat is read-only; commands cannot be run",
