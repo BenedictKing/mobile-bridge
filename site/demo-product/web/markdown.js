@@ -12,19 +12,44 @@
     }
     return lines;
   };
-  const visualizationSegments = text => {
+  // 指令属性：key="可含 \" 转义的值" 或 key=裸值。
+  const directiveAttrs = source => {
+    const attrs={};
+    for(const match of source.matchAll(/([\w-]+)=(?:"((?:[^"\\]|\\.)*)"|([^\s}]+))/g)){
+      attrs[match[1]]=match[2]!==undefined?match[2].replace(/\\(.)/g,(_,char)=>char==='n'?'\n':char):match[3];
+    }
+    return attrs;
+  };
+  // 独占一行的协议标记（代码块内的除外）单独切成卡片：Codex 可视化
+  // （\uE200visualize\uE202{json}\uE201）与 ZCode/Codex 代码评审评论
+  // （::code-comment{title=… body=… file=… start=… priority=…}，相邻多条合成一张卡）。
+  const lineCardSegments = text => {
     const source=String(text||''),prefix='\uE200visualize\uE202';
-    if(!source.includes(prefix))return [{type:'text',text:source}];
+    if(!source.includes(prefix)&&!source.includes('::code-comment{'))return [{type:'text',text:source}];
     const excluded=codeLines(source),parts=[];
     let plain='';
     const flush=()=>{if(plain){parts.push({type:'text',text:plain});plain='';}};
     for(const [index,line] of (source.match(/[^\n]*\n|[^\n]+$/g)||[]).entries()){
+      if(excluded.has(index)){plain+=line;continue;}
       const match=/^[\t ]*\uE200visualize\uE202(.*)\uE201[\t ]*\r?\n?$/.exec(line);
-      if(match&&!excluded.has(index)){
+      if(match){
         try{
           const payload=JSON.parse(match[1]);
           if(typeof payload.path==='string'&&payload.path){flush();parts.push({type:'visualization',path:payload.path});continue;}
         }catch{}
+      }
+      const comment=/^[\t ]*::code-comment\{(.*)\}[\t ]*\r?\n?$/.exec(line);
+      if(comment){
+        const attrs=directiveAttrs(comment[1]);
+        if(attrs.title||attrs.body){
+          // 评论之间的空行不打断同一张卡。
+          if(!plain.trim()&&parts.at(-1)?.type==='comments')plain='';
+          flush();
+          const last=parts.at(-1);
+          if(last?.type==='comments')last.comments.push(attrs);
+          else parts.push({type:'comments',comments:[attrs]});
+          continue;
+        }
       }
       plain+=line;
     }
@@ -34,7 +59,7 @@
   // 渲染与复制共用的切片：Lead 动作信封和 Codex 可视化单独成卡片，其余正文走 Markdown。
   const segments = text => {
     const parts=typeof splitTeamActions === 'function' ? splitTeamActions(text, codeLines) : [{type:'text', text:String(text || '')}];
-    return parts.flatMap(part=>part.type==='text'?visualizationSegments(part.text):[part]);
+    return parts.flatMap(part=>part.type==='text'?lineCardSegments(part.text):[part]);
   };
 
   // Build nodes from parsed tokens; model output never becomes executable HTML.
@@ -57,6 +82,48 @@
       anchor.rel = 'noopener noreferrer';
       if (title) anchor.title = title;
       return anchor;
+    }
+    // 代码评审评论卡：标题行给优先级、标题与文件位置（路径只留末两段，全路径放 title），
+    // 点开看评论正文；对齐桌面端「N 条评论」的折叠卡。
+    function codeCommentsCard(comments) {
+      const details = document.createElement('details');
+      details.className = 'code-comments';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = comments.length + ' ' + t('条评论');
+      details.append(summary);
+      for (const comment of comments) {
+        const item = document.createElement('details');
+        item.className = 'code-comment';
+        const head = document.createElement('summary');
+        const priority = /^\d+$/.test(String(comment.priority ?? '')) ? 'P' + comment.priority : '';
+        if (priority) {
+          const badge = document.createElement('span');
+          badge.className = 'code-comment-priority';
+          badge.textContent = priority;
+          head.append(badge);
+        }
+        const title = document.createElement('strong');
+        title.textContent = String(comment.title || '').replace(/^\[P\d+\]\s*/, '') || t('评论');
+        head.append(title);
+        if (comment.file) {
+          const location = document.createElement('span');
+          location.className = 'code-comment-location';
+          const short = String(comment.file).split('/').filter(Boolean).slice(-2).join('/');
+          location.textContent = short + (comment.start ? ':' + comment.start + (comment.end && comment.end !== comment.start ? '-' + comment.end : '') : '');
+          location.title = comment.file;
+          head.append(location);
+        }
+        item.append(head);
+        if (comment.body) {
+          const text = document.createElement('div');
+          text.className = 'code-comment-body';
+          appendTokens(markdown.parse(String(comment.body), {}), text);
+          item.append(text);
+        }
+        details.append(item);
+      }
+      return details;
     }
     // Collapsed in-chat preview for .html/.htm artifacts: a sandboxed iframe
     // that only fetches its src when expanded, plus a keep-new-tab link.
@@ -207,7 +274,8 @@
           const unavailable=document.createElement('p');unavailable.className='muted visualization-unavailable';
           unavailable.textContent=t('可视化文件不可用');body.append(unavailable);
         }
-      }else appendTokens(markdown.parse(part.text, {}), body);
+      }else if(part.type==='comments')body.append(codeCommentsCard(part.comments));
+      else appendTokens(markdown.parse(part.text, {}), body);
     }
     node.append(body);
   };

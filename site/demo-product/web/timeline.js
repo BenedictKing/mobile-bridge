@@ -616,6 +616,8 @@ class ChatTimeline {
           node=document.createElement(activity&&!steered&&!maintenance&&!row.backgroundTask?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
+    // 全部完成的计划收起时只留标题（计划 · N/N ✓），进行中的仍列出条目看进度。
+    if(planEntries&&planEntries.every(entry=>entry.status==='completed'))node.dataset.planDone='';
     if(row.backgroundTask)node.dataset.backgroundTask='';
     if(notice){node.dataset.kind='taskNotification';if(notice.severity)node.dataset.severity=notice.severity;}
     // CSS 以 data-tool（而非具体 kind）区分工具行：所有管线的工具调用折叠态一致。

@@ -1522,33 +1522,8 @@ function renderAcpInput(request){
   const id=currentId,host=currentHost,card=el('section','approval'),params=request.params||{};
   card.dataset.request=String(request.id);card.append(el('h3','',t('Agent 需要你的回复')));
   if(params.message)card.append(el('p','',params.message));
-  const schema=params.schema||{},required=new Set(schema.required||[]),controls={};
-  const form=el('form');
-  for(const [key,field] of Object.entries(schema.properties||{})){
-    const label=el('label','',field.title||field.description||key);
-    if(field.title&&field.description)label.append(el('p','muted',field.description));
-    const variants=Array.isArray(field.oneOf)?field.oneOf:Array.isArray(field.enum)?field.enum.map(value=>({const:value,title:String(value)})):field.type==='array'&&Array.isArray(field.items?.anyOf)?field.items.anyOf:null;
-    let input;
-    if(field.type==='array'&&variants){
-      input=el('div','choice-list');const boxes=[];
-      for(const option of variants){
-        const value=String(option.const??option),row=el('label','',option.title||value),box=el('input');
-        box.type='checkbox';box.value=value;row.prepend(box);input.append(row);boxes.push(box);
-      }
-      controls[key]=()=>boxes.filter(box=>box.checked).map(box=>box.value);
-    }else if(variants){
-      input=el('select');input.append(new Option(t('请选择…'),''));
-      for(const option of variants)input.append(new Option(option.title||String(option.const??option),String(option.const??option)));
-      controls[key]=()=>input.value;
-    }else{
-      input=el('input');input.type=field.type==='boolean'?'checkbox':['number','integer'].includes(field.type)?'number':'text';
-      if(input.type==='number')input.step=field.type==='integer'?'1':'any';
-      if(input.type==='text'&&typeof field.pattern==='string')input.pattern=field.pattern;
-      controls[key]=()=>input.type==='checkbox'?input.checked:input.value===''?undefined:['number','integer'].includes(field.type)?Number(input.value):input.value;
-    }
-    input.required=required.has(key)&&input.type!=='checkbox';
-    label.append(input);form.append(label);
-  }
+  const form=el('form'),schemaForm=BridgeSchemaForm.build(params.schema||{},{t});
+  form.append(...schemaForm.fields);
   const actions=el('div','actions'),error=el('p','error');
   let busy=submittedRequestIds.has(request.id);
   async function submit(response){
@@ -1561,7 +1536,7 @@ function renderAcpInput(request){
   const no=el('button','secondary',t('拒绝'));no.type='button';no.disabled=busy;no.onclick=()=>submit({action:'decline'});
   const cancel=el('button','secondary',t('取消'));cancel.type='button';cancel.disabled=busy;cancel.onclick=()=>submit({action:'cancel'});
   actions.append(yes,no,cancel);
-  form.onsubmit=event=>{event.preventDefault();const content={};for(const [key,get] of Object.entries(controls)){const value=get();if(value===undefined||value===''||(Array.isArray(value)&&!value.length)){if(required.has(key)){error.textContent=t('请填写所有必填项');return;}continue;}content[key]=value;}submit({action:'accept',content});};
+  form.onsubmit=event=>{event.preventDefault();const answer=schemaForm.collect();if(answer.missing){error.textContent=t('请填写所有必填项');return;}submit({action:'accept',content:answer.content});};
   form.append(actions,error);card.append(form);
   if(busy)card.append(el('p','muted',t('已发送，等待桌面确认…')));
   return card;

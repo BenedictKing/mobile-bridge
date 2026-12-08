@@ -288,6 +288,19 @@ function renderTeamQuestionCard(question,{state,decide,rerender,openSession}){
       optionButton.onclick=()=>decide({optionId:option.id});
       actionsBox.append(optionButton);
     }
+  }else if(question.kind==='input'&&question.schema&&typeof BridgeSchemaForm!=='undefined'){
+    // 问题本体在表单 schema 里（summary 只是“请回答 N 个问题”之类的概述）：
+    // 逐题渲染，回答按字段回传对象；state.values 跨重渲染保留草稿。
+    const form=BridgeSchemaForm.build(question.schema,{t,values:state.values||{},onChange:values=>{state.values=values;}});
+    const fields=node('div',undefined,'team-question-form');fields.append(...form.fields);card.append(fields);
+    const submit=button(t('提交回答'));
+    submit.className='primary';submit.disabled=state.busy;
+    submit.onclick=()=>{
+      const answer=form.collect();
+      if(answer.missing){state.error=t('请填写所有必填项');rerender();return;}
+      decide({action:'accept',content:answer.content});
+    };
+    actionsBox.append(submit);
   }else if(question.kind==='input'){
     const label=node('label'),input=document.createElement('textarea');
     input.rows=3;input.maxLength=100000;input.value=state.draft;

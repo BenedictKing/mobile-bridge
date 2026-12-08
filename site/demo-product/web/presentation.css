@@ -231,7 +231,7 @@ main{background:var(--page);overflow:hidden}
    commandExecution/execute，失败状态在折叠标题保留。子 Agent 收起时保留短提示词预览
    和全部非提示词内容，展开后才切换为完整正文。已批准的自动审查折叠时也只显示标题；
    其他 activity（思考摘要、计划）保留三行预览。 */
-.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
+.activity[data-plan-done]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
 .activity[data-kind=subagent]>.subagent-collapsed{display:none}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
 .subagent-prompt-preview{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
