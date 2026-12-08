@@ -67,6 +67,58 @@ for line in sys.stdin:
 	manager.Close()
 }
 
+// TestMergePendingSkipsCreateHandshake：Create 握手期间会话以请求 id 登记，
+// session/new 返回后才换成 Agent 自己的 id。握手中的请求 id 不能出现在列表里，
+// 否则列表会出现一个随后就失效、且与创建记录对不上的行。
+func TestMergePendingSkipsCreateHandshake(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	gate := filepath.Join(t.TempDir(), "release")
+	script := `import json,os,sys,time
+for line in sys.stdin:
+ m=json.loads(line); method=m.get("method"); ident=m.get("id")
+ if method == "initialize": result={"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"fake"},"authMethods":[]}
+ elif method == "session/new":
+  while not os.path.exists(` + fmt.Sprintf("%q", gate) + `): time.sleep(0.02)
+  result={"sessionId":"sess-created"}
+ else: result={}
+ print(json.dumps({"jsonrpc":"2.0","id":ident,"result":result}),flush=True)
+`
+	path := filepath.Join(t.TempDir(), "agent.py")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewCommand([]string{python, "-u", path})
+	defer manager.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, createErr := manager.Create("request-id", "/work", "团队执行", 5*time.Second)
+		done <- createErr
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for manager.Peek("request-id") == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("Create never registered the handshake handle")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rows := manager.MergePending(nil); len(rows) != 0 {
+		t.Fatalf("handshake handle leaked into the list: %v", rows)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	rows := manager.MergePending(nil)
+	if len(rows) != 1 || rows[0].MustGet("sessionId") != "sess-created" {
+		t.Fatalf("created session should list under the agent id: %v", rows)
+	}
+}
+
 func TestOpenDoesNotTreatHistoryReplayAsInteraction(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {

@@ -35,6 +35,11 @@ type Session struct {
 	Title       string
 	CreatedAtMs int64
 
+	// creating (guarded by mu) marks a Create still in its handshake: the
+	// handle is registered under the request id, which the agent replaces with
+	// its own id on session/new, so the pending list must not surface it yet.
+	creating bool
+
 	mu               sync.Mutex
 	promptRunning    bool
 	promptDone       chan struct{}
@@ -640,8 +645,11 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 			continue
 		}
 		session.mu.Lock()
-		title := session.Title
+		title, creating := session.Title, session.creating
 		session.mu.Unlock()
+		if creating {
+			continue
+		}
 		restoreTitle(id, title)
 		if title == "" {
 			title = "未命名聊天"
@@ -1093,7 +1101,7 @@ func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session
 		return nil, err
 	}
 	createdAt := int64(m.now() * 1000)
-	session := &Session{ID: id, Cwd: cwd, Title: title, CreatedAtMs: createdAt, Process: process,
+	session := &Session{ID: id, Cwd: cwd, Title: title, CreatedAtMs: createdAt, Process: process, creating: true,
 		View: m.newView(id, title, cwd), active: true, mediaDir: m.MediaDir, usage: m.Usage, kind: m.Kind, pending: map[string]*jsoncompat.Object{}, pendingIDs: map[string]any{}, pendingKinds: map[string]string{}, changed: make(chan struct{}), touched: time.Now(), lastActivity: time.Now()}
 	session.interactionReady = true
 	session.autoApprove = m.AutoApprove
@@ -1137,6 +1145,7 @@ func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session
 	}
 	session.applySessionResult(initializeResult, value)
 	session.mu.Lock()
+	session.creating = false
 	session.signalLocked()
 	session.mu.Unlock()
 	// The agent only lists this session after its first turn; remember it so
