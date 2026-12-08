@@ -1357,7 +1357,9 @@ const desktopQueue=view.desktopQueueAvailable&&desktopRuntime&&view.host==='loca
 const terminal=view.executionTarget==='terminal'&&!readOnly;
 $('open-desktop-chat').hidden=!desktopQueue;
 $('reconnect').querySelector('span').textContent=t(desktopQueue||terminal?'接入实时控制':'重新连接');
-const migrationText=migrationNotice(view.migration);$('notice').hidden=view.connected&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
+// 团队视图复用主控会话：空闲回收后历史照常可读、发送会自动重连，不再提示“暂未连接”。
+const idleTeamLead=!!currentTeam&&!view.connected&&!view.activating&&!view.connecting&&!view.connectionError&&!desktopQueue&&!terminal&&!readOnly;
+const migrationText=migrationNotice(view.migration);$('notice').hidden=(view.connected||idleTeamLead)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   // 运行中统一排队；需要立即执行时在排队消息中操作。
   renderExecutionState(view);
   const sendMode=view.status==='active'?'queue':'send';$('send-mode').value=sendMode;syncTeamQueueMode($('send-mode').value);
@@ -2865,9 +2867,15 @@ function openTeamRun(teamId,runId,fromRoute=false,taskId='',pendingRow=null){
     }
   });
 }
+// 在项目聊天里点「团队」直达该项目团队；已在团队聊天或项目没有团队时进工作台总览。
+function openTeamsEntry(){
+  const team=!currentTeam&&state?.project&&state.host==='local'&&!$('chat').hidden?teamChat?.teamForProject({key:state.project,cwd:state.cwd}):null;
+  if(team)openTeamChat(team).catch(error=>toast(error.message));
+  else openTeamDashboard();
+}
 /* 团队工作台独立使用 #teams 深链；Run 摘要只在工作台可见时 15s 轮询。 */
 if(teamsPanel){
-  $('teams-button').onclick=()=>openTeamDashboard();
+  $('teams-button').onclick=openTeamsEntry;
   $('chats-button').onclick=()=>{
     if(teamDashboardPage&&!teamDashboardPage.hidden){leaveTeamDashboard();return;}
     openChatWorkspace();
