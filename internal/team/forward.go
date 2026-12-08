@@ -129,13 +129,20 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 	// 与首次不同的字节，同 submissionID 入队被账本按「同一消息标识不能用于
 	// 不同内容」拒绝（评审遗留③）。
 	recordedAt := ""
-	if recorded := s.forwardRecorded(run.ID, idempotencyKey); recorded != nil {
+	recorded := s.forwardRecorded(run.ID, idempotencyKey)
+	if recorded != nil {
 		if payloadString(recorded.Payload, "sourceTaskId") != req.SourceTaskID ||
 			payloadString(recorded.Payload, "sourceSessionId") != req.SourceSessionID ||
 			payloadString(recorded.Payload, "targetMemberId") != req.TargetMemberID {
 			return "", false, errors.New("同一转发请求不能用于不同内容")
 		}
-		if _, ok := s.queue.Submission(member.SessionID, submissionID); ok {
+	}
+	targetSessionID, err := s.forwardTargetSession(team, run, member, req.RequestID, recorded)
+	if err != nil {
+		return "", false, err
+	}
+	if recorded != nil {
+		if _, ok := s.queue.Submission(targetSessionID, submissionID); ok {
 			return submissionID, true, nil
 		}
 		// 崩溃窗口（journal 已落、入队未达）：落入 ③④ 补投（duplicate=true）。
@@ -204,14 +211,14 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 	}
 	if alreadyRecorded {
 		// 只补入队（账本幂等，同 id 同内容零副作用；内容与首次字节全等）。
-		if _, _, err := s.queue.Enqueue(member.SessionID, submissionID, ComposeTaskMessage(contextText, note)); err != nil {
+		if _, _, err := s.queue.Enqueue(targetSessionID, submissionID, ComposeTaskMessage(contextText, note)); err != nil {
 			return "", false, fmt.Errorf("转发入队失败: %w", err)
 		}
 		return submissionID, true, nil
 	}
 	payload := map[string]any{
 		"targetMemberId": req.TargetMemberID,
-		"sessionId":      member.SessionID,
+		"sessionId":      targetSessionID,
 		"submissionId":   submissionID,
 		"recordedAt":     at,
 		"contextChars":   jsoncompat.Num(len([]rune(contextText))),
@@ -230,12 +237,34 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 	}
 	event := newEvent(fresh.ID, EventTaskForwarded, "user", payload)
 	event.IdempotencyKey = idempotencyKey
-	if err := s.journal.Append(event); err != nil {
-		return "", false, fmt.Errorf("转发记账失败: %w", err)
+	if forwardOpensThread(team, fresh, targetSessionID) {
+		// 转发新开的会话登记为目标能力档在本 Run 的工作线（与转发事实同批
+		// 落账）：再次转发给同一成员时 forwardTargetSession 能找回这条线，
+		// 不再另开冷会话丢掉上一次转发的上下文。
+		threadID := "th_" + member.ID + "_forward_" + req.RequestID
+		if err := s.commitRun(fresh.ID, func(run *Run) ([]*Event, bool) {
+			events := []*Event{event}
+			if findThreadIn(run, threadID) == nil {
+				now := time.Now()
+				run.Threads = append(run.Threads, ExecutionThread{ID: threadID, MemberID: member.ID,
+					AgentKind: member.AgentKind, ProviderSessionID: targetSessionID, CreatedAt: now, UpdatedAt: now})
+				events = append(events, newEvent(run.ID, EventThreadBound, "runner", map[string]any{
+					"threadId": threadID, "memberId": member.ID,
+					"providerSessionId": targetSessionID, "agentKind": member.AgentKind,
+				}))
+			}
+			return events, true
+		}); err != nil {
+			return "", false, fmt.Errorf("转发记账失败: %w", err)
+		}
+	} else {
+		if err := s.journal.Append(event); err != nil {
+			return "", false, fmt.Errorf("转发记账失败: %w", err)
+		}
+		s.emit(event)
 	}
-	s.emit(event)
 	// 先记账后入队（§3.1 原则 4）：崩溃在两者之间由上方重放路径补投。
-	status, duplicate, err := s.queue.Enqueue(member.SessionID, submissionID, ComposeTaskMessage(contextText, note))
+	status, duplicate, err := s.queue.Enqueue(targetSessionID, submissionID, ComposeTaskMessage(contextText, note))
 	if err != nil {
 		return "", false, fmt.Errorf("转发入队失败（账本状态 %s）: %w", status, err)
 	}
@@ -397,14 +426,64 @@ func forwardSourceMember(team *Team, run *Run, sourceTaskID, sourceSessionID str
 		}
 		return ""
 	}
-	if sourceSessionID != "" && team != nil {
-		for _, member := range team.Members {
-			if member.SessionID == sourceSessionID {
-				return member.ID
-			}
+	if sourceSessionID == "" || team == nil {
+		return ""
+	}
+	if sourceSessionID == team.LeadSessionID {
+		return team.LeadID
+	}
+	for _, thread := range run.Threads {
+		if thread.ProviderSessionID == sourceSessionID {
+			return thread.MemberID
 		}
 	}
 	return ""
+}
+
+// forwardOpensThread 判断转发的目标会话是否尚未登记为本 Run 的工作线
+// （Lead 控制会话不是工作线）。
+func forwardOpensThread(team *Team, run *Run, sessionID string) bool {
+	if sessionID == "" || sessionID == team.LeadSessionID {
+		return false
+	}
+	for _, thread := range run.Threads {
+		if thread.ProviderSessionID == sessionID {
+			return false
+		}
+	}
+	return true
+}
+
+// forwardTargetSession 选择转发的目标会话（锁外慢 I/O，可能新建会话）：已记账
+// 的转发沿用记账时的会话（重放与首次入队同一会话）；目标是 Lead 时用团队控制
+// 会话；否则用该能力档在本 Run 最近的工作线会话；都没有则新开一条转发工作线。
+func (s *Service) forwardTargetSession(team *Team, run *Run, member *TeamMember, requestID string, recorded *Event) (string, error) {
+	if recorded != nil {
+		if sessionID := payloadString(recorded.Payload, "sessionId"); sessionID != "" {
+			return sessionID, nil
+		}
+	}
+	if member.ID == team.LeadID {
+		if team.LeadSessionID == "" {
+			return "", errors.New("团队缺少 Lead 控制会话")
+		}
+		return team.LeadSessionID, nil
+	}
+	var latest *ExecutionThread
+	for i := range run.Threads {
+		thread := &run.Threads[i]
+		if thread.MemberID == member.ID && thread.ProviderSessionID != "" &&
+			(latest == nil || thread.UpdatedAt.After(latest.UpdatedAt)) {
+			latest = thread
+		}
+	}
+	if latest != nil {
+		return latest.ProviderSessionID, nil
+	}
+	if s.ExecutionSessions == nil || team.ProjectCwd == "" {
+		return "", errors.New("目标成员在本 Run 没有会话，且网关无法为它新建会话")
+	}
+	return s.ExecutionSessions.EnsureExecutionSession(team.ID, run.ID+"/th_"+member.ID+"_forward_"+requestID, member, team.ProjectCwd)
 }
 
 func forwardPathExists(edges map[string][]string, from, target string, visiting map[string]bool) bool {

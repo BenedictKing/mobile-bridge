@@ -207,7 +207,7 @@ func (s *Service) confirmTaskInterrupt(team *Team, runID, targetTaskID string) e
 	if member == nil {
 		return errors.New("目标成员不存在，停止结果未知")
 	}
-	sessionID := taskProviderSessionID(run, target, member)
+	sessionID := taskProviderSessionID(team, run, target)
 	sub, ok := s.queue.Submission(sessionID, target.SubmissionID)
 	if ok && (sub.Status == SubStatusQueued || sub.NativeTurn && sub.Status == SubStatusUnknown) {
 		if err := s.queue.CancelSubmission(sessionID, target.SubmissionID); err == nil {

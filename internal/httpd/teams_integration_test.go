@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func teamAgent(t *testing.T, dir string) []string {
 	if err != nil {
 		t.Skip(err)
 	}
-	script := `import json,os,re,sys,threading,time
+	script := `import fcntl,json,os,re,sys,threading,time
 DIR = "` + dir + `"
 LOCK = threading.Lock()
 STATE = {"event": threading.Event(), "cancelled": False}
@@ -88,14 +89,21 @@ def record(name, value):
  with open(os.path.join(DIR, name), "a") as fh:
   fh.write(value + "\n")
 def next_session():
+ # 网关会并发拉起多个伪 Agent 进程（每条工作线一个会话）：取号加文件锁，
+ # 并跳过夹具预置在 sessions.txt 里的 ID，避免两个会话撞号。
  path = os.path.join(DIR, "counter.txt")
- try:
-  n = int(open(path).read().strip() or "0")
- except Exception:
-  n = 0
- n += 1
- open(path, "w").write(str(n))
- return "km-team-%d" % n
+ with open(os.path.join(DIR, "counter.lock"), "a") as lock:
+  fcntl.flock(lock, fcntl.LOCK_EX)
+  try:
+   n = int(open(path).read().strip() or "0")
+  except Exception:
+   n = 0
+  taken = {row["sessionId"] for row in known_sessions()}
+  n += 1
+  while "km-team-%d" % n in taken:
+   n += 1
+  open(path, "w").write(str(n))
+  return "km-team-%d" % n
 def known_sessions():
  rows = []
  try:
@@ -164,6 +172,8 @@ def handle_prompt(m, ident):
  sid = (m.get("params") or {}).get("sessionId") or "?"
  record("prompts.log", sid + "\x00" + text.replace("\n", "\\n"))
  record("blocks.log", sid + "\x00" + ",".join(b.get("type", "") for b in blocks if isinstance(b, dict)))
+ # 交接包转述的是前情（Run 目标、他人结果），不是本回合指令：触发词只认其余正文。
+ text = re.sub(r"\[Team handoff\].*?(?=\[Team context\]|\[Assigned task\]|$)", "", text, flags=re.S)
  # 阶段三分支先于 FAIL 族：修复提示词里引用的违规模板可能含 FAIL 等字样。
  repair = re.search(r"动作块第 (\d+) 次解析失败", text)
  script = None if repair else re.search(r"REPLYACTIONS:([A-Za-z0-9_-]+)", text)
@@ -375,10 +385,13 @@ func newTeamIntegrationEnv(t *testing.T, dataDir string) *teamIntegrationEnv {
 	manager.Label = "Kimi"
 	server.ACPAgents = map[string]*acpruntime.Manager{"kimi": manager}
 	// 派发驱动①：照 main.go:866-881 挂 settle 钩子（turn 落定立即派发该会话
-	// 的下一条排队消息）。Cleanup 先置 nil 防断言后的后台活动（queue_test.go:
-	// 233 惯例），再关进程。
+	// 的下一条排队消息）。Cleanup 先关钩子防断言后的后台活动，再关进程；只翻
+	// 原子开关、不改写字段——后台派发可能正在 Create 里读 AutoContinue。
+	var settleStopped atomic.Bool
 	manager.AutoContinue = func(session *acpruntime.Session) {
-		server.QueueSettleACP("kimi", session)
+		if !settleStopped.Load() {
+			server.QueueSettleACP("kimi", session)
+		}
 	}
 	queueAdapter, resolver := NewTeamAdapters(server)
 	server.TeamStore = store
@@ -389,7 +402,7 @@ func newTeamIntegrationEnv(t *testing.T, dataDir string) *teamIntegrationEnv {
 	}
 	t.Cleanup(func() { inputJournal.Close() })
 	t.Cleanup(func() { manager.Close() })
-	t.Cleanup(func() { manager.AutoContinue = nil })
+	t.Cleanup(func() { settleStopped.Store(true) })
 	server.TeamInputs = team.LoadInputLedger(filepath.Join(dataDir, "team-inputs.json"), inputJournal)
 	// TeamJournal 供 /stats 端点全量重放 journal（main.go:928-930 的同构
 	// 装配：与 TeamStore 同源；缺它 stats 端点按 409 拒绝）。
@@ -426,6 +439,7 @@ func reopenTeamIntegrationEnv(t *testing.T, dataDir string) *teamIntegrationEnv 
 }
 
 func (e *teamIntegrationEnv) request(method, target, body string) *httptest.ResponseRecorder {
+	body = legacyTeamCreateBody(e.server, method, target, body, e.dataDir)
 	return featureRequest(e.server, e.token, e.csrf, method, target, body)
 }
 
@@ -462,11 +476,13 @@ func awaitCond(t *testing.T, timeout time.Duration, check func() bool) bool {
 	return check()
 }
 
-// createTeamWithMembers 创建团队（leadId 缺省落在首个成员上，teams.go:177-179）。
+// createTeamWithMembers 建团。成员是能力档（docs/team-member-profiles-design.md）：
+// 用例可写 {"id":"dev","agent":"kimi","role":"member"}；旧的 sessionId 写法与
+// 缺省的项目空间由 request 里的 legacyTeamCreateBody 统一换算。
 func (e *teamIntegrationEnv) createTeamWithMembers(t *testing.T, membersJSON string) string {
 	t.Helper()
-	body := `{"name":"集成团队","members":` + membersJSON + `}`
-	response := e.request(http.MethodPost, "/api/teams", body)
+	e.ensureProjectAnchor(t)
+	response := e.request(http.MethodPost, "/api/teams", `{"name":"集成团队","members":`+membersJSON+`}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("创建团队失败: %d %s", response.Code, response.Body.String())
 	}
@@ -477,6 +493,23 @@ func (e *teamIntegrationEnv) createTeamWithMembers(t *testing.T, membersJSON str
 		t.Fatal(err)
 	}
 	return created.ID
+}
+
+// ensureProjectAnchor 保证测试目录能解析成项目空间：项目列表来自已有会话
+// （用户总是从已有项目建团），目录下还没有会话时先建一个作锚点。
+func (e *teamIntegrationEnv) ensureProjectAnchor(t *testing.T) {
+	t.Helper()
+	rows, err := e.manager.List(15 * time.Second)
+	if err != nil {
+		t.Fatalf("session/list 失败: %v", err)
+	}
+	for _, row := range rows {
+		if cwd, _ := row.MustGet("cwd").(string); cwd == e.dataDir {
+			return
+		}
+	}
+	e.createMemberSession(t, "project-anchor", "项目锚点")
+	e.manager.RefreshList() // 项目列表读 session/list 缓存，刷新后才看得到锚点。
 }
 
 func (e *teamIntegrationEnv) createRun(t *testing.T, teamID, body string) string {
@@ -522,6 +555,14 @@ func taskExecutionSession(t *testing.T, run map[string]any, taskID string) strin
 	}
 	t.Fatalf("任务 %s 没有绑定可用的执行会话: thread=%s run=%v", taskID, threadID, run)
 	return ""
+}
+
+// taskDispatchSession 返回任务派发所在的会话（工作线会话，成员不再绑定会话）；
+// 尚未派发时为空。
+func taskDispatchSession(t *testing.T, run map[string]any, taskID string) string {
+	t.Helper()
+	sessionID, _ := teamTaskOf(t, run, taskID)["dispatchSessionId"].(string)
+	return sessionID
 }
 
 // drive 是派发驱动②：每个节拍同步执行一次派发巡检（即 StartQueueWorker 的
@@ -600,6 +641,8 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+sessionA+
 		`","role":"lead","name":"负责人"},{"id":"dev","sessionId":"`+sessionB+
 		`","role":"member","name":"开发"}]`)
+	// Lead 控制会话由建团创建；成员只是能力档，任务各自落在工作线会话。
+	leadControl := env.server.TeamStore.Team(teamID).LeadSessionID
 	runID := env.createRun(t, teamID, `{"goal":"三阶段验收","mode":"pipeline","plan":[
 		{"id":"design","memberId":"lead","prompt":"请给出 DESIGN 阶段的设计方案","writeLock":"none"},
 		{"id":"implement","memberId":"dev","prompt":"请完成 IMPLEMENT hold 阶段的实现","dependsOn":["design"],"writeLock":"exclusive"},
@@ -618,7 +661,7 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 		case "dispatching", "running":
 			result := taskResultOf(t, design)
 			text, _ := result["result"].(string)
-			if result["sessionId"] != "" && result["sessionId"] != sessionA && result["turnId"] != "" && strings.Contains(text, "DESIGN") {
+			if result["sessionId"] != "" && result["sessionId"] != leadControl && result["turnId"] != "" && strings.Contains(text, "DESIGN") {
 				sawDesignResultEarly = true
 			}
 			return true
@@ -655,11 +698,16 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 	}
 	designResult := taskResultOf(t, teamTaskOf(t, detail, "design"))
 	designSession, _ := designResult["sessionId"].(string)
-	if designSession == "" || designSession == sessionA || !env.manager.Knows(designSession) {
-		t.Fatalf("Lead design 应归属独立执行会话，控制会话=%s result=%v", sessionA, designResult)
+	if designSession == "" || designSession == leadControl || !env.manager.Knows(designSession) {
+		t.Fatalf("Lead design 应归属独立执行会话，控制会话=%s result=%v", leadControl, designResult)
 	}
-	if result := taskResultOf(t, teamTaskOf(t, detail, "implement")); result["sessionId"] != sessionB {
-		t.Fatalf("implement 结果应归属会话 B: %v", result["sessionId"])
+	// implement 开新工作线；review 是同能力档的依赖后继，续用同一会话。
+	implementSession, _ := taskResultOf(t, teamTaskOf(t, detail, "implement"))["sessionId"].(string)
+	if implementSession == "" || implementSession == designSession || implementSession == leadControl || implementSession == sessionB {
+		t.Fatalf("implement 应在自己的工作线会话: %q", implementSession)
+	}
+	if result := taskResultOf(t, teamTaskOf(t, detail, "review")); result["sessionId"] != implementSession {
+		t.Fatalf("review 应续用 implement 的工作线会话 %s: %v", implementSession, result["sessionId"])
 	}
 
 	// prompts.log 严格按 design→implement→review 顺序，且各落在本成员会话。
@@ -675,9 +723,9 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 	if !(designAt < implementAt && implementAt < reviewAt) {
 		t.Fatalf("派发顺序应严格为 design→implement→review: %d %d %d", designAt, implementAt, reviewAt)
 	}
-	if records[designAt].session != designSession || records[implementAt].session != sessionB ||
-		records[reviewAt].session != sessionB {
-		t.Fatalf("任务应派发到 Lead 执行会话和普通成员会话: lead=%s B=%s 记录=%v", designSession, sessionB, records)
+	if records[designAt].session != designSession || records[implementAt].session != implementSession ||
+		records[reviewAt].session != implementSession {
+		t.Fatalf("任务应派发到各自的工作线会话: lead=%s impl=%s 记录=%v", designSession, implementSession, records)
 	}
 	// 依赖任务的提示词带 [Team context] 信封与上游结果（§7.1）。
 	if !strings.Contains(records[implementAt].text, "[Team context]") ||
@@ -687,7 +735,7 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 	}
 
 	// Lead 控制聊天只负责收发与反馈；执行 transcript 留在 Run 专属会话。
-	timelineA := env.request(http.MethodGet, "/api/sessions/"+sessionA+"/timeline?limit=50", "")
+	timelineA := env.request(http.MethodGet, "/api/sessions/"+leadControl+"/timeline?limit=50", "")
 	if timelineA.Code != http.StatusOK || strings.Contains(timelineA.Body.String(), "DESIGN") ||
 		strings.Contains(timelineA.Body.String(), "已完成：") {
 		t.Fatalf("Lead 控制会话不应混入 design 执行记录: %d %s", timelineA.Code, timelineA.Body.String())
@@ -697,10 +745,10 @@ func TestTeamIntegrationPipelineAcceptance(t *testing.T) {
 		!strings.Contains(timelineDesign.Body.String(), "已完成：") {
 		t.Fatalf("Lead 执行会话 timeline 应含 design 内容与结果: %d %s", timelineDesign.Code, timelineDesign.Body.String())
 	}
-	timelineB := env.request(http.MethodGet, "/api/sessions/"+sessionB+"/timeline?limit=50", "")
+	timelineB := env.request(http.MethodGet, "/api/sessions/"+implementSession+"/timeline?limit=50", "")
 	if timelineB.Code != http.StatusOK || !strings.Contains(timelineB.Body.String(), "IMPLEMENT") ||
 		!strings.Contains(timelineB.Body.String(), "REVIEW") {
-		t.Fatalf("会话 B timeline 应含 implement/review 内容: %d %s", timelineB.Code, timelineB.Body.String())
+		t.Fatalf("implement 工作线 timeline 应含 implement/review 内容: %d %s", timelineB.Code, timelineB.Body.String())
 	}
 }
 
@@ -779,6 +827,7 @@ func TestTeamIntegrationCancelMidRun(t *testing.T) {
 	if submissionID == "" {
 		t.Fatalf("running 任务应带 submissionId: %v", implement)
 	}
+	implementSession := taskDispatchSession(t, env.runDetail(t, teamID, runID), "implement")
 
 	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+runID+"/cancel", `{}`)
 	if response.Code != http.StatusOK {
@@ -803,7 +852,7 @@ func TestTeamIntegrationCancelMidRun(t *testing.T) {
 	// 伪 Agent 侧 turn 被真正取消：Session.Cancel 立即 EndTurn("cancelled")
 	// （manager.go:1062-1083），轮询快照直到最后一个 turn 落 interrupted。
 	interrupted := env.drive(t, teamIntegrationWait, func() bool {
-		session := env.manager.Get(sessionB)
+		session := env.manager.Get(implementSession)
 		if session == nil {
 			return false
 		}
@@ -829,7 +878,7 @@ func TestTeamIntegrationCancelMidRun(t *testing.T) {
 	if got := len(readTeamPrompts(t, env.dataDir)); got != baseline {
 		t.Fatalf("取消后不应再派发: 基线 %d 现在 %d", baseline, got)
 	}
-	entry := env.server.Queue.get(sessionB, submissionID)
+	entry := env.server.Queue.get(implementSession, submissionID)
 	if entry == nil || entry.Status != SubAccepted || entry.QueueAttempts != 0 {
 		t.Fatalf("已派发条目应保持 accepted 且不爬梯: %+v", entry)
 	}
@@ -935,14 +984,17 @@ func writeTeamRestartState(t *testing.T, dataDir, ledgerStatus string) *teamRest
 	now := time.Now()
 	state := &teamRestartState{teamID: "tteam-restart-01", runID: "trun-restart-01", sessionID: "km-team-1"}
 	policy := team.DefaultPolicy()
+	// 生产上已派发的任务必带派发会话与工作线（成员不绑定会话，能力档）。
 	task := &team.Task{ID: "t1", MemberID: "lead", Prompt: "重启对账任务 RESTART-CHECK",
-		Attempt: 1, Ordinal: 1, Status: team.TaskDispatching, WriteLock: team.TaskWriteLockNone}
+		Attempt: 1, Ordinal: 1, Status: team.TaskDispatching, WriteLock: team.TaskWriteLockNone,
+		DispatchSessionID: state.sessionID, ExecutionThreadID: "th-restart-t1"}
 	task.InputHash = team.InputHashFor(task, team.PolicyDigest(policy), "")
 	state.submissionID = team.TaskSubmissionID(state.teamID, state.runID, "t1", 1)
 
 	teamRow := &team.Team{ID: state.teamID, Name: "重启团队",
-		Members: []team.TeamMember{{ID: "lead", SessionID: state.sessionID, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
-		LeadID:  "lead", Policy: policy, CreatedAt: now, UpdatedAt: now}
+		Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+		LeadID:  "lead", Project: "acp:" + hashProject(dataDir), ProjectCwd: dataDir,
+		Policy: policy, CreatedAt: now, UpdatedAt: now}
 	teamRaw, err := json.Marshal(map[string]*team.Team{state.teamID: teamRow})
 	if err != nil {
 		t.Fatal(err)
@@ -952,7 +1004,9 @@ func writeTeamRestartState(t *testing.T, dataDir, ledgerStatus string) *teamRest
 	}
 	run := &team.Run{ID: state.runID, TeamID: state.teamID, Goal: "重启对账",
 		Status: team.RunDispatching, Round: 1, PlanHash: "hand-hash",
-		Tasks: []team.Task{*task}, CreatedAt: now, UpdatedAt: now}
+		Tasks: []team.Task{*task}, CreatedAt: now, UpdatedAt: now,
+		Threads: []team.ExecutionThread{{ID: task.ExecutionThreadID, MemberID: "lead", AgentKind: "kimi",
+			ProviderSessionID: state.sessionID, SourceTaskID: "t1", CreatedAt: now, UpdatedAt: now}}}
 	runRaw, err := json.Marshal(map[string]*team.Run{state.runID: run})
 	if err != nil {
 		t.Fatal(err)
@@ -1069,7 +1123,8 @@ func writeTeamExclusiveRestartState(t *testing.T, dataDir string) *teamRestartSt
 	const sessionLead, sessionDev = "km-team-1", "km-team-2"
 	policy := team.DefaultPolicy()
 	w1 := &team.Task{ID: "w1", MemberID: "lead", Prompt: "重启写锁独占 RESTART-LOCK-ONE hold",
-		Attempt: 1, Ordinal: 0, Status: team.TaskDispatching, WriteLock: team.TaskWriteLockExclusive}
+		Attempt: 1, Ordinal: 0, Status: team.TaskDispatching, WriteLock: team.TaskWriteLockExclusive,
+		DispatchSessionID: sessionLead, ExecutionThreadID: "th-lock-w1"}
 	w1.InputHash = team.InputHashFor(w1, team.PolicyDigest(policy), "")
 	w2 := &team.Task{ID: "w2", MemberID: "dev", Prompt: "重启写锁接棒 RESTART-LOCK-TWO",
 		Ordinal: 1, Status: team.TaskPlanned, WriteLock: team.TaskWriteLockExclusive}
@@ -1079,10 +1134,11 @@ func writeTeamExclusiveRestartState(t *testing.T, dataDir string) *teamRestartSt
 
 	teamRow := &team.Team{ID: state.teamID, Name: "重启写锁团队",
 		Members: []team.TeamMember{
-			{ID: "lead", SessionID: sessionLead, AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-			{ID: "dev", SessionID: sessionDev, AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+			{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+			{ID: "dev", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
 		},
-		LeadID: "lead", Policy: policy, CreatedAt: now, UpdatedAt: now}
+		LeadID: "lead", Project: "acp:" + hashProject(dataDir), ProjectCwd: dataDir,
+		Policy: policy, CreatedAt: now, UpdatedAt: now}
 	teamRaw, err := json.Marshal(map[string]*team.Team{state.teamID: teamRow})
 	if err != nil {
 		t.Fatal(err)
@@ -1091,7 +1147,9 @@ func writeTeamExclusiveRestartState(t *testing.T, dataDir string) *teamRestartSt
 		t.Fatal(err)
 	}
 	run := &team.Run{ID: state.runID, TeamID: state.teamID, Goal: "重启写锁", Status: team.RunDispatching,
-		Round: 1, PlanHash: "hand-lock", Tasks: []team.Task{*w1, *w2}, CreatedAt: now, UpdatedAt: now}
+		Round: 1, PlanHash: "hand-lock", Tasks: []team.Task{*w1, *w2}, CreatedAt: now, UpdatedAt: now,
+		Threads: []team.ExecutionThread{{ID: w1.ExecutionThreadID, MemberID: "lead", AgentKind: "kimi",
+			ProviderSessionID: sessionLead, SourceTaskID: "w1", CreatedAt: now, UpdatedAt: now}}}
 	runRaw, err := json.Marshal(map[string]*team.Run{state.runID: run})
 	if err != nil {
 		t.Fatal(err)
@@ -1277,106 +1335,53 @@ func TestTeamIntegrationRecreatesPreloadedLineageFailure(t *testing.T) {
 	if _, err := env.manager.OpenHistory("lineage-sess", dataDir); err != nil {
 		t.Fatal(err)
 	}
-	leadSession := env.createMemberSession(t, "lineage-lead", "血缘恢复主控")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+leadSession+
-		`","role":"lead"},{"id":"dev","sessionId":"`+placeholder+`","role":"member"}]`)
-	runID := env.createRun(t, teamID, `{"goal":"恢复血缘损坏的成员","mode":"pipeline","plan":[
-		{"id":"t1","memberId":"dev","prompt":"恢复后执行 RECOVERED-CHECK","writeLock":"none"}]}`)
+	env.createMemberSession(t, "lineage-lead", "血缘恢复主控")
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"zcode","role":"lead"},{"id":"dev","agent":"zcode","role":"member"}]`)
+	// 预置一条工作线绑定到血缘损坏的旧会话（相当于续用上一轮会话时发现它已
+	// 无法恢复）：成员不绑定会话，派发应为这条工作线换一个新会话完成任务。
+	run := &team.Run{ID: "run-lineage", TeamID: teamID, Status: team.RunDispatching, Goal: "恢复血缘损坏的工作线", Mode: team.ModePipeline,
+		Tasks: []team.Task{{ID: "t1", MemberID: "dev", Prompt: "恢复后执行 RECOVERED-CHECK", Status: team.TaskPlanned,
+			Ordinal: 0, WriteLock: team.TaskWriteLockNone, ExecutionThreadID: "th_dev_t1"}},
+		Threads: []team.ExecutionThread{{ID: "th_dev_t1", MemberID: "dev", AgentKind: "zcode", ProviderSessionID: placeholder, SourceTaskID: "t1"}}}
+	if err := env.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	runID := run.ID
+	if err := env.server.Teams.RecoverRun(runID); err != nil {
+		t.Fatal(err)
+	}
 
 	if !env.drive(t, teamIntegrationWait, func() bool {
 		return env.runDetail(t, teamID, runID)["status"] == "completed"
 	}) {
 		detail := env.runDetail(t, teamID, runID)
-		t.Fatalf("自动恢复后的 Run 未完成: %v", detail)
+		t.Fatalf("自动换新会话后的 Run 未完成: %v", detail)
 	}
-	member := env.store.Team(teamID).Members[1]
-	if member.SessionID == "" || member.SessionID == placeholder || member.SessionID == "lineage-sess" {
-		t.Fatalf("成员未换绑到替代会话: %+v", member)
+	replacement := taskSession(t, env.runDetail(t, teamID, runID), "t1")
+	if replacement == "" || replacement == placeholder || replacement == "lineage-sess" {
+		t.Fatalf("工作线未换绑到替代会话: %q", replacement)
 	}
 	records := readTeamPrompts(t, dataDir)
-	if len(records) != 1 || records[0].session != member.SessionID ||
+	if len(records) != 1 || records[0].session != replacement ||
 		!strings.Contains(records[0].text, "RECOVERED-CHECK") {
-		t.Fatalf("任务应只派发到替代会话 %s: %+v", member.SessionID, records)
+		t.Fatalf("任务应只派发到替代会话 %s: %+v", replacement, records)
 	}
-	result := taskResultOf(t, teamTaskOf(t, env.runDetail(t, teamID, runID), "t1"))
-	if result["sessionId"] != member.SessionID {
-		t.Fatalf("结果应归属替代会话: %v", result)
-	}
-}
-
-// ---- 用例 7：§13.2 条目 5——成员失效不静默改派 ----
-
-// TestTeamIntegrationDeadMemberRequeueLadder：成员绑定的会话 Manager.Open 打不
-// 开（伪 Agent 对 broken-sess 的 session/load 报错）→ 派发每次 outcomeRequeue
-// 爬一格（每巡检节拍一格，10 次约 1.2s）→ 账本 SubFailed → 任务 failed、Run
-// failed；成员记录仍在、run 详情可见错误，不静默改派；提示词零到达。
-func TestTeamIntegrationDeadMemberRequeueLadder(t *testing.T) {
-	dataDir := t.TempDir()
-	// 伪 Agent 的会话登记：broken-sess 归属 kimi 且带 cwd（冷 List 探测命中），
-	// 但 session/load 报错——归属明确、进程打不开的“成员失效”形态。
-	if err := os.WriteFile(filepath.Join(dataDir, "sessions.txt"),
-		[]byte("broken-sess\x00"+dataDir+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := newTeamIntegrationEnv(t, dataDir)
-	leadSession := env.createMemberSession(t, "dead-member-lead", "失效成员主控")
-	// 预热 list 缓存（生产由 discovery 周期执行，绑定校验与 cwd 解析靠它）。
-	if _, err := env.manager.List(15 * time.Second); err != nil {
-		t.Fatalf("session/list 预热失败: %v", err)
-	}
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+leadSession+
-		`","role":"lead"},{"id":"dev","sessionId":"broken-sess","role":"member"}]`)
-	runID := env.createRun(t, teamID, `{"goal":"成员失效","mode":"pipeline","plan":[
-		{"id":"t1","memberId":"dev","prompt":"坏成员任务 BROKEN-CHECK","writeLock":"none"}]}`)
-
-	if !env.drive(t, teamIntegrationWait, func() bool {
-		return env.runDetail(t, teamID, runID)["status"] == "failed"
-	}) {
-		t.Fatal("成员失效未在时限内爬梯至 failed")
-	}
-	detail := env.runDetail(t, teamID, runID)
-	task := teamTaskOf(t, detail, "t1")
-	if task["status"] != "failed" {
-		t.Fatalf("任务应 failed: %v", task["status"])
-	}
-	// 爬梯原因随错误透出（重试次数 + Agent 原文），用户能据此处理。
-	if text, _ := task["error"].(string); !strings.Contains(text, "队列派发失败") ||
-		!strings.Contains(text, "会话无法恢复：broken-sess") || !strings.Contains(text, "重试 10 次") {
-		t.Fatalf("失败原因应来自账本爬梯并带底层原因: %q", text)
-	}
-	entry := env.server.Queue.get("broken-sess", task["submissionId"].(string))
-	if entry == nil || entry.Status != SubFailed || entry.QueueAttempts != maxQueueAttempts {
-		t.Fatalf("账本应爬满梯次后 failed: %+v", entry)
-	}
-	if records := readTeamPrompts(t, dataDir); len(records) != 0 {
-		t.Fatalf("失效会话不应收到任何提示词: %v", records)
-	}
-	// 成员记录仍在（不静默改派）。
-	response := env.request(http.MethodGet, "/api/teams/"+teamID, "")
-	var teamView struct {
-		Members []struct {
-			ID        string `json:"id"`
-			SessionID string `json:"sessionId"`
-		} `json:"members"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &teamView); err != nil {
-		t.Fatal(err)
-	}
-	if len(teamView.Members) != 2 || teamView.Members[1].ID != "dev" ||
-		teamView.Members[1].SessionID != "broken-sess" {
-		t.Fatalf("失效成员应保留原绑定: %s", response.Body.String())
+	stored := env.store.Team(teamID)
+	if len(stored.Members) != 2 || stored.Members[1].AgentKind != "zcode" || stored.LeadID != "lead" {
+		t.Fatalf("工作线换会话不得改写团队: %+v", stored)
 	}
 }
 
 func TestTeamConversationIntegrationDeliversImageOnce(t *testing.T) {
 	env := newTeamIntegrationEnv(t, t.TempDir())
 	env.server.Uploads = uploads.New(env.dataDir)
-	sessionA := env.createMemberSession(t, "lead-image", "团队图片会话")
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"kimi","role":"lead"}]`)
+	// 团队聊天入口是建团时创建的 Lead 控制会话。
+	sessionA := env.store.Team(teamID).LeadSessionID
 	session := env.manager.Get(sessionA)
 	promptCapabilities := jsoncompat.NewObject()
 	promptCapabilities.Set("image", true)
 	session.Process.Capabilities.Set("promptCapabilities", promptCapabilities)
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+sessionA+`","role":"lead"}]`)
 	uploadID := uuid.NewString()
 	png := []byte("\x89PNG\r\n\x1a\n" + "team-image")
 	if _, err := env.server.Uploads.Put(sessionA, uploadID, "homepage.png", png); err != nil {
@@ -1909,11 +1914,17 @@ func TestTeamIntegration2BroadcastParallel(t *testing.T) {
 		t.Fatal("Run 未在时限内完成")
 	}
 	detail := env.runDetail(t, teamID, runID)
+	leadControl := env.store.Team(teamID).LeadSessionID
 	leadExecutionSession := taskExecutionSession(t, detail, "grp-lead")
-	if leadExecutionSession == sessionA {
-		t.Fatalf("Lead broadcast 分支不应复用控制会话 %s", sessionA)
+	if leadExecutionSession == leadControl {
+		t.Fatalf("Lead broadcast 分支不应复用控制会话 %s", leadControl)
 	}
-	branches := []struct{ id, session string }{{"grp-lead", leadExecutionSession}, {"grp-dev", sessionB}}
+	// 每个分支各开一条工作线。
+	devSession := taskExecutionSession(t, detail, "grp-dev")
+	if devSession == leadExecutionSession || devSession == leadControl {
+		t.Fatalf("dev 分支应在自己的工作线会话: %s", devSession)
+	}
+	branches := []struct{ id, session string }{{"grp-lead", leadExecutionSession}, {"grp-dev", devSession}}
 	for _, branch := range branches {
 		card := teamTaskOf(t, detail, branch.id)
 		if card["status"] != "completed" {
@@ -1924,7 +1935,7 @@ func TestTeamIntegration2BroadcastParallel(t *testing.T) {
 		}
 		result := taskResultOf(t, card)
 		if result["sessionId"] != branch.session {
-			t.Fatalf("任务 %s 的结果应归属本成员会话: %v ≠ %s", branch.id, result["sessionId"], branch.session)
+			t.Fatalf("任务 %s 的结果应归属本分支会话: %v ≠ %s", branch.id, result["sessionId"], branch.session)
 		}
 		turnID, _ := result["turnId"].(string)
 		if turnID == "" {
@@ -1937,8 +1948,8 @@ func TestTeamIntegration2BroadcastParallel(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("应恰好两条分支提示词: %d 条", len(records))
 	}
-	if !((records[0].session == leadExecutionSession && records[1].session == sessionB) ||
-		(records[1].session == leadExecutionSession && records[0].session == sessionB)) {
+	if !((records[0].session == leadExecutionSession && records[1].session == devSession) ||
+		(records[1].session == leadExecutionSession && records[0].session == devSession)) {
 		t.Fatalf("两条提示词应分别落在 Lead 执行会话和开发会话: %v", records)
 	}
 	if records[0].text != records[1].text || records[0].text != prompt {
@@ -1949,24 +1960,17 @@ func TestTeamIntegration2BroadcastParallel(t *testing.T) {
 // 用例 2-2：§12 阶段二验收 / §13.2 条目 12——分支失败 salvage。
 
 // TestTeamIntegration2BroadcastBranchFailureSalvage：broadcast 分支之一失效
-// （broken-sess 爬梯 failed），另一分支完成——Run 折 failed 但 salvage 保住
-// 完成分支结果；下游合并任务不被失败分支级联误杀（组内全终态且 ≥1
-// completed 即释放），其上下文只含完成成员。
+// （能力档的 Agent 起不来，网关无法为该分支开工作线会话），另一分支完成——
+// Run 折 failed 但 salvage 保住完成分支结果；下游合并任务不被失败分支级联
+// 误杀（组内全终态且 ≥1 completed 即释放），其上下文只含完成成员。
 func TestTeamIntegration2BroadcastBranchFailureSalvage(t *testing.T) {
 	dataDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dataDir, "sessions.txt"),
-		[]byte("broken-sess\x00"+dataDir+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	env := newTeamIntegrationEnv(t, dataDir)
-	if _, err := env.manager.List(15 * time.Second); err != nil {
-		t.Fatalf("session/list 预热失败: %v", err)
-	}
-	sessionB := env.createMemberSession(t, "dev-sess", "健全分支会话")
-	sessionC := env.createMemberSession(t, "rev-sess", "合并分支会话")
-	teamID := env.createTeamWithMembers(t, `[{"id":"dev","sessionId":"`+sessionB+
-		`","role":"lead"},{"id":"dead","sessionId":"broken-sess","role":"member"},`+
-		`{"id":"rev","sessionId":"`+sessionC+`","role":"member"}]`)
+	dead := acpruntime.NewCommand([]string{"/usr/bin/false"})
+	env.server.ACPAgents["deadagent"] = dead
+	t.Cleanup(func() { dead.Close() })
+	teamID := env.createTeamWithMembers(t, `[{"id":"dev","agent":"kimi","role":"lead"},`+
+		`{"id":"dead","agent":"deadagent","role":"member"},{"id":"rev","agent":"kimi","role":"member"}]`)
 	runID := env.createRun(t, teamID, `{"goal":"分支失败挽救","mode":"broadcast","plan":[
 		{"id":"grp","memberIds":["dev","dead"],"prompt":"广播分支任务 SALV2-BRANCH","writeLock":"none"},
 		{"id":"merge","memberIds":["dev","rev"],"prompt":"合并任务 SALV2-MERGE 汇总上游结果","writeLock":"none","dependsOn":["grp"]}]}`)
@@ -2030,7 +2034,7 @@ func TestTeamIntegration2FirstSuccessEarlyStop(t *testing.T) {
 	}) {
 		t.Fatal("竞速分支未在时限内并行在途")
 	}
-	releaseAgentTurn(t, env.dataDir, "k1", sessionB)
+	releaseAgentTurn(t, env.dataDir, "k1", taskExecutionSession(t, env.runDetail(t, teamID, runID), "grp-b"))
 	if !awaitCond(t, teamIntegrationWait, func() bool {
 		detail := env.runDetail(t, teamID, runID)
 		return teamTaskOf(t, detail, "grp-b")["status"] == "completed" &&
@@ -2053,8 +2057,8 @@ func TestTeamIntegration2FirstSuccessEarlyStop(t *testing.T) {
 	}
 	// 落败分支的 turn 被真取消（interrupted）且账本条目不被重排队。
 	workerSessionA := taskExecutionSession(t, detail, "grp-a")
-	if workerSessionA == sessionA {
-		t.Fatalf("Lead 败选分支不应复用控制会话 %s", sessionA)
+	if leadControl := env.store.Team(teamID).LeadSessionID; workerSessionA == leadControl {
+		t.Fatalf("Lead 败选分支不应复用控制会话 %s", leadControl)
 	}
 	if status := teamSessionTurnStatus(env.manager.Get(workerSessionA), grpPrompt); status != "interrupted" {
 		t.Fatalf("落败分支的 turn 应被取消为 interrupted: %q", status)
@@ -2199,8 +2203,11 @@ func TestTeamIntegration2Forward(t *testing.T) {
 	}
 	records := readTeamPrompts(t, env.dataDir)
 	forwardAt := promptIndex(records, "FWD-NOTE")
-	if records[forwardAt].session != sessionC {
-		t.Fatalf("转发应落在目标成员会话: %v", records[forwardAt].session)
+	// c 在本 Run 还没有工作线：转发新开一条，不落在 Lead 控制会话或 Lead 执行会话。
+	forwardSession := records[forwardAt].session
+	if forwardSession == "" || forwardSession == env.store.Team(teamID).LeadSessionID ||
+		forwardSession == taskExecutionSession(t, env.runDetail(t, teamID, runID), "t1") {
+		t.Fatalf("转发应落在目标成员的新工作线会话: %v", forwardSession)
 	}
 	text := records[forwardAt].text
 	for _, needle := range []string{"[Team context]", "来源成员：lead", "来源任务：t1",
@@ -2263,8 +2270,8 @@ func TestTeamIntegration2Forward(t *testing.T) {
 	}
 	records = readTeamPrompts(t, env.dataDir)
 	transcriptAt := promptIndex(records, "FWD-TRANS")
-	if records[transcriptAt].session != sessionC {
-		t.Fatalf("会话源转发应落在目标成员会话: %v", records[transcriptAt].session)
+	if records[transcriptAt].session != forwardSession {
+		t.Fatalf("再次转发给 c 应回到它在本 Run 的工作线会话 %s: %v", forwardSession, records[transcriptAt].session)
 	}
 	transcript := records[transcriptAt].text
 	for _, needle := range []string{"来源会话：" + sourceSession, "用户：", "助手：", "已完成：", "FWD-SRC"} {
@@ -2289,7 +2296,7 @@ func TestTeamIntegration2Forward(t *testing.T) {
 // baseRevision、成员会话开在 worktree、Agent 改已跟踪文件后 GET diff 返回
 // unified 文本与双截断标记字段；取消任务后 worktree 目录与用户改动仍在
 // （§13.2 条目 7），脏区显式清理被拒（409 + workspace_cleanup_failed）；
-// 会话 cwd 不在 worktree 的 isolated 派发确定性失败；重启重载后基线仍在。
+// 其他能力档的 isolated 任务在 worktree 里新开会话；重启重载后基线仍在。
 func TestTeamIntegration2Worktree(t *testing.T) {
 	worktree, baseRevision := newTeamWorktreeFixture(t)
 	dataDir := t.TempDir()
@@ -2392,20 +2399,19 @@ func TestTeamIntegration2Worktree(t *testing.T) {
 		t.Fatalf("清理失败后用户改动应仍在: %v", err)
 	}
 
-	// cwd 不匹配：会话不在 worktree 的成员接 isolated 任务 → 派发确定性拒绝。
-	run3 := env.createRun(t, teamID, `{"goal":"cwd 校验","mode":"pipeline","plan":[
-		{"id":"iso3","memberId":"dev2","prompt":"错位任务 WT-MISMATCH","writeLock":"exclusive","workspaceMode":"isolated_worktree","workspaceId":"wt-alpha"}]}`)
+	// 能力档不绑定会话：dev2 的 isolated 任务由网关直接在 worktree 里开工作线
+	// 会话，不会出现「会话开在别处」的错位（该防御校验由 team 包单测覆盖）。
+	run3 := env.createRun(t, teamID, `{"goal":"worktree 新会话","mode":"pipeline","plan":[
+		{"id":"iso3","memberId":"dev2","prompt":"worktree 新会话任务 WT-FRESH","writeLock":"exclusive","workspaceMode":"isolated_worktree","workspaceId":"wt-alpha"}]}`)
 	if !env.drive(t, teamIntegrationWait, func() bool {
-		return env.runDetail(t, teamID, run3)["status"] == "failed"
+		return env.runDetail(t, teamID, run3)["status"] == "completed"
 	}) {
-		t.Fatal("cwd 不匹配的 isolated 任务未在时限内确定性失败")
+		t.Fatal("dev2 的 isolated 任务未在时限内完成")
 	}
-	iso3 := teamTaskOf(t, env.runDetail(t, teamID, run3), "iso3")
-	if text, _ := iso3["error"].(string); !strings.Contains(text, "请把会话开在 worktree 中") {
-		t.Fatalf("失败原因应是 cwd 不一致: %q", text)
-	}
-	if promptIndex(readTeamPrompts(t, dataDir), "WT-MISMATCH") >= 0 {
-		t.Fatal("错位任务不应到达任何成员会话")
+	iso3Session := taskExecutionSession(t, env.runDetail(t, teamID, run3), "iso3")
+	wantCwd, _ := filepath.EvalSymlinks(worktree)
+	if gotCwd, _ := filepath.EvalSymlinks(env.manager.CwdFor(iso3Session)); gotCwd != wantCwd {
+		t.Fatalf("工作线会话应开在 worktree: %q ≠ %q", gotCwd, wantCwd)
 	}
 
 	// 持久化往返：同 dataDir 重启重载后 baseRevision/workspaceId 仍在。
@@ -2496,7 +2502,7 @@ func TestTeamIntegration2VerifyGateExitCode(t *testing.T) {
 // 用例 2-7：§6.3 AIMD 限流降容与错误策略（§13.2 条目 11）。
 
 // TestTeamIntegration2AIMDErrorPolicy：429 文本 → provider_throttled 一次、
-// 桶 window 5→4 且冷却内同桶新任务不被派发；attempt=2 换新 submissionID 重派
+// 桶 window 6→5 且冷却内同桶新任务不被派发；attempt=2 换新 submissionID 重派
 // 完成；quota 文本 → 任务 stopped(outcome=quota)+Run waiting_input、桶不变
 // （共享桶不冻结——另一 Team 同 kind 任务照常完成）；resume 后 attempt+1 重派。
 // poolhooks 不在测试环境装配：quota 停靠与账号池自动切换的任务级交互属生产
@@ -2563,9 +2569,9 @@ func TestTeamIntegration2AIMDErrorPolicy(t *testing.T) {
 			cooldownBucket = i
 		}
 	}
-	if cooldownBucket < 0 || aimd.Buckets[cooldownBucket].Window != 4 ||
-		aimd.Buckets[cooldownBucket].Ceiling != 5 || aimd.Buckets[cooldownBucket].CooldownUntil == "" {
-		t.Fatalf("冷却期桶快照异常（window 应 5→4 且带冷却截止）: %+v", aimd.Buckets)
+	if cooldownBucket < 0 || aimd.Buckets[cooldownBucket].Window != 5 ||
+		aimd.Buckets[cooldownBucket].Ceiling != 6 || aimd.Buckets[cooldownBucket].CooldownUntil == "" {
+		t.Fatalf("冷却期桶快照异常（window 应 6→5 且带冷却截止）: %+v", aimd.Buckets)
 	}
 
 	// 冷却结束：限流任务 attempt=2 重派（新 submissionID）完成，同桶新任务
@@ -2622,8 +2628,8 @@ func TestTeamIntegration2AIMDErrorPolicy(t *testing.T) {
 			quotaBucket = &aimd.Buckets[i]
 		}
 	}
-	if quotaBucket == nil || quotaBucket.Window != 4 {
-		t.Fatalf("quota 停靠不应冻结共享桶（window 应保持 4）: %+v", aimd.Buckets)
+	if quotaBucket == nil || quotaBucket.Window != 5 {
+		t.Fatalf("quota 停靠不应冻结共享桶（window 应保持 5）: %+v", aimd.Buckets)
 	}
 	// cooldownUntil 字段过期后不清零（Admit 只比对时刻），此处断言的是「quota
 	// 没有产生新冷却」：限流残留的冷却此刻必已过期（runRL 的重派在冷却结束后
@@ -2667,7 +2673,7 @@ func TestTeamIntegration2AIMDErrorPolicy(t *testing.T) {
 		t.Fatalf("quota 重派应换新 submissionID: %q → %q", quotaSubmission, submission)
 	}
 
-	// 连续 4 次成功（t-rl 重派、t-cd、t-other、t-quota 重派）后窗口增长回 5
+	// 连续 4 次成功（t-rl 重派、t-cd、t-other、t-quota 重派）后窗口增长回 6
 	//（§6.3 规则 b 的端到端回归：先探回 lastGood）。
 	snapshot = env.request(http.MethodGet, "/api/teams/"+teamID+"/aimd", "")
 	aimd = struct {
@@ -2682,8 +2688,8 @@ func TestTeamIntegration2AIMDErrorPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bucket := range aimd.Buckets {
-		if bucket.Bucket == "kimi:" && bucket.Window != 5 {
-			t.Fatalf("连续 4 次成功后窗口应增长回 5: %+v", bucket)
+		if bucket.Bucket == "kimi:" && bucket.Window != 6 {
+			t.Fatalf("连续 4 次成功后窗口应增长回 6: %+v", bucket)
 		}
 	}
 }
@@ -2736,8 +2742,12 @@ func writeTeamPhase2RestartState(t *testing.T, dataDir string) *teamPhase2Restar
 				Result: upstream, ResultChars: len([]rune(upstream))}},
 		{ID: "t2", MemberID: "lead", Prompt: "下游任务 P2R-T2 等待收养",
 			DependsOn: []string{"t1"}, Attempt: 1, Ordinal: 1,
-			Status: team.TaskDispatching, WriteLock: team.TaskWriteLockNone},
+			Status: team.TaskDispatching, WriteLock: team.TaskWriteLockNone,
+			DispatchSessionID: sessionLead, ExecutionThreadID: "th-p2r-t2"},
 	}
+	// 生产上已派发的任务必带工作线（成员不绑定会话，能力档）。
+	runB.Threads = []team.ExecutionThread{{ID: "th-p2r-t2", MemberID: "lead", AgentKind: "kimi",
+		ProviderSessionID: sessionLead, SourceTaskID: "t2", CreatedAt: now, UpdatedAt: now}}
 	context := team.BuildTaskContext(runB, &runB.Tasks[1], policyFull)
 	if context.Text == "" {
 		t.Fatal("夹具异常：上游结果未进入上下文")
@@ -2760,7 +2770,10 @@ func writeTeamPhase2RestartState(t *testing.T, dataDir string) *teamPhase2Restar
 		CreatedAt: now, UpdatedAt: now}
 	peerResult := "已完成：P2R-GRB 广播重启胜出结果"
 	grpA := team.Task{ID: "grp-a", MemberID: "a", Prompt: "竞速分支甲 P2R-GRP-A", Attempt: 1,
-		Ordinal: 0, Status: team.TaskDispatching, BroadcastGroup: "grp", WriteLock: team.TaskWriteLockNone}
+		Ordinal: 0, Status: team.TaskDispatching, BroadcastGroup: "grp", WriteLock: team.TaskWriteLockNone,
+		DispatchSessionID: sessionRace, ExecutionThreadID: "th-p2r-grpa"}
+	runC.Threads = []team.ExecutionThread{{ID: "th-p2r-grpa", MemberID: "a", AgentKind: "kimi",
+		ProviderSessionID: sessionRace, SourceTaskID: "grp-a", CreatedAt: now, UpdatedAt: now}}
 	grpA.SentText = grpA.Prompt
 	grpA.SubmissionID = team.TaskSubmissionID(fixture.teamC, fixture.runC, "grp-a", 1)
 	grpA.InputHash = "hand-hash-grpa"
@@ -2796,14 +2809,16 @@ func writeTeamPhase2RestartState(t *testing.T, dataDir string) *teamPhase2Restar
 
 	// 团队：rb 团队策略收窄；rc/rv 共用默认策略团队。
 	teamBRow := &team.Team{ID: fixture.teamB, Name: "sentText 团队",
-		Members: []team.TeamMember{{ID: "lead", SessionID: sessionLead, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
-		LeadID:  "lead", Policy: policyNarrow, CreatedAt: now, UpdatedAt: now}
+		Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+		LeadID:  "lead", Project: "acp:" + hashProject(dataDir), ProjectCwd: dataDir,
+		Policy: policyNarrow, CreatedAt: now, UpdatedAt: now}
 	teamCRow := &team.Team{ID: fixture.teamC, Name: "广播团队",
 		Members: []team.TeamMember{
-			{ID: "a", SessionID: sessionRace, AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-			{ID: "b", SessionID: sessionPeer, AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+			{ID: "a", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+			{ID: "b", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
 		},
-		LeadID: "a", Policy: team.DefaultPolicy(), CreatedAt: now, UpdatedAt: now}
+		LeadID: "a", Project: "acp:" + hashProject(dataDir), ProjectCwd: dataDir,
+		Policy: team.DefaultPolicy(), CreatedAt: now, UpdatedAt: now}
 	teamRaw, err := json.Marshal(map[string]*team.Team{fixture.teamB: teamBRow, fixture.teamC: teamCRow})
 	if err != nil {
 		t.Fatal(err)
@@ -3012,7 +3027,7 @@ func TestTeamIntegration2IdempotencyAndRestart(t *testing.T) {
 		if promptIndex(records, "P2R-GRP-A") >= 0 {
 			t.Fatal("被 superseded 的在途分支不得再派发")
 		}
-		releaseAgentTurn(t, dataDir, "k2", "km-team-3")
+		releaseAgentTurn(t, dataDir, "k2", taskDispatchSession(t, env.runDetail(t, fixture.teamC, fixture.runC), "merge-a"))
 		if !env.drive(t, teamIntegrationWait, func() bool {
 			return env.runDetail(t, fixture.teamC, fixture.runC)["status"] == "completed"
 		}) {
@@ -3539,8 +3554,9 @@ func TestTeamIntegration4ScheduledTriggerCrashWindows(t *testing.T) {
 		t.Helper()
 		now := time.Now()
 		teamRow := &team.Team{ID: crashTeam, Name: "触发崩溃团队",
-			Members: []team.TeamMember{{ID: "lead", SessionID: crashSession, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
-			LeadID:  "lead", Policy: team.DefaultPolicy(), CreatedAt: now, UpdatedAt: now}
+			Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+			LeadID:  "lead", LeadSessionID: crashSession, Project: "acp:" + hashProject(dataDir), ProjectCwd: dataDir,
+			Policy: team.DefaultPolicy(), CreatedAt: now, UpdatedAt: now}
 		raw, err := json.Marshal(map[string]*team.Team{crashTeam: teamRow})
 		if err != nil {
 			t.Fatal(err)
@@ -4732,7 +4748,7 @@ func TestTeamIntegration4RunStats(t *testing.T) {
 		now := time.Now()
 		const statsTeam, statsRun, statsSession = "tteam-stats-old", "trun-stats-old", "km-team-1"
 		teamRow := &team.Team{ID: statsTeam, Name: "历史统计团队",
-			Members: []team.TeamMember{{ID: "lead", SessionID: statsSession, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+			Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 			LeadID:  "lead", Policy: team.DefaultPolicy(), CreatedAt: now, UpdatedAt: now}
 		teamRaw, err := json.Marshal(map[string]*team.Team{statsTeam: teamRow})
 		if err != nil {

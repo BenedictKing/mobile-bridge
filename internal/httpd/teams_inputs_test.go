@@ -701,8 +701,8 @@ func TestTeamIssueProjectionSurfacesPendingRequests(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	teamID, _ := env.createTeam(t)
 	runID := seedSharedIssueRun(t, env, teamID, "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeee09", team.RunDispatching, []team.Task{
-		{ID: "item-a", MemberID: "lead", Status: team.TaskRunning},
-		{ID: "item-b", MemberID: "lead", Status: team.TaskRunning},
+		{ID: "item-a", MemberID: "lead", Status: team.TaskRunning, DispatchSessionID: env.sessionID},
+		{ID: "item-b", MemberID: "lead", Status: team.TaskRunning, DispatchSessionID: env.sessionID},
 	})
 	run := env.store.Run(runID)
 	run.PendingQuestions = []team.PendingQuestion{{QuestionID: "item-b:req-1", TaskID: "item-b", Version: run.Version,

@@ -16,7 +16,7 @@ func scoutFixture(t *testing.T) (*dispatchHarness, string) {
 	t.Helper()
 	h := newDispatchHarness(t)
 	h.team.Policy.AutoDispatch = true
-	h.team.Members = append(h.team.Members, TeamMember{ID: "scout", SessionID: "s-scout", AgentKind: "claude", Role: RoleScout, Enabled: true})
+	h.team.Members = append(h.team.Members, TeamMember{ID: "scout", AgentKind: "claude", Role: RoleScout, Enabled: true})
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +27,12 @@ func scoutFixture(t *testing.T) (*dispatchHarness, string) {
 	if err := os.WriteFile(filepath.Join(project, "internal", "upload", "chunk.go"), []byte(strings.Repeat("line\n", 50)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.resolver.setCwd("s-lead", project)
-	h.resolver.setCwd("s-scout", "/tmp/elsewhere")
+	// 侦察在团队项目目录里进行（与主任务相同），而不是侦察成员自己的目录。
+	h.team.ProjectCwd = project
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.team = h.store.Team(h.team.ID)
 	h.service.ExecutionSessions = &fakeExecutionSessionProvisioner{resolver: h.resolver, sessions: map[string]string{}}
 	return h, project
 }
@@ -43,7 +47,7 @@ func startScoutedRun(t *testing.T, h *dispatchHarness) (*Run, string, fakeQueueE
 	leadID, sent := h.waitForSubmission(t, "s-lead", "主控回合")
 	h.completeSubmission("s-lead", leadID, sent,
 		`<team-actions>{"actions":[{"type":"delegate","sourceTaskId":"lead","round":1,"member":"lead","task":"实现断点续传","writeLock":"exclusive"}]}</team-actions>`)
-	scoutSession := "s-scout-execution-" + run.ID + "-" + scoutTaskPrefix + "lead-d1-0"
+	scoutSession := "s-scout-execution-" + run.ID + "-lead-d1-0" // 工作线 th_scout_<主任务>
 	entry, found := h.waitForEntry(t, scoutSession, "侦察会话收到任务")
 	if !found {
 		t.Fatalf("写任务首派前应先插入侦察任务: %+v", h.store.Run(run.ID).Tasks)

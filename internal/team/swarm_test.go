@@ -345,7 +345,7 @@ func TestSwarmRepairDoesNotRecaptureOriginalTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.resolver.setCwd(memberOf(h.team, "dev").SessionID, a.SourceDir)
+	h.resolver.setCwd("s-dev", a.SourceDir)
 	run.Swarm.Artifacts = []SwarmArtifact{swarmArtifactRef(&run.Tasks[0], frozen)}
 	run.Swarm.Findings = []SwarmFinding{{ID: "finding", TaskID: "impl", CriterionID: "original", RepairTaskID: "repair", Status: "repairing"}}
 	run.Swarm.Operations[id] = "captured"
@@ -548,9 +548,6 @@ func testSwarmReviewDispatch(t *testing.T, tamperIntegration bool) {
 		if actual := h.resolver.Cwd(review.DispatchSessionID); actual != frozen.Directory {
 			t.Fatalf("审查必须在对应冻结候选目录：%q vs %q", actual, frozen.Directory)
 		}
-		if actual := h.resolver.Cwd("s-rev"); actual != "/tmp/rev" {
-			t.Fatalf("创建独立审查不得换绑成员原目录：%q", actual)
-		}
 		if !strings.Contains(review.SentText, artifact.ContentHash) || !strings.Contains(review.SentText, frozen.Directory) {
 			t.Fatal("审查实际派发未绑定候选目录和内容身份")
 		}
@@ -623,9 +620,6 @@ func TestSwarmUnavailableReviewSessionDoesNotFallbackToMemberChat(t *testing.T) 
 	})
 	if entry, ok := h.queue.firstEntry("s-rev"); ok {
 		t.Fatalf("专用会话不可用不得向原成员聊天发送审查：%+v", entry)
-	}
-	if fresh := h.store.Team(h.team.ID); memberOf(fresh, "rev").SessionID != "s-rev" {
-		t.Fatal("独立审查恢复不得改写成员控制会话")
 	}
 }
 

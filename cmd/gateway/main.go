@@ -1112,6 +1112,9 @@ func runGateway(args []string) {
 	teamQueue, teamResolver := httpd.NewTeamAdapters(server)
 	server.Teams = team.NewService(teamStore, teamJournal, teamQueue, teamResolver)
 	server.Teams.SwarmRunner = &swarmeval.Runner{Root: filepath.Join(dataDir, "team-artifacts")}
+	// 网关所有团队同时在用的工作线会话总上限（docs/team-member-profiles-design.md
+	// §5）：每个 ACP 会话一个子进程，20 路并行叠加多个团队时防进程/内存失控。
+	server.Teams.MaxLiveSessions = teamMaxLiveSessions()
 	// 输入路由器（阶段 2）：账本装配后重泵全部 Team——崩溃窗口里停在
 	// routing 的输入按 intent 对账补齐（inputroute.go 的幂等创建路径）。
 	server.Teams.SetInputs(server.TeamInputs)
@@ -1548,7 +1551,7 @@ func appendTeamRunMobileEvent(feed *notifications.MobileEvents, store *team.Stor
 		for index := range group.Members {
 			member := &group.Members[index]
 			if member.ID == group.LeadID && member.Enabled {
-				provider, thread = member.AgentKind, member.SessionID
+				provider, thread = member.AgentKind, group.LeadSessionID
 				break
 			}
 		}
@@ -1633,4 +1636,15 @@ func openTeamJournal(path string) (*team.Journal, error) {
 		log.Printf("team journal 已修复：保留 %d 条记录，原文件备份 %s", kept, backup)
 	}
 	return team.OpenJournal(path)
+}
+
+// teamMaxLiveSessions 读取 GATEWAY_TEAM_MAX_LIVE_SESSIONS（默认 24；0 不限）。
+func teamMaxLiveSessions() int {
+	if value := strings.TrimSpace(os.Getenv("GATEWAY_TEAM_MAX_LIVE_SESSIONS")); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+			return parsed
+		}
+		log.Printf("GATEWAY_TEAM_MAX_LIVE_SESSIONS 无效（%q），使用默认 24", value)
+	}
+	return 24
 }

@@ -896,7 +896,7 @@ func (m *Manager) openFresh(id, cwd string, timeout time.Duration) (*Session, er
 	session.View.ModeOption = m.ModeOptionID
 	process.OnNotification = func(message *jsoncompat.Object) { session.onNotification(message) }
 	process.OnRequest = func(message *jsoncompat.Object, respond func(any)) { session.onRequest(message, respond) }
-	process.OnClose = session.markProcessClosed
+	process.SetOnClose(session.markProcessClosed)
 	value, err := process.Initialize(timeout)
 	if err != nil {
 		session.Close()
@@ -1104,7 +1104,7 @@ func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session
 	session.View.ModeOption = m.ModeOptionID
 	process.OnNotification = func(message *jsoncompat.Object) { session.onNotification(message) }
 	process.OnRequest = func(message *jsoncompat.Object, respond func(any)) { session.onRequest(message, respond) }
-	process.OnClose = session.markProcessClosed
+	process.SetOnClose(session.markProcessClosed)
 	m.mu.Lock()
 	m.sessions[id] = session
 	m.mu.Unlock()
@@ -2369,6 +2369,25 @@ func (m *Manager) ResolveCommandSkill(session *Session, ids []string) (string, e
 		}
 	}
 	return "", errors.New("Skill 不可用，请刷新列表")
+}
+
+// LiveCatalogSession returns any live session that advertises a model option,
+// so team capability profiles can read this agent's model catalog; nil when
+// none. The session list is copied under m.mu and options are read outside it,
+// never nesting the manager lock around a session lock.
+func (m *Manager) LiveCatalogSession() *Session {
+	m.mu.Lock()
+	live := make([]*Session, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		live = append(live, session)
+	}
+	m.mu.Unlock()
+	for _, session := range live {
+		if findCategory(session.ConfigOptions(), "model") != nil {
+			return session
+		}
+	}
+	return nil
 }
 
 // Catalog maps the session's advertised config options onto the phone's

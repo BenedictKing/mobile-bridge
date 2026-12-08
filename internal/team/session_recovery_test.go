@@ -2,79 +2,67 @@ package team
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
-type fakeRecreatingResolver struct {
-	*fakeResolver
-	newID string
-	err   error
-	calls int
-}
+// failingReplacementProvisioner 在换新会话（键带 "#旧会话"）时报错。
+type failingReplacementProvisioner struct{ *fakeProvisioner }
 
-func (r *fakeRecreatingResolver) Recreate(agentKind, threadID, cwd string) (string, error) {
-	r.calls++
-	if r.err != nil {
-		return "", r.err
+func (p failingReplacementProvisioner) EnsureExecutionSession(teamID, key string, member *TeamMember, cwd string) (string, error) {
+	if strings.Contains(key, "#") {
+		return "", errors.New("create failed")
 	}
-	r.setSession(r.newID, newFakeSession(r.newID, cwd))
-	r.setCwd(r.newID, cwd)
-	return r.newID, nil
+	return p.fakeProvisioner.EnsureExecutionSession(teamID, key, member, cwd)
 }
 
-func TestDispatchRecreatesUnrecoverableSessionAndRebindsMember(t *testing.T) {
+func TestDispatchReplacesLostWorkLineSession(t *testing.T) {
 	for _, resolveErr := range []error{
 		errors.New("Session not found"),
 		errors.New("Internal error: zcode resume failed: project.session-lineage-invalid"),
 	} {
 		t.Run(resolveErr.Error(), func(t *testing.T) {
 			h := newActionsExecHarness(t)
-			recreator := &fakeRecreatingResolver{fakeResolver: h.resolver, newID: "s-new"}
-			h.service.resolver = recreator
 			h.resolver.setUnopenable("s-dev", resolveErr)
 			run := &Run{ID: "run-ex", TeamID: h.team.ID, Status: RunDispatching, Tasks: []Task{{
 				ID: "task", MemberID: "dev", Prompt: "继续执行", Status: TaskPlanned, WriteLock: TaskWriteLockNone,
 			}}}
 			state := h.saveExecRun(t, run)
-			h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "task", "dev", "/tmp/dev")
+			h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "task", "dev", "")
 
-			if recreator.calls != 1 {
-				t.Fatalf("无法恢复的会话应只重建一次，实际 %d", recreator.calls)
-			}
-			if member := memberOf(h.store.Team(h.team.ID), "dev"); member.SessionID != "s-new" {
-				t.Fatalf("成员绑定未回写: %+v", member)
-			}
-			entry, ok := h.queue.firstEntry("s-new")
-			if !ok || entry.text == "" {
-				t.Fatalf("原任务未派发到新会话: %+v", entry)
+			entry, ok := h.queue.firstEntry("s-dev-2")
+			if !ok || !strings.Contains(entry.text, "继续执行") {
+				t.Fatalf("工作线会话丢失后应换新会话派发: %+v", entry)
 			}
 			if len(h.queue.entriesFor("s-dev")) != 0 {
-				t.Fatal("恢复后不得继续向旧会话派发")
+				t.Fatal("不得继续向已丢失的会话派发")
+			}
+			if thread := findThreadIn(h.store.Run(run.ID), executionThreadIDForTask(&run.Tasks[0])); thread == nil || thread.ProviderSessionID != "s-dev-2" {
+				t.Fatalf("工作线应绑定到新会话: %+v", thread)
 			}
 		})
 	}
 }
 
-func TestSessionRecoveryFailureFallsBackToLeadTriage(t *testing.T) {
+func TestLostSessionReplacementFailureFallsBackToLeadTriage(t *testing.T) {
 	h := newActionsExecHarness(t)
-	recreator := &fakeRecreatingResolver{fakeResolver: h.resolver, newID: "s-new", err: errors.New("create failed")}
-	h.service.resolver = recreator
+	h.service.ExecutionSessions = failingReplacementProvisioner{newFakeProvisioner(h.resolver)}
 	h.resolver.setUnopenable("s-dev", errors.New("Session not found"))
 	run := execRunFixture()
 	run.Tasks = append(run.Tasks, Task{
 		ID: "dev-task", MemberID: "dev", Prompt: "继续执行", Status: TaskPlanned, WriteLock: TaskWriteLockNone,
 	})
 	state := h.saveExecRun(t, run)
-	h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "dev-task", "dev", "/tmp/dev")
+	h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "dev-task", "dev", "")
 	if task := findTaskIn(h.store.Run(run.ID), "dev-task"); task.Status != TaskFailed {
-		t.Fatalf("恢复失败应落原任务失败: %+v", task)
+		t.Fatalf("换新会话失败应落原任务失败: %+v", task)
 	}
 	h.service.passFold(state)
 	if triage := findTaskIn(h.store.Run(run.ID), "lead-triage-1"); triage == nil {
-		t.Fatal("恢复失败后应交给 Lead 分诊")
+		t.Fatal("换新会话失败后应交给 Lead 分诊")
 	}
-	if recreator.calls != 1 || len(h.queue.entriesFor("s-dev")) != 0 {
-		t.Fatal("恢复失败不得重复重建或向旧会话派发")
+	if len(h.queue.entriesFor("s-dev")) != 0 {
+		t.Fatal("不得向已丢失的会话派发")
 	}
 }
 

@@ -381,15 +381,18 @@ func scoutHits(scoutFiles, touched []string) float64 {
 	return float64(hits) / float64(len(touched))
 }
 
-// scoutCwd 是侦察任务的工作目录：与主任务成员会话相同（侦察成员自己的会话
-// 可能开在别的项目里）。
+// scoutCwd 是侦察任务的工作目录：与主任务相同——隔离工作区任务用其
+// worktree，其余用团队项目目录。
 func (s *Service) scoutCwd(team *Team, run *Run, scout *Task) string {
 	main := findTaskIn(run, scout.ScoutFor)
-	if main == nil {
+	if main == nil || team == nil {
 		return ""
 	}
-	if member := memberOf(team, main.MemberID); member != nil {
-		return s.resolver.Cwd(member.SessionID)
+	if main.WorkspaceMode == WorkspaceIsolatedWorktree && s.Workspaces != nil {
+		if path, err := s.Workspaces.Resolve(main.WorkspaceID); err == nil {
+			return path
+		}
+		return ""
 	}
-	return ""
+	return team.ProjectCwd
 }

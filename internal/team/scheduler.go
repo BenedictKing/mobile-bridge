@@ -199,18 +199,25 @@ func broadcastGroupsOf(tasks []Task) map[string]string {
 //     completed 即释放，all 组内全终态且 ≥1 completed 释放）；被永久阻塞
 //     依赖（终态非完成，或全终态 0 完成的组）同样不选中——级联终止由
 //     runner 的 cascade 步骤落账；
-//  3. 成员未被本 Run 其他在途任务占用（§5.2 同一成员单活动任务），批次内
-//     同成员也只取一条；
+//  3. 工作线未被在途任务占用（taskLeaseKey：同一工作线同时只跑一个任务；
+//     能力档本身可并行），批次内同工作线也只取一条；
 //  4. WriteLock=exclusive 的任务要求其 cwd 当前无持锁者（§6.4 规则 1/2），
 //     批次内同 cwd 的写任务互斥；WriteLock=none 可与写任务并行（规则 3）；
 //  5. len(inFlight) + 已选中数 ≤ policy.MaxParallelTasks（§6.3 护栏；
 //     inFlight 应包含已投递派发池、快照尚未落 dispatching 的任务）。
 //
-// cwdByTask 由调用方解析传入（成员会话的 cwd）；exclusive 任务缺 cwd 条目
-// 时跳过（无法证明写隔离，留待下一轮）。memberBusy 是当前在途任务占用的
-// 成员集合，选中后批次内继续占用。locks 只读查询（Holder），实际 Acquire
-// 由派发方在真正发送前执行。
+// cwdByTask 由调用方解析传入（团队项目目录或 worktree）；exclusive 任务缺
+// cwd 条目时跳过（无法证明写隔离，留待下一轮）。memberBusy 是当前在途任务
+// 占用的工作线集合，选中后批次内继续占用。locks 只读查询（Holder），实际
+// Acquire 由派发方在真正发送前执行。
 func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string]bool, cwdByTask map[string]string, locks *LockRegistry) []string {
+	return readyTasksGated(run, policy, inFlight, memberBusy, cwdByTask, locks, nil)
+}
+
+// readyTasksGated 是 ReadyTasks 的名额判定版：claim 在其它条件都满足后调用，
+// 返回 false 表示该任务所需名额已满（能力档上限、网关总上限），任务保持
+// planned；返回 true 即占用名额（批次内累计）。nil 表示不限。
+func readyTasksGated(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string]bool, cwdByTask map[string]string, locks *LockRegistry, claim func(*Task) bool) []string {
 	if run == nil {
 		return nil
 	}
@@ -249,28 +256,33 @@ func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string
 			continue
 		}
 		released, blocked := depGroupVerdict(statuses, groups, task.DependsOn, run.CollectPolicy)
-		if blocked || !released || busy[taskLeaseKey(&task)] {
+		if blocked || !released || busy[taskLeaseKey(run, &task)] {
 			continue
 		}
 		// 侦察软依赖（scout.go）：等侦察到达终态再派发，成败都不阻塞。
 		if task.ScoutTaskID != "" && !terminalTask(statuses[task.ScoutTaskID]) && statuses[task.ScoutTaskID] != "" {
 			continue
 		}
+		cwd := ""
 		if TakesWriteLock(&task) {
 			// exclusive（含历史数据里的空值，默认写策略为独占）。
-			cwd, resolved := cwdByTask[task.ID]
+			var resolved bool
+			cwd, resolved = cwdByTask[task.ID]
 			if writesBlocked || !resolved {
 				continue
 			}
 			if cwd != "" && (locks.Holder(cwd) != "" || lockedCwds[cwd]) {
 				continue
 			}
-			if cwd != "" {
-				lockedCwds[cwd] = true
-			}
+		}
+		if claim != nil && !claim(&task) {
+			continue
+		}
+		if cwd != "" {
+			lockedCwds[cwd] = true
 		}
 		ready = append(ready, task.ID)
-		busy[taskLeaseKey(&task)] = true
+		busy[taskLeaseKey(run, &task)] = true
 	}
 	return ready
 }

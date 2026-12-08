@@ -259,22 +259,38 @@ func TestIsolatedDispatchBindsBaseRevision(t *testing.T) {
 	}
 }
 
-// TestIsolatedDispatchRejectsCwdMismatch：成员会话不在 worktree 里时派发
-// 确定性失败（绝不 spawn 新会话），无入队、无基线、无绑定事件。
+// TestIsolatedDispatchRejectsCwdMismatch：工作线已绑定的会话不在该 worktree
+// 里（目录漂移）时派发确定性失败（绝不换会话、绝不退回共享目录），无入队、
+// 无基线、无绑定事件。工作线会话本由网关在 worktree 中创建，这里预置一条
+// 绑定到别处会话的工作线来模拟漂移。
 func TestIsolatedDispatchRejectsCwdMismatch(t *testing.T) {
 	h, _, _, _ := newWorktreeHarness(t)
+	h.resolver.setSession("s-dev", newFakeSession("s-dev", "/tmp/别的目录"))
 	h.resolver.setCwd("s-dev", "/tmp/别的目录")
-	run := h.createRun(t, ModePipeline, isolatedPlan())
+	run := &Run{ID: "run-iso-drift", TeamID: h.team.ID, Goal: "g", Mode: ModePipeline, Status: RunDispatching,
+		Tasks: []Task{{ID: "iso", MemberID: "dev", Prompt: "在独立工作区实现实验特性", Status: TaskPlanned, Ordinal: 0,
+			WorkspaceMode: WorkspaceIsolatedWorktree, WorkspaceID: "wt-1", WriteLock: TaskWriteLockExclusive,
+			ExecutionThreadID: "th_dev_iso"}},
+		Threads: []ExecutionThread{{ID: "th_dev_iso", MemberID: "dev", ProviderSessionID: "s-dev", SourceTaskID: "iso"}}}
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.service.RecoverRun(run.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	waitFor(t, "任务确定性失败", func() bool {
 		return h.taskOf(run.ID, "iso").Status == TaskFailed
 	})
 	task := h.taskOf(run.ID, "iso")
-	if !strings.Contains(task.Error, "成员会话工作区与任务工作区不一致") {
+	if !strings.Contains(task.Error, "工作线会话的工作区与任务工作区不一致") {
 		t.Fatalf("失败原因应指向会话目录，实际 %q", task.Error)
 	}
 	if task.BaseRevision != "" {
 		t.Fatalf("cwd 不一致不应记录基线，实际 %q", task.BaseRevision)
+	}
+	if h.provisioner.created() != 0 {
+		t.Fatalf("目录漂移时不得另建会话，实际创建了 %d 个", h.provisioner.created())
 	}
 	if entries := h.queue.entriesFor("s-dev"); len(entries) != 0 {
 		t.Fatalf("拒绝路径绝不入队，实际 %d 条", len(entries))
@@ -341,23 +357,23 @@ func TestIsolatedWorktreeWriteLockMutualExclusion(t *testing.T) {
 	state := h.service.stateFor(run.ID)
 	state.mu.Lock()
 	first := findTaskIn(h.store.Run(run.ID), "iso1")
-	binding1, err := h.service.resolveWorkspaceBinding(first, memberOf(h.team, "dev"))
+	binding1, err := h.service.resolveWorkspaceBindingForSession(first, memberOf(h.team, "dev"), "s-dev")
 	if err != nil {
 		state.mu.Unlock()
 		t.Fatalf("第一个任务绑定失败: %v", err)
 	}
-	dispatch1, err := h.service.accountDispatchLocked(state, h.team, run, "iso1", binding1.path, binding1)
+	dispatch1, err := h.service.accountDispatchLocked(state, h.team, run, "iso1", binding1.path, binding1, "", "", "", dispatchExtras{}, "s-dev")
 	if err != nil || dispatch1 == nil {
 		state.mu.Unlock()
 		t.Fatalf("第一个 isolated 任务应派发成功: dispatch=%v err=%v", dispatch1, err)
 	}
 	second := findTaskIn(h.store.Run(run.ID), "iso2")
-	binding2, err := h.service.resolveWorkspaceBinding(second, memberOf(h.team, "rev"))
+	binding2, err := h.service.resolveWorkspaceBindingForSession(second, memberOf(h.team, "rev"), "s-rev")
 	if err != nil {
 		state.mu.Unlock()
 		t.Fatalf("第二个任务绑定失败: %v", err)
 	}
-	dispatch2, err := h.service.accountDispatchLocked(state, h.team, run, "iso2", binding2.path, binding2)
+	dispatch2, err := h.service.accountDispatchLocked(state, h.team, run, "iso2", binding2.path, binding2, "", "", "", dispatchExtras{}, "s-rev")
 	state.mu.Unlock()
 	if err != nil {
 		t.Fatalf("同 worktree 第二写应暂缓而非失败: %v", err)

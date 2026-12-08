@@ -40,8 +40,8 @@ func continuityFixture(t *testing.T, idle time.Duration, used, size int, running
 	if err := h.store.SaveRun(prior); err != nil {
 		t.Fatal(err)
 	}
-	h.resolver.setCwd(continuityOldSession, "/tmp/lead")
-	h.resolver.setSession(continuityOldSession, newFakeSession(continuityOldSession, "/tmp/lead", func(view *acpview.View) {
+	h.resolver.setCwd(continuityOldSession, h.team.ProjectCwd)
+	h.resolver.setSession(continuityOldSession, newFakeSession(continuityOldSession, h.team.ProjectCwd, func(view *acpview.View) {
 		turn := view.BeginTurn("旧任务")
 		if !running {
 			turn.Set("status", "completed")

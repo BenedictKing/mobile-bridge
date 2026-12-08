@@ -314,6 +314,7 @@ func TestRouterReconnectsCreatedRunBeforeConfirmation(t *testing.T) {
 	t.Cleanup(func() { journal.Close() })
 	_, _ = h.service.Cancel("in-after-create")
 	restarted := NewService(h.store, h.journal, h.queue, h.resolver)
+	restarted.ExecutionSessions = h.service.ExecutionSessions
 	restarted.SetInputs(LoadInputLedger(h.service.inputs.snapshotPath, journal))
 	if routed := restarted.RoutePendingInputs(h.team.ID); routed != 1 {
 		t.Fatalf("创建后确认前崩溃应由重泵确认: %d", routed)

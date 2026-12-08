@@ -256,12 +256,99 @@ func turnInterrupted(text string) func(*acpview.View) {
 // ---- 测试基座 ----
 
 type dispatchHarness struct {
-	store    *memStore
-	journal  *Journal
-	queue    *fakeQueue
+	store       *memStore
+	journal     *Journal
+	queue       *fakeQueue
+	resolver    *fakeResolver
+	provisioner *fakeProvisioner
+	service     *Service
+	team        *Team
+}
+
+// fakeProvisioner 是测试用工作线会话分配器：每个能力档的第一条工作线拿到
+// "s-<成员>"（沿用旧的成员会话 id，单任务测试无需改动），后续工作线依次拿到
+// "s-<成员>-2"、"s-<成员>-3"……；同一工作线键幂等返回同一会话。新会话在
+// resolver 里登记一个空白会话（已有同 id 的预置会话不覆盖）。
+type fakeProvisioner struct {
+	mu       sync.Mutex
 	resolver *fakeResolver
-	service  *Service
-	team     *Team
+	byKey    map[string]string
+	count    map[string]int
+	keys     []string // 按创建顺序记录的工作线键
+	members  []string // 与 keys 对应的能力档
+	err      error
+}
+
+func newFakeProvisioner(resolver *fakeResolver) *fakeProvisioner {
+	return &fakeProvisioner{resolver: resolver, byKey: map[string]string{}, count: map[string]int{}}
+}
+
+func (p *fakeProvisioner) EnsureExecutionSession(_, key string, member *TeamMember, cwd string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return "", p.err
+	}
+	if id, ok := p.byKey[key]; ok {
+		return id, nil
+	}
+	p.count[member.ID]++
+	id := "s-" + member.ID
+	if n := p.count[member.ID]; n > 1 {
+		id = fmt.Sprintf("s-%s-%d", member.ID, n)
+	}
+	p.byKey[key] = id
+	p.keys = append(p.keys, key)
+	p.members = append(p.members, member.ID)
+	if known, _, _ := p.resolver.Resolve(id); !known {
+		p.resolver.setSession(id, newFakeSession(id, cwd))
+	}
+	if p.resolver.Cwd(id) == "" {
+		p.resolver.setCwd(id, cwd)
+	}
+	return id, nil
+}
+
+// submitSync 是测试用的同步派发：在指定会话上记账并入队（调用方持有
+// state.mu），用于不经调度循环直接驱动一次派发。
+func (h *dispatchHarness) submitSync(state *runState, team *Team, run *Run, taskID, sessionID string) (*taskDispatch, error) {
+	dispatch, err := h.service.accountDispatchLocked(state, team, run, taskID, "", nil, "", "", "", dispatchExtras{}, sessionID)
+	if err != nil || dispatch == nil {
+		return dispatch, err
+	}
+	if _, _, err := h.queue.Enqueue(dispatch.sessionID, dispatch.submissionID, dispatch.sentText); err != nil {
+		return nil, fmt.Errorf("任务 %s 入队失败: %w", taskID, err)
+	}
+	return dispatch, nil
+}
+
+// waitForTaskSession 等到任务在其工作线会话上入队并返回该条目。同一能力档
+// 的多个任务并行派发时会话编号取决于到达顺序，测试应按任务而不是硬编码
+// 会话名来等待。
+func (h *dispatchHarness) waitForTaskSession(t *testing.T, runID, taskID, what string) fakeQueueEntry {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		// 续用的工作线上有多条历史条目：按本任务的提交 ID 取，而不是会话的首条。
+		run := h.store.Run(runID)
+		if task := findTaskIn(run, taskID); task != nil && task.SubmissionID != "" {
+			for _, entry := range h.queue.entriesFor(task.DispatchSessionID) {
+				if entry.submissionID == task.SubmissionID {
+					return entry
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s 未入队", what)
+	return fakeQueueEntry{}
+}
+
+// created 返回已创建的工作线会话数。
+func (p *fakeProvisioner) created() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.keys)
 }
 
 func newDispatchHarness(t *testing.T) *dispatchHarness {
@@ -277,14 +364,14 @@ func newDispatchHarness(t *testing.T) *dispatchHarness {
 		resolver: newFakeResolver(),
 	}
 	h.team = testTeam()
-	// exclusive 任务依赖 cwd 解析；三个成员会话各给固定目录。
-	for _, member := range h.team.Members {
-		h.resolver.setCwd(member.SessionID, "/tmp/"+member.ID)
-	}
+	// Lead 控制会话开在团队项目目录；工作线会话由 fakeProvisioner 按需登记。
+	h.resolver.setCwd(h.team.LeadSessionID, h.team.ProjectCwd)
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatalf("team 保存失败: %v", err)
 	}
 	h.service = NewService(h.store, h.journal, h.queue, h.resolver)
+	h.provisioner = newFakeProvisioner(h.resolver)
+	h.service.ExecutionSessions = h.provisioner
 	h.service.waitSlice = 2 * time.Millisecond
 	// 收尾：把未终态的 run 全部取消，让 watcher/循环 goroutine 退出。
 	t.Cleanup(func() {
@@ -562,7 +649,7 @@ func TestSubmitTaskDuplicateEnqueueHasNoSecondSideEffect(t *testing.T) {
 	team := h.store.Team(h.team.ID)
 	state := h.service.stateFor(run.ID)
 	state.mu.Lock()
-	dispatch, err := h.service.submitTaskLocked(state, team, h.store.Run(run.ID), "design")
+	dispatch, err := h.submitSync(state, team, h.store.Run(run.ID), "design", "s-lead")
 	state.mu.Unlock()
 	if err != nil || dispatch == nil {
 		t.Fatalf("首次派发失败: %v / %v", dispatch, err)
@@ -576,7 +663,7 @@ func TestSubmitTaskDuplicateEnqueueHasNoSecondSideEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.mu.Lock()
-	again, err := h.service.submitTaskLocked(state, team, h.store.Run(run.ID), "design")
+	again, err := h.submitSync(state, team, h.store.Run(run.ID), "design", "s-lead")
 	state.mu.Unlock()
 	if err != nil {
 		t.Fatalf("重复入队不应报错: %v", err)
@@ -614,7 +701,7 @@ func TestLedgerConflictFailsTaskDeterministically(t *testing.T) {
 	team := h.store.Team(h.team.ID)
 	state := h.service.stateFor(run.ID)
 	state.mu.Lock()
-	_, err := h.service.submitTaskLocked(state, team, h.store.Run(run.ID), "design")
+	_, err := h.submitSync(state, team, h.store.Run(run.ID), "design", "s-lead")
 	state.mu.Unlock()
 	if err == nil || !strings.Contains(err.Error(), "同一消息标识不能用于不同内容") {
 		t.Fatalf("账本冲突应确定性报错，实际 %v", err)
@@ -1164,7 +1251,7 @@ func TestPipelineRunsByDependencyWithBoundedContext(t *testing.T) {
 		}
 	}
 	// exclusive 写锁由 implement 持有。
-	waitFor(t, "写锁登记", func() bool { return h.service.locks.Holder("/tmp/dev") == "implement" })
+	waitFor(t, "写锁登记", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "implement" })
 	h.completeSubmission("s-dev", implementSub, implementText, "实现完成：改了 3 个文件。")
 
 	// review 派发：每轮只注入上一轮摘要（§7.3），design 的结果不再出现。
@@ -1181,7 +1268,7 @@ func TestPipelineRunsByDependencyWithBoundedContext(t *testing.T) {
 		}
 	}
 	// 写锁随终态释放。
-	if holder := h.service.locks.Holder("/tmp/dev"); holder != "" {
+	if holder := h.service.locks.Holder(h.team.ProjectCwd); holder != "" {
 		t.Fatalf("写锁应随终态释放，实际持有者 %q", holder)
 	}
 	// 完整事件序（每任务 dispatching → running → completed，run 收尾）；
@@ -1618,12 +1705,12 @@ func TestCancelReleasesProjectWriteLock(t *testing.T) {
 		{ID: "w1", MemberID: "lead", Prompt: "独占写入一", WriteLock: TaskWriteLockExclusive},
 	})
 	_, _ = h.waitForSubmission(t, "s-lead", "w1 派发")
-	waitFor(t, "w1 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w1" })
+	waitFor(t, "w1 持锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "w1" })
 
 	if _, err := h.service.Cancel(run1.ID); err != nil {
 		t.Fatalf("取消失败: %v", err)
 	}
-	if holder := h.service.locks.Holder("/shared-ws"); holder != "" {
+	if holder := h.service.locks.Holder(h.team.ProjectCwd); holder != "" {
 		t.Fatalf("取消后写锁应立即释放，实际持有者 %q", holder)
 	}
 
@@ -1632,7 +1719,7 @@ func TestCancelReleasesProjectWriteLock(t *testing.T) {
 		{ID: "w2", MemberID: "dev", Prompt: "独占写入二", WriteLock: TaskWriteLockExclusive},
 	})
 	_, _ = h.waitForSubmission(t, "s-dev", "w2 派发")
-	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "w2" })
 }
 
 // TestRecoverRunReacquiresWriteLockForAdoptedTask：重启恢复收养在途 exclusive
@@ -1689,7 +1776,7 @@ func TestRecoverRunReacquiresWriteLockForAdoptedTask(t *testing.T) {
 		t.Fatalf("恢复失败: %v", err)
 	}
 	// 收养即重取写锁：Holder 指向 design；build 在 design 落定前不得入队。
-	waitFor(t, "收养重建写锁", func() bool { return h.service.locks.Holder("/shared-ws") == "design" })
+	waitFor(t, "收养重建写锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "design" })
 	if entries := h.queue.entriesFor("s-dev"); len(entries) != 0 {
 		t.Fatalf("design 在途期间 build 不得入队（写锁互斥跨重启存活）: %+v", entries)
 	}
@@ -1703,7 +1790,7 @@ func TestRecoverRunReacquiresWriteLockForAdoptedTask(t *testing.T) {
 	}
 	h.completeSubmission("s-dev", subBuild, textBuild, "实现完成。")
 	waitFor(t, "run 完成", func() bool { return h.store.Run(runID).Status == RunCompleted })
-	if holder := h.service.locks.Holder("/shared-ws"); holder != "" {
+	if holder := h.service.locks.Holder(h.team.ProjectCwd); holder != "" {
 		t.Fatalf("完成后写锁应释放，实际持有者 %q", holder)
 	}
 }
@@ -1772,20 +1859,20 @@ func TestCancelDuringDispatchWindowReleasesWriteLock(t *testing.T) {
 		t.Fatalf("终态任务不应入队: %+v", entries)
 	}
 	// ① 写锁不残留：可被其他任务立即获取（同 cwd 后续 Run 可派发的直接证据）。
-	if holder := h.service.locks.Holder("/shared-ws"); holder != "" {
+	if holder := h.service.locks.Holder(h.team.ProjectCwd); holder != "" {
 		t.Fatalf("取消竞态后写锁不应残留，实际持有者 %q", holder)
 	}
-	if !h.service.locks.Acquire("/shared-ws", "probe") {
+	if !h.service.locks.Acquire(h.team.ProjectCwd, "probe") {
 		t.Fatal("写锁应可被其他任务获取")
 	}
-	h.service.locks.Release("/shared-ws", "probe")
+	h.service.locks.Release(h.team.ProjectCwd, "probe")
 	// 端到端：同 cwd 的后续 Run 立即派发成功（泄漏会让它永远拿不到锁）。
 	h.resolver.setSession("s-dev", newFakeSession("s-dev", "/shared-ws"))
 	h.createRun(t, ModePipeline, []PlanTaskInput{
 		{ID: "w2", MemberID: "dev", Prompt: "独占写入二", WriteLock: TaskWriteLockExclusive},
 	})
 	_, _ = h.waitForSubmission(t, "s-dev", "w2 派发")
-	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "w2" })
 }
 
 func equalStrings(got, want []string) bool {
@@ -2369,10 +2456,10 @@ func TestRateLimitedFailureRetriesWithNewSubmissionID(t *testing.T) {
 	if attempt, ok := failures[0]["attempt"].(json.Number); !ok || attempt.String() != "1" {
 		t.Fatalf("task_failed 应携带失败 attempt=1: %+v", failures[0])
 	}
-	// 窗口实际减小：每 epoch 记一次 provider_throttled。
+	// 窗口实际减小：每 epoch 记一次 provider_throttled（首次减窗 = 桶上限 - 1）。
 	throttled := aimdEventOf(t, h.journal, run.ID, EventProviderThrottled)
-	if len(throttled) != 1 || throttled[0]["window"] != jsoncompat.Num(4) {
-		t.Fatalf("首次减窗应记 provider_throttled(window=4): %+v", throttled)
+	if want := h.team.Policy.MaxProviderConcurrency - 1; len(throttled) != 1 || throttled[0]["window"] != jsoncompat.Num(want) {
+		t.Fatalf("首次减窗应记 provider_throttled(window=%d): %+v", want, throttled)
 	}
 	// 冷却期内（假时钟冻结）不入队：桶冷却把重派挡在 planned/ready。
 	if entries := h.queue.entriesFor("s-lead"); len(entries) != 1 {
@@ -2429,6 +2516,7 @@ func TestRetryBudgetSurvivesRestartDuringCooldown(t *testing.T) {
 	})
 	// 重启：同一 store/journal/queue/resolver 上重建服务（新 AIMD 无冷却）。
 	restarted := NewService(h.store, h.journal, h.queue, h.resolver)
+	restarted.ExecutionSessions = h.provisioner
 	restarted.waitSlice = 2 * time.Millisecond
 	if err := restarted.RecoverRun(run.ID); err != nil {
 		t.Fatalf("恢复失败: %v", err)
@@ -2557,14 +2645,15 @@ func TestQuotaFailureStopsTaskAndPausesRun(t *testing.T) {
 // Team 不因 quota 停靠被冻结——quota 只停受影响 Run，不冻结共享桶（§6.3）。
 func TestQuotaStopDoesNotAffectOtherTeamSameBucket(t *testing.T) {
 	h := newDispatchHarness(t)
-	// 二队成员与一队 lead 同为 kimi：共享 "kimi:" 桶（会话无 model，降级键）。
+	// 二队成员与一队 lead 同为 kimi 且都未指定模型：共享 "kimi:" 桶。
 	second := &Team{
-		ID: "team-2", Name: "二队", LeadID: "alpha", Policy: DefaultPolicy(),
+		ID: "team-2", Name: "二队", LeadID: "alpha", LeadSessionID: "s-alpha", ProjectCwd: "/tmp/project", Policy: DefaultPolicy(),
 		Members: []TeamMember{
-			{ID: "alpha", SessionID: "s-alpha", AgentKind: "kimi", Role: RoleLead, Enabled: true},
+			{ID: "alpha", AgentKind: "kimi", Role: RoleLead, Enabled: true},
 		},
 	}
-	h.resolver.setCwd("s-alpha", "/tmp/alpha")
+	h.resolver.setSession("s-alpha", newFakeSession("s-alpha", "/tmp/project"))
+	h.resolver.setCwd("s-alpha", "/tmp/project")
 	if err := h.store.SaveTeam(second); err != nil {
 		t.Fatalf("二队保存失败: %v", err)
 	}
@@ -2610,16 +2699,13 @@ func TestBucketCooldownKeepsTaskPlanned(t *testing.T) {
 	h.service.AIMD.now = clock.Now
 	// 同 kind 两成员 + MaxParallelTasks=1：t1 先占额度，t2 的唯一阻碍是桶冷却。
 	team := &Team{
-		ID: "team-cd", Name: "冷却测试", LeadID: "a1", Policy: DefaultPolicy(),
+		ID: "team-cd", Name: "冷却测试", LeadID: "a1", LeadSessionID: "s-a1-control", ProjectCwd: "/tmp/project", Policy: DefaultPolicy(),
 		Members: []TeamMember{
-			{ID: "a1", SessionID: "s-a1", AgentKind: "kimi", Role: RoleLead, Enabled: true},
-			{ID: "a2", SessionID: "s-a2", AgentKind: "kimi", Role: RoleMember, Enabled: true},
+			{ID: "a1", AgentKind: "kimi", Role: RoleLead, Enabled: true},
+			{ID: "a2", AgentKind: "kimi", Role: RoleMember, Enabled: true},
 		},
 	}
 	team.Policy.MaxParallelTasks = 1
-	for _, member := range team.Members {
-		h.resolver.setCwd(member.SessionID, "/tmp/"+member.ID)
-	}
 	if err := h.store.SaveTeam(team); err != nil {
 		t.Fatalf("team 保存失败: %v", err)
 	}
@@ -2829,6 +2915,7 @@ func (s *saveRecordingStore) samplesOf(runID string) []saveSample {
 func (h *dispatchHarness) recordSaves() *saveRecordingStore {
 	recorder := &saveRecordingStore{TeamStore: h.store}
 	h.service = NewService(recorder, h.journal, h.queue, h.resolver)
+	h.service.ExecutionSessions = h.provisioner
 	h.service.waitSlice = 2 * time.Millisecond
 	return recorder
 }

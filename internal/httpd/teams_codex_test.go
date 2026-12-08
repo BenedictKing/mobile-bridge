@@ -58,7 +58,8 @@ func TestTeamCodexMemberLifecycle(t *testing.T) {
 	}
 	add := env.request(http.MethodPost, base+"/members", fmt.Sprintf(
 		`{"id":"codex","agent":"codex","role":"member","version":%d}`, teamRow.Version))
-	if add.Code != http.StatusOK || !strings.Contains(add.Body.String(), newThread) {
+	// 成员是能力档：加成员不建线程，Codex 线程在派发时按工作线创建。
+	if add.Code != http.StatusOK || strings.Contains(add.Body.String(), newThread) {
 		t.Fatalf("add Codex: %d %s", add.Code, add.Body)
 	}
 	if err := json.Unmarshal(add.Body.Bytes(), &teamRow); err != nil {
@@ -70,11 +71,6 @@ func TestTeamCodexMemberLifecycle(t *testing.T) {
 			t.Fatalf("promote via %s: %d %s", field, response.Code, response.Body)
 		}
 	}
-	entry := env.server.Creations.teamCodexTarget(newThread)
-	if entry == nil || entry.TeamID != teamRow.ID || entry.ProjectCwd != f.cwd || f.resumes.Load() != 0 {
-		t.Fatalf("dedicated thread creation lost its binding or acquired a writer: %+v", entry)
-	}
-
 	body := `{"goal":"Codex member","mode":"pipeline","plan":[{"id":"work","memberId":"codex","prompt":"相同任务文字","writeLock":"none"}]}`
 	first := env.createRun(t, teamRow.ID, body)
 	if !env.drive(t, teamIntegrationWait, func() bool {
@@ -85,6 +81,11 @@ func TestTeamCodexMemberLifecycle(t *testing.T) {
 	result := taskResultOf(t, teamTaskOf(t, env.runDetail(t, teamRow.ID, first), "work"))
 	if result["turnId"] != "new-turn" || result["sessionId"] != newThread || result["result"] != "Codex 任务结果" {
 		t.Fatalf("wrong Codex result: %v", result)
+	}
+	// 线程按工作线创建并绑定团队；执行一次任务只恢复一次线程（不额外抢写者）。
+	entry := env.server.Creations.teamCodexTarget(newThread)
+	if entry == nil || entry.TeamID != teamRow.ID || entry.ProjectCwd != f.cwd || f.resumes.Load() != 1 {
+		t.Fatalf("work-line thread lost its binding or acquired extra writers: resumes=%d %+v", f.resumes.Load(), entry)
 	}
 
 	f.holdNewTurn.Store(true)

@@ -156,44 +156,34 @@ func (h *handler) handleDefaultTeamPut(projectKey string) {
 			candidates[0], candidates[selected] = candidates[selected], candidates[0]
 		}
 	}
-	// 默认团队只供给一个可端到端执行的 Lead；独立审查与其他专业成员由
+	// 默认团队只供给一个可端到端执行的 Lead 能力档；独立审查与其他能力档由
 	// 用户按实际交付边界显式添加，不按可用 Agent 数量自动搭角色班子。
-	candidates = candidates[:1]
 	teamID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("mobile-bridge:default-team:"+projectKey)).String()
 	name := filepath.Base(filepath.Clean(cwd)) + "团队"
 	policy := team.DefaultPolicy()
 	policy.AutoDispatch = true
-	entries := make([]*jsoncompat.Object, 0, len(candidates))
-	for _, candidate := range candidates {
-		entry := jsoncompat.NewObject()
-		entry.Set("id", "member-"+candidate.Agent)
-		entry.Set("project", projectKey)
-		entry.Set("agent", candidate.Agent)
-		entry.Set("role", team.RoleLead)
-		entry.Set("name", candidate.Agent)
-		entries = append(entries, entry)
-	}
-	createdSessions := h.createTeamProjectSessions(entries, name, teamID, cwd)
-	members := make([]team.TeamMember, 0, len(candidates))
-	for index, entry := range entries {
-		createdSession := createdSessions[index]
-		if createdSession.err != nil {
-			h.fail(createdSession.status, errorBody(createdSession.err.Error()))
-			return
-		}
-		entry.Set("sessionId", createdSession.sessionID)
-		member, err := h.parseTeamMember(entry, index)
-		if err != nil {
-			h.fail(http.StatusBadRequest, errorBody(err.Error()))
-			return
-		}
-		members = append(members, member)
+	lead := candidates[0]
+	entry := jsoncompat.NewObject()
+	entry.Set("id", "member-"+lead.Agent)
+	entry.Set("agent", lead.Agent)
+	entry.Set("role", team.RoleLead)
+	entry.Set("name", lead.Agent)
+	member, err := h.parseTeamMember(entry, 0)
+	if err != nil {
+		h.fail(http.StatusBadRequest, errorBody(err.Error()))
+		return
 	}
 	now := time.Now()
 	created := &team.Team{
 		ID: teamID, Name: name, Project: projectKey, ProjectCwd: cwd, DefaultForProject: true,
-		Members: members, LeadID: members[0].ID, Policy: policy, CreatedAt: now, UpdatedAt: now,
+		Members: []team.TeamMember{member}, LeadID: member.ID, Policy: policy, CreatedAt: now, UpdatedAt: now,
 	}
+	leadSession, status, leadErr := h.server.createLeadControlSession(created, leadControlCreationID(teamID, member.ID, 0))
+	if leadErr != nil {
+		h.fail(status, errorBody(leadErr.Error()))
+		return
+	}
+	created.LeadSessionID = leadSession
 	if err := h.server.TeamStore.SaveTeam(created); err != nil {
 		if existing := h.server.TeamStore.Team(teamID); existing != nil {
 			h.outputDefaultTeam(existing, false)

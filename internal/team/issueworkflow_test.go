@@ -174,11 +174,13 @@ func TestIssueWorkflowRepairsThenRunsPlanImplementVerifyAndDelivery(t *testing.T
 		t.Fatal("实现任务不得早于计划核对完成")
 	}
 	h.completeSubmission(executionID, plan.submissionID, plan.text, "计划核对完成：实施六镜头 MVP，验收命令为 go test ./...")
-	implement := h.waitForNthSubmission(t, "s-dev", 1, "成员执行实现任务")
+	// 实现任务是 dev 的一条工作线（会话名带任务 ID）；核验与计划同为 Lead，核验
+	// 经「实现 → 计划」的传递依赖续用计划的会话。
+	implement := h.waitForNthSubmission(t, "s-dev-execution-"+run.ID+"-lead-d2-1", 1, "成员执行实现任务")
 	if !strings.Contains(implement.text, "计划核对完成") || len(h.queue.entriesFor(executionID)) != 1 {
 		t.Fatal("实现必须取得计划结果，核验不得早于实现完成")
 	}
-	h.completeSubmission("s-dev", implement.submissionID, implement.text, "已实现六镜头 MVP；测试通过；提交 abc123")
+	h.completeSubmission("s-dev-execution-"+run.ID+"-lead-d2-1", implement.submissionID, implement.text, "已实现六镜头 MVP；测试通过；提交 abc123")
 	verify := h.waitForNthSubmission(t, executionID, 2, "Lead 独立执行交付核验")
 	if !strings.Contains(verify.text, "已实现六镜头 MVP") {
 		t.Fatal("核验任务必须取得真实实现结果")

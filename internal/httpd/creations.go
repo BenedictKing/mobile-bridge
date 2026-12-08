@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,6 +93,23 @@ func (c *creations) lookup(requestID string) *creationEntry {
 	}
 	copy := *entry
 	return &copy
+}
+
+// teamWorkSessionIDs 返回团队工作线会话（project 以 team-execution: 开头）的
+// 会话 id 集合：它们由网关按任务创建，只从团队的任务卡进入，不进主聊天列表。
+func (c *creations) teamWorkSessionIDs() map[string]bool {
+	ids := map[string]bool{}
+	if c == nil {
+		return ids
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.entries {
+		if entry.ID != "" && strings.HasPrefix(entry.Project, "team-execution:") {
+			ids[entry.ID] = true
+		}
+	}
+	return ids
 }
 
 // begin atomically claims a request id or returns its existing entry.

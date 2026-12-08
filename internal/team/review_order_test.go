@@ -132,7 +132,7 @@ func TestValidateExecutableBlocksReviewWhileExecutionRunning(t *testing.T) {
 		Member: "rev", Task: "审查最终改动", Review: reviewFlag(true),
 		ActionKey: ActionKey("team-1", "run-1", "lead", 1, 0),
 	}
-	ok, reason := ValidateExecutable(run, team, team.Policy, action, &actionPrefetch{sessionLive: map[string]bool{"rev": true}}, nil)
+	ok, reason := ValidateExecutable(run, team, team.Policy, action, &actionPrefetch{}, nil)
 	if ok || !strings.Contains(reason, "未被审查动作依赖覆盖") {
 		t.Fatalf("实现运行中未覆盖审查动作应被拒绝，实际 ok=%v reason=%q", ok, reason)
 	}
@@ -141,11 +141,11 @@ func TestValidateExecutableBlocksReviewWhileExecutionRunning(t *testing.T) {
 		Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 1,
 		Member: "rev", Task: "审查最终改动", Review: reviewFlag(true), DependsOn: []string{"impl"},
 		ActionKey: ActionKey("team-1", "run-1", "lead", 1, 1),
-	}, &actionPrefetch{sessionLive: map[string]bool{"rev": true}}, nil, []string{"impl"}); !ok {
+	}, &actionPrefetch{}, nil, []string{"impl"}); !ok {
 		t.Fatalf("覆盖在途实现的审查动作应可执行，实际 %q", reason)
 	}
 	run.Tasks[1].Status = TaskCompleted
-	if ok, reason := ValidateExecutable(run, team, team.Policy, action, &actionPrefetch{sessionLive: map[string]bool{"rev": true}}, nil); !ok {
+	if ok, reason := ValidateExecutable(run, team, team.Policy, action, &actionPrefetch{}, nil); !ok {
 		t.Fatalf("实现完成后审查动作应可执行，实际 %q", reason)
 	}
 }

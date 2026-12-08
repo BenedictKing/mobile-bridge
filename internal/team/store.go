@@ -818,7 +818,7 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			run.Status = RunWaitingInput
 		case EventThreadBound:
 			// 执行线程绑定事实（阶段一契约）：按 threadId 幂等 upsert，最新
-			// 绑定覆盖旧值（成员会话被恢复流程改写后重派重落绑定）。缺了它，
+			// 绑定覆盖旧值（工作线会话失效换新后重派重落绑定）。缺了它，
 			// team-runs.json 损坏后的 journal 重建会静默丢线程血缘——任务的
 			// 线程归属防护与 UI 原会话跳转从此无从谈起。
 			if threadID := payloadString(event.Payload, "threadId"); threadID != "" {
@@ -1025,6 +1025,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			task.WorkspaceID = payloadString(event.Payload, "workspaceId")
 			task.WorkspaceMode = payloadString(event.Payload, "workspaceMode")
 		}
+		if threadID := payloadString(event.Payload, "executionThreadId"); threadID != "" {
+			task.ExecutionThreadID = threadID
+		}
 		if lock := payloadString(event.Payload, "writeLock"); lock != "" {
 			task.WriteLock = lock
 		}
@@ -1100,6 +1103,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 		task.DispatchSessionID = payloadString(event.Payload, "sessionId")
 		task.SubmissionID = payloadString(event.Payload, "submissionId")
 		task.ExecutionThreadID = payloadString(event.Payload, "threadId")
+		// 派发会话随派发事实恢复：成员不再绑定会话，取消/超时/对账都靠它
+		// 定位任务所在的会话（thread_bound 稍后还会补工作线绑定）。
+		task.DispatchSessionID = payloadString(event.Payload, "sessionId")
 		task.InputHash = payloadString(event.Payload, "inputHash")
 		// 审查版本绑定（阶段 5）：headRevision/diffHash 随派发事实恢复。
 		if head := payloadString(event.Payload, "headRevision"); head != "" {

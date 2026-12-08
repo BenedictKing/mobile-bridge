@@ -274,75 +274,46 @@ func (h *handler) handleTeamsCreate() {
 		h.fail(http.StatusBadRequest, errorBody(fmt.Sprintf("成员数量超过上限：最多 %d 名", teamMaxMembers)))
 		return
 	}
-	entries := make([]*jsoncompat.Object, 0, len(memberItems))
+	if project == "" {
+		h.fail(http.StatusBadRequest, errorBody("请选择团队的项目空间"))
+		return
+	}
+	projectCwd := h.resolveProjectCwd(project)
+	if projectCwd == "" {
+		h.fail(http.StatusBadRequest, errorBody("团队的项目空间无效，请刷新项目列表"))
+		return
+	}
+	members := make([]team.TeamMember, 0, len(memberItems))
 	seen := map[string]bool{}
-	bound := map[string]string{}
 	for index, item := range memberItems {
 		entry, ok := item.(*jsoncompat.Object)
 		if !ok {
 			h.fail(http.StatusBadRequest, errorBody("成员记录必须是对象"))
 			return
 		}
-		if stringField(entry, "agent") == "codex" && stringField(entry, "sessionId") != "" {
-			h.fail(http.StatusBadRequest, errorBody("请通过选择 Codex 创建团队专用会话"))
-			return
-		}
-		if memberErr := h.validateTeamMember(entry, index); memberErr != nil {
+		member, memberErr := h.parseTeamMember(entry, index)
+		if memberErr != nil {
 			h.fail(http.StatusBadRequest, errorBody(memberErr.Error()))
 			return
 		}
-		memberID := stringField(entry, "id")
-		if seen[memberID] {
-			h.fail(http.StatusBadRequest, errorBody("成员 ID 已存在："+memberID))
+		if seen[member.ID] {
+			h.fail(http.StatusBadRequest, errorBody("成员 ID 已存在："+member.ID))
 			return
 		}
-		memberProject := stringField(entry, "project")
-		if project == "" {
-			project = memberProject
-		} else if memberProject != "" && memberProject != project {
-			h.fail(http.StatusBadRequest, errorBody("团队成员必须同属一个项目空间"))
-			return
-		}
-		if sessionID := stringField(entry, "sessionId"); sessionID != "" {
-			if holder, held := bound[sessionID]; held {
-				h.fail(http.StatusBadRequest, errorBody(
-					"会话已被成员 "+holder+" 绑定，一个会话同一时间只能属于一个成员"))
-				return
-			}
-			bound[sessionID] = memberID
-		}
-		seen[memberID] = true
-		entries = append(entries, entry)
-	}
-	projectCwd := ""
-	if project != "" {
-		projectCwd = h.resolveProjectCwd(project)
-		if projectCwd == "" {
-			h.fail(http.StatusBadRequest, errorBody("团队的项目空间无效，请刷新项目列表"))
-			return
-		}
-		for _, entry := range entries {
-			if sessionID := stringField(entry, "sessionId"); sessionID != "" {
-				if projectErr := h.validateTeamSessionProject(project, sessionID); projectErr != nil {
-					h.fail(http.StatusBadRequest, errorBody(projectErr.Error()))
-					return
-				}
-			}
-		}
+		seen[member.ID] = true
+		members = append(members, member)
 	}
 	leadID := stringField(body, "leadId")
 	if leadID != "" && !seen[leadID] {
 		h.fail(http.StatusBadRequest, errorBody("负责人必须是团队成员"))
 		return
 	}
-	if leadID == "" && len(entries) > 0 {
-		leadID = stringField(entries[0], "id")
+	if leadID == "" && len(members) > 0 {
+		leadID = members[0].ID
 	}
-	for _, entry := range entries {
-		if stringField(entry, "id") == leadID && stringField(entry, "agent") == "codex" {
-			h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
-			return
-		}
+	if leadID == "" {
+		h.fail(http.StatusBadRequest, errorBody("团队至少需要一名负责人"))
+		return
 	}
 	teamID := requestID
 	if teamID == "" {
@@ -353,31 +324,6 @@ func (h *handler) handleTeamsCreate() {
 		h.fail(http.StatusBadRequest, errorBody(policyErr.Error()))
 		return
 	}
-	createdSessions := h.createTeamProjectSessions(entries, name, teamID, projectCwd)
-	members := make([]team.TeamMember, 0, len(memberItems))
-	for index, entry := range entries {
-		createdSession := createdSessions[index]
-		if createdSession.err != nil {
-			h.fail(createdSession.status, errorBody(createdSession.err.Error()))
-			return
-		}
-		if createdSession.sessionID != "" {
-			entry.Set("sessionId", createdSession.sessionID)
-		}
-		member, memberErr := h.parseTeamMember(entry, index)
-		if memberErr != nil {
-			h.fail(http.StatusBadRequest, errorBody(memberErr.Error()))
-			return
-		}
-		if holder, held := bound[member.SessionID]; held && holder != member.ID {
-			h.fail(http.StatusBadRequest, errorBody(
-				"会话已被成员 "+holder+" 绑定，一个会话同一时间只能属于一个成员"))
-			return
-		}
-		bound[member.SessionID] = member.ID
-		members = append(members, member)
-	}
-
 	if requestID != "" {
 		if existing := h.server.TeamStore.Team(teamID); existing != nil {
 			same := existing.Name == name && existing.Project == project && existing.LeadID == leadID &&
@@ -395,12 +341,26 @@ func (h *handler) handleTeamsCreate() {
 	now := time.Now()
 	created := &team.Team{ID: teamID, Name: name, Project: project, ProjectCwd: projectCwd, Members: members,
 		LeadID: leadID, Policy: policy, CreatedAt: now, UpdatedAt: now}
+	// Lead 控制会话随建团创建（团队唯一的长期会话）；创建键由团队 id 派生，
+	// 同一创建请求重放复用同一会话。
+	leadSession, status, leadErr := h.server.createLeadControlSession(created, leadControlCreationID(teamID, leadID, 0))
+	if leadErr != nil {
+		h.fail(status, errorBody(leadErr.Error()))
+		return
+	}
+	created.LeadSessionID = leadSession
 	if err := h.server.TeamStore.SaveTeam(created); err != nil {
 		// 版本哨兵 409，磁盘/IO 500（评审遗留①：不再是统一的 409）。
 		h.failTeamStoreError(err)
 		return
 	}
 	h.output(http.StatusOK, h.teamProject(created), contentTypeJSON, "")
+}
+
+// leadControlCreationID 派生 Lead 控制会话的 Creations 账本键：团队 + Lead +
+// 版本号，换 Lead 或 Lead 能力档变化时版本不同，得到新的控制会话。
+func leadControlCreationID(teamID, leadID string, version uint64) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("team:%s:lead-control:%s:%d", teamID, leadID, version))).String()
 }
 
 func (h *handler) handleTeamGet(teamID string) {
@@ -466,6 +426,10 @@ func (h *handler) handleTeamUpdate(teamID string) {
 				return
 			}
 		}
+		if leadID == "" {
+			h.fail(http.StatusBadRequest, errorBody("团队至少需要一名负责人"))
+			return
+		}
 		if leadID != teamRow.LeadID {
 			for _, run := range h.server.TeamStore.RunsByTeam(teamID) {
 				if !team.RunTerminal(run.Status) {
@@ -473,8 +437,15 @@ func (h *handler) handleTeamUpdate(teamID string) {
 					return
 				}
 			}
+			// 新 Lead 的能力档可能是另一种 Agent：换一个 Lead 控制会话。
+			teamRow.LeadID = leadID
+			leadSession, status, leadErr := h.server.createLeadControlSession(teamRow, leadControlCreationID(teamID, leadID, teamRow.Version))
+			if leadErr != nil {
+				h.fail(status, errorBody(leadErr.Error()))
+				return
+			}
+			teamRow.LeadSessionID = leadSession
 		}
-		teamRow.LeadID = leadID
 	}
 	if raw, exists := body.Get("reviewerId"); exists {
 		reviewerID := objectString(raw)
@@ -558,7 +529,7 @@ func (h *handler) handleTeamDelete(teamID string) {
 
 // ---- 成员管理 ----
 
-// handleMemberAdd 绑定一个既有 ACP 会话为新成员（§10.1）。
+// handleMemberAdd 添加一个能力档成员（不创建会话，任务派发时按需开会话）。
 func (h *handler) handleMemberAdd(teamID string) {
 	teamRow := h.loadTeam(teamID)
 	if teamRow == nil {
@@ -583,49 +554,16 @@ func (h *handler) handleMemberAdd(teamID string) {
 		h.fail(http.StatusBadRequest, errorBody(fmt.Sprintf("成员数量超过上限：最多 %d 名", teamMaxMembers)))
 		return
 	}
-	if stringField(body, "agent") == "codex" && stringField(body, "sessionId") != "" {
-		h.fail(http.StatusBadRequest, errorBody("请通过选择 Codex 创建团队专用会话"))
-		return
-	}
-	if stringField(body, "sessionId") == "" && stringField(body, "agent") != "" {
-		if teamRow.Project == "" {
-			h.fail(http.StatusBadRequest, errorBody("无项目团队添加成员时必须提供已有会话"))
-			return
-		}
-		body.Set("project", teamRow.Project)
-		if err := h.validateTeamMember(body, len(teamRow.Members)); err != nil {
-			h.fail(http.StatusBadRequest, errorBody(err.Error()))
-			return
-		}
-		cwd := h.resolveProjectCwd(teamRow.Project)
-		if cwd == "" {
-			h.fail(http.StatusBadRequest, errorBody("团队的项目空间无效，请刷新项目列表"))
-			return
-		}
-		sessionID, status, createErr := h.createTeamProjectSession(body, teamRow.Name, teamRow.ID, cwd)
-		if createErr != nil {
-			h.fail(status, errorBody(createErr.Error()))
-			return
-		}
-		body.Set("sessionId", sessionID)
-	}
 	member, memberErr := h.parseTeamMember(body, len(teamRow.Members))
 	if memberErr != nil {
 		h.fail(http.StatusBadRequest, errorBody(memberErr.Error()))
 		return
 	}
-	if teamRow.Project != "" {
-		if projectErr := h.validateTeamSessionProject(teamRow.Project, member.SessionID); projectErr != nil {
-			h.fail(http.StatusBadRequest, errorBody(projectErr.Error()))
-			return
-		}
+	if member.Role == team.RoleLead {
+		member.Role = team.RoleMember // 负责人只能经「更换负责人」切换
 	}
 	if teamMemberIndex(teamRow, member.ID) >= 0 {
 		h.fail(http.StatusBadRequest, errorBody("成员 ID 已存在："+member.ID))
-		return
-	}
-	if holder := teamSessionHolder(teamRow, member.SessionID); holder != "" {
-		h.fail(http.StatusBadRequest, errorBody("会话已被成员 "+holder+" 绑定，一个会话同一时间只能属于一个成员"))
 		return
 	}
 	teamRow.Members = append(teamRow.Members, member)
@@ -711,30 +649,54 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		}
 		member.Enabled = enabled
 	}
-	if raw, exists := body.Get("sessionId"); exists {
-		sessionID := objectString(raw)
-		if !teamIDPattern.MatchString(sessionID) {
-			h.fail(http.StatusBadRequest, errorBody("成员会话标识无效"))
+	if _, exists := body.Get("sessionId"); exists {
+		h.fail(http.StatusBadRequest, errorBody("成员不再绑定会话，请修改能力档的模型或推理强度"))
+		return
+	}
+	if raw, exists := body.Get("agent"); exists && objectString(raw) != member.AgentKind {
+		h.fail(http.StatusBadRequest, errorBody("能力档的 Agent 不可修改，请移除后重新添加"))
+		return
+	}
+	settingsChanged := false
+	if raw, exists := body.Get("model"); exists {
+		model := strings.TrimSpace(objectString(raw))
+		if len(model) > 200 || !h.server.agentModels.knownModel(member.AgentKind, model) {
+			h.fail(http.StatusBadRequest, errorBody("Agent "+member.AgentKind+" 的模型目录里没有 "+model))
 			return
 		}
-		if sessionID != member.SessionID {
-			if holder := teamSessionHolder(teamRow, sessionID); holder != "" {
-				h.fail(http.StatusBadRequest, errorBody("会话已被成员 "+holder+" 绑定，一个会话同一时间只能属于一个成员"))
-				return
-			}
-			kind, ok := h.server.teamMemberKind(sessionID)
-			if !ok || kind == "codex" || member.AgentKind == "codex" {
-				h.fail(http.StatusBadRequest, errorBody("换绑仅支持 ACP 成员会话，请重新添加 Codex 成员以创建专用会话"))
-				return
-			}
-			if teamRow.Project != "" {
-				if projectErr := h.validateTeamSessionProject(teamRow.Project, sessionID); projectErr != nil {
-					h.fail(http.StatusBadRequest, errorBody(projectErr.Error()))
-					return
-				}
-			}
-			member.SessionID = sessionID
-			member.AgentKind = kind
+		settingsChanged = settingsChanged || model != member.Model
+		member.Model = model
+	}
+	if raw, exists := body.Get("effort"); exists {
+		effort := objectString(raw)
+		if manager := h.server.acpAgentSet()[member.AgentKind]; effort != "" && manager != nil && manager.EffortMap[effort] == "" {
+			h.fail(http.StatusBadRequest, errorBody("Agent "+member.AgentKind+" 不支持推理强度 "+effort))
+			return
+		}
+		settingsChanged = settingsChanged || effort != member.Effort
+		member.Effort = effort
+	}
+	if raw, exists := body.Get("note"); exists {
+		note := strings.TrimSpace(objectString(raw))
+		if len([]rune(note)) > 200 {
+			h.fail(http.StatusBadRequest, errorBody("能力说明过长：最多 200 字"))
+			return
+		}
+		member.Note = note
+	}
+	if raw, exists := body.Get("maxSessions"); exists {
+		limit, ok := jsonInt(raw)
+		if !ok || limit < 0 || limit > teamMemberMaxSessions {
+			h.fail(http.StatusBadRequest, errorBody(fmt.Sprintf("并发上限须为 0–%d 的整数（0 表示不单独限制）", teamMemberMaxSessions)))
+			return
+		}
+		member.MaxSessions = limit
+	}
+	// Lead 的模型或强度变化：尽力同步到当前控制会话（不在线时下次 /new 生效）；
+	// 普通能力档只影响之后新开的工作线会话。
+	if settingsChanged && member.ID == teamRow.LeadID && teamRow.LeadSessionID != "" {
+		if err := h.server.applyProfileSettings(member, teamRow.LeadSessionID); err != nil {
+			log.Printf("team %s Lead 控制会话设置未同步: %v", teamRow.ID, err)
 		}
 	}
 	teamRow.UpdatedAt = time.Now()
@@ -822,12 +784,7 @@ func teamLeadSessionID(teamRow *team.Team) string {
 	if teamRow == nil {
 		return ""
 	}
-	for _, member := range teamRow.Members {
-		if member.ID == teamRow.LeadID {
-			return member.SessionID
-		}
-	}
-	return ""
+	return teamRow.LeadSessionID
 }
 
 func (h *handler) teamConversation(threadID, teamID string) (*team.Team, error) {
@@ -2687,7 +2644,7 @@ func (h *handler) teamProject(teamRow *team.Team) *jsoncompat.Object {
 			if !ok {
 				continue
 			}
-			member.Set("available", h.server.teamMemberAvailable(objectString(member.MustGet("sessionId"))))
+			member.Set("available", h.server.teamAgentAvailable(objectString(member.MustGet("agentKind"))))
 		}
 	}
 	return object
@@ -3721,20 +3678,18 @@ func parseTeamMemberTags(raw any) ([]string, error) {
 	return tags, nil
 }
 
-// validateTeamMember 在任何会话创建副作用之前校验成员字段。项目成员使用
-// project+agent，旧客户端仍可传 sessionId；两者都缺失时拒绝。
+// teamMemberMaxSessions 是单个能力档并发上限的取值上界。
+const teamMemberMaxSessions = 64
+
+// validateTeamMember 校验能力档字段（docs/team-member-profiles-design.md §3）：
+// id、Agent、模型、推理强度、角色、标签、能力说明与并发上限。成员不绑定会话。
 func (h *handler) validateTeamMember(entry *jsoncompat.Object, index int) error {
 	id := stringField(entry, "id")
 	if !team.ValidMemberID(id) {
 		return fmt.Errorf("第 %d 个成员 ID 无效：%q（字母/数字/下划线/连字符，1-64 字符）", index+1, id)
 	}
-	sessionID := stringField(entry, "sessionId")
-	project := stringField(entry, "project")
-	if sessionID == "" && project == "" {
-		return fmt.Errorf("成员 %s 缺少项目空间或会话标识", id)
-	}
-	if sessionID != "" && !teamIDPattern.MatchString(sessionID) {
-		return fmt.Errorf("成员 %s 的会话标识无效", id)
+	if _, exists := entry.Get("sessionId"); exists {
+		return fmt.Errorf("成员 %s：成员不再绑定会话，请只填写 Agent、模型与推理强度", id)
 	}
 	name := strings.TrimSpace(stringField(entry, "name"))
 	if len([]rune(name)) > 120 {
@@ -3753,103 +3708,38 @@ func (h *handler) validateTeamMember(entry *jsoncompat.Object, index int) error 
 	if _, err := parseTeamMemberTags(entry.MustGet("tags")); err != nil {
 		return fmt.Errorf("成员 %s：%s", id, err.Error())
 	}
+	if note := strings.TrimSpace(stringField(entry, "note")); len([]rune(note)) > 200 {
+		return fmt.Errorf("成员 %s 的能力说明过长：最多 200 字", id)
+	}
+	if model := strings.TrimSpace(stringField(entry, "model")); len(model) > 200 {
+		return fmt.Errorf("成员 %s 的模型名过长", id)
+	}
+	if raw, exists := entry.Get("maxSessions"); exists && raw != nil {
+		limit, ok := jsonInt(raw)
+		if !ok || limit < 0 || limit > teamMemberMaxSessions {
+			return fmt.Errorf("成员 %s 的并发上限须为 0–%d 的整数（0 表示不单独限制）", id, teamMemberMaxSessions)
+		}
+	}
 	agent := stringField(entry, "agent")
 	if agent == "codex" {
 		if role := stringField(entry, "role"); role != "" && role != team.RoleMember {
 			return errors.New(codexTeamMemberOnly)
 		}
-		if project == "" || !h.server.codexTeamMemberSupported() {
-			return errors.New("Codex 成员需要支持网关 CLI 的本机项目")
+		if !h.server.codexTeamMemberSupported() {
+			return errors.New("Codex 成员需要支持网关 CLI 的本机环境")
 		}
-	} else if project != "" && h.server.acpAgentSet()[agent] == nil {
+	} else if h.server.acpAgentSet()[agent] == nil {
 		return fmt.Errorf("成员 %s 的执行 Agent 无效或当前网关未启用", id)
 	}
+	if effort := stringField(entry, "effort"); effort != "" && agent != "codex" {
+		if manager := h.server.acpAgentSet()[agent]; manager != nil && manager.EffortMap[effort] == "" {
+			return fmt.Errorf("成员 %s：Agent %s 不支持推理强度 %s", id, agent, effort)
+		}
+	}
+	if model := strings.TrimSpace(stringField(entry, "model")); !h.server.agentModels.knownModel(agent, model) {
+		return fmt.Errorf("成员 %s：Agent %s 的模型目录里没有 %s", id, agent, model)
+	}
 	return nil
-}
-
-type teamProjectSessionResult struct {
-	sessionID string
-	status    int
-	err       error
-}
-
-// createTeamProjectSessions 有界并发地冷启动成员会话，结果仍按成员顺序返回。
-func (h *handler) createTeamProjectSessions(entries []*jsoncompat.Object, teamName, requestID, cwd string) []teamProjectSessionResult {
-	results := make([]teamProjectSessionResult, len(entries))
-	slots := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for index, entry := range entries {
-		if stringField(entry, "project") == "" {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			results[index].sessionID, results[index].status, results[index].err = h.createTeamProjectSession(entry, teamName, requestID, cwd)
-		}()
-	}
-	wg.Wait()
-	return results
-}
-
-// createTeamProjectSession 按新建聊天的项目目录与 ACP Manager 创建成员专用会话。
-// 团队请求 ID + 成员 ID 派生会话幂等键，重放团队创建时复用创建账本中的会话。
-func (h *handler) createTeamProjectSession(entry *jsoncompat.Object, teamName, requestID, cwd string) (string, int, error) {
-	memberID := stringField(entry, "id")
-	project := stringField(entry, "project")
-	agent := stringField(entry, "agent")
-	memberName := strings.TrimSpace(stringField(entry, "name"))
-	if memberName == "" {
-		memberName = memberID
-	}
-	title := truncateSubText(teamName+" · "+memberName, 120)
-	creationID := uuid.NewString()
-	if requestID != "" {
-		creationID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("team:"+requestID+":member:"+memberID)).String()
-	}
-	ledger := h.server.Creations
-	if ledger != nil {
-		entry := &creationEntry{Agent: agent, Project: project, Title: title, Host: "local", At: ledger.now()}
-		if agent == "codex" {
-			entry.Execution, entry.TeamID, entry.ProjectCwd = "cli", requestID, cwd
-		}
-		existing, claimed, claimErr := ledger.begin(creationID, entry)
-		if claimErr != nil {
-			return "", http.StatusServiceUnavailable, claimErr
-		}
-		if !claimed {
-			if existing.Agent != agent || existing.Project != project || existing.Title != title ||
-				(agent == "codex" && (existing.TeamID != requestID || existing.ProjectCwd != cwd)) {
-				return "", http.StatusBadRequest, errors.New("同一创建请求不能用于不同内容")
-			}
-			if existing.ID == "" {
-				return "", http.StatusConflict, errors.New("上次成员会话创建结果尚不确定，请先刷新聊天列表检查，避免重复创建")
-			}
-			return existing.ID, 0, nil
-		}
-	}
-	if agent == "codex" {
-		return h.server.createTeamCodexSession(creationID, cwd, title)
-	}
-	manager := h.server.acpAgentSet()[agent]
-	session, err := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
-	if err != nil {
-		if ledger != nil && definiteCreateFailure(err) {
-			if releaseErr := ledger.release(creationID); releaseErr != nil {
-				return "", http.StatusServiceUnavailable, releaseErr
-			}
-		}
-		return "", http.StatusConflict, err
-	}
-	if ledger != nil {
-		if err := ledger.complete(creationID, session.ID); err != nil {
-			return "", http.StatusServiceUnavailable, err
-		}
-	}
-	warmupMemberSession(manager, session)
-	return session.ID, 0, nil
 }
 
 // warmupMemberSlots bounds concurrent member warm-ups: one request can create
@@ -3880,22 +3770,10 @@ func warmupMemberSession(manager *acpruntime.Manager, session *acpruntime.Sessio
 	}()
 }
 
-// parseTeamMember 组装已绑定会话的成员；项目成员已在创建流程中解析出 sessionId。
+// parseTeamMember 组装能力档成员（先经 validateTeamMember 校验）。
 func (h *handler) parseTeamMember(entry *jsoncompat.Object, index int) (team.TeamMember, error) {
 	if err := h.validateTeamMember(entry, index); err != nil {
 		return team.TeamMember{}, err
-	}
-	id := stringField(entry, "id")
-	sessionID := stringField(entry, "sessionId")
-	if sessionID == "" {
-		return team.TeamMember{}, fmt.Errorf("成员 %s 的会话标识无效", id)
-	}
-	kind, ok := h.server.teamMemberKind(sessionID)
-	if !ok {
-		return team.TeamMember{}, errors.New("成员会话不可用，请从会话列表选择")
-	}
-	if kind == "codex" && stringField(entry, "agent") != "codex" {
-		return team.TeamMember{}, errors.New("请通过选择 Codex 创建团队专用会话")
 	}
 	role := stringField(entry, "role")
 	if role == "" {
@@ -3906,8 +3784,16 @@ func (h *handler) parseTeamMember(entry *jsoncompat.Object, index int) (team.Tea
 		enabled = raw.(bool)
 	}
 	tags, _ := parseTeamMemberTags(entry.MustGet("tags"))
-	return team.TeamMember{ID: id, SessionID: sessionID, AgentKind: kind,
-		Name: strings.TrimSpace(stringField(entry, "name")), Role: role, Enabled: enabled, Tags: tags}, nil
+	maxSessions := 0
+	if raw, exists := entry.Get("maxSessions"); exists && raw != nil {
+		maxSessions, _ = jsonInt(raw)
+	}
+	return team.TeamMember{
+		ID: stringField(entry, "id"), AgentKind: stringField(entry, "agent"),
+		Model: strings.TrimSpace(stringField(entry, "model")), Effort: stringField(entry, "effort"),
+		Name: strings.TrimSpace(stringField(entry, "name")), Role: role, Enabled: enabled, Tags: tags,
+		Note: strings.TrimSpace(stringField(entry, "note")), MaxSessions: maxSessions,
+	}, nil
 }
 
 // teamPolicyIntField 描述 policy 的一个整数字段（校验下限/可选上限与写入
@@ -4141,21 +4027,13 @@ func teamMemberIndex(teamRow *team.Team, memberID string) int {
 	return -1
 }
 
-func teamSessionHolder(teamRow *team.Team, sessionID string) string {
-	for i := range teamRow.Members {
-		if teamRow.Members[i].SessionID == sessionID {
-			return teamRow.Members[i].ID
-		}
-	}
-	return ""
-}
-
 func sameTeamMembers(a, b []team.TeamMember) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].SessionID != b[i].SessionID ||
+		if a[i].ID != b[i].ID || a[i].Model != b[i].Model || a[i].Effort != b[i].Effort ||
+			a[i].Note != b[i].Note || a[i].MaxSessions != b[i].MaxSessions ||
 			a[i].AgentKind != b[i].AgentKind || a[i].Name != b[i].Name ||
 			a[i].Role != b[i].Role || a[i].Enabled != b[i].Enabled ||
 			!sameStringSlices(a[i].Tags, b[i].Tags) {

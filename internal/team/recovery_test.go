@@ -56,10 +56,21 @@ func dispatchEvent(runID, taskID, sessionID, submissionID, inputHash string, seq
 
 // inflightRun 构造一个运行中的 Run（对账对象），任务 InputHash 与 journal
 // 派发哈希一致（不触发漂移分支）。
+// bindDispatchSessions 给带提交 ID 的在途任务补派发会话：生产上这类任务一定
+// 是在某条工作线会话里派出的，夹具沿用 "s-<成员>"（fakeProvisioner 的命名）。
+func bindDispatchSessions(tasks []Task) {
+	for i := range tasks {
+		if tasks[i].SubmissionID != "" && tasks[i].DispatchSessionID == "" && tasks[i].MemberID != "" {
+			tasks[i].DispatchSessionID = "s-" + tasks[i].MemberID
+		}
+	}
+}
+
 func inflightRun(tasks ...Task) *Run {
 	for i := range tasks {
 		tasks[i].Ordinal = i
 	}
+	bindDispatchSessions(tasks)
 	return &Run{ID: "run-1", TeamID: "team-1", Status: RunDispatching, Tasks: tasks}
 }
 
@@ -732,7 +743,7 @@ func TestReconcileUnknownLedgerBranches(t *testing.T) {
 	newTask := func(id string) Task {
 		return Task{
 			ID: id, MemberID: "dev", Status: TaskOutcomeUnknown, Ordinal: 0,
-			SubmissionID: "sub-" + id, SentText: "派发全文-" + id, Attempt: 1,
+			SubmissionID: "sub-" + id, DispatchSessionID: "s-dev", SentText: "派发全文-" + id, Attempt: 1,
 		}
 	}
 	cases := []struct {

@@ -116,7 +116,8 @@ func TestReadyTasksLeadControlIgnoresWriteLock(t *testing.T) {
 }
 
 func TestReadyTasksRespectsParallelCap(t *testing.T) {
-	policy := DefaultPolicy() // MaxParallelTasks=3。
+	policy := DefaultPolicy()
+	policy.MaxParallelTasks = 3
 	run := runWithTasks(
 		taskWith("a", "dev", TaskPlanned),
 		taskWith("b", "rev", TaskPlanned),
@@ -141,25 +142,50 @@ func TestReadyTasksRespectsParallelCap(t *testing.T) {
 	}
 }
 
-func TestReadyTasksMemberMutualExclusion(t *testing.T) {
+// 能力档可并行（docs/team-member-profiles-design.md §5）：同一成员的多条就绪
+// 任务各开工作线同时派发；同一工作线（续用依赖的会话）同时只跑一个任务。
+func TestReadyTasksProfileParallelThreadExclusive(t *testing.T) {
 	run := runWithTasks(
 		taskWith("a", "dev", TaskPlanned),
 		taskWith("b", "dev", TaskPlanned),
 		taskWith("c", "rev", TaskPlanned),
 	)
 	ready := ReadyTasks(run, DefaultPolicy(), 0, nil, nil, NewLockRegistry())
+	if !reflect.DeepEqual(ready, []string{"a", "b", "c"}) {
+		t.Fatalf("同一能力档的独立任务应并行派发，实际 %v", ready)
+	}
+	// b 续用 a 的工作线：同一批次只取 a。
+	run.Tasks[1].ExecutionThreadID = executionThreadIDForTask(&run.Tasks[0])
+	ready = ReadyTasks(run, DefaultPolicy(), 0, nil, nil, NewLockRegistry())
 	if !reflect.DeepEqual(ready, []string{"a", "c"}) {
-		t.Fatalf("同成员两条就绪任务只应选第一条，实际 %v", ready)
+		t.Fatalf("同一工作线的两条任务只应选第一条，实际 %v", ready)
 	}
-	// 外部传入的成员占用同样生效（§5.2 同一成员单活动任务）。
-	ready = ReadyTasks(run, DefaultPolicy(), 0, map[string]bool{"dev": true}, nil, NewLockRegistry())
+	// 外部传入的工作线占用同样生效。
+	busy := map[string]bool{taskLeaseKey(run, &run.Tasks[0]): true}
+	ready = ReadyTasks(run, DefaultPolicy(), 0, busy, nil, NewLockRegistry())
 	if !reflect.DeepEqual(ready, []string{"c"}) {
-		t.Fatalf("dev 在途时只应选 rev 的任务，实际 %v", ready)
+		t.Fatalf("工作线在途时其上的任务都不应选中，实际 %v", ready)
 	}
-	// 在途成员占用并计入并发上限。
-	ready = ReadyTasks(run, DefaultPolicy(), 1, map[string]bool{"rev": true}, nil, NewLockRegistry())
-	if !reflect.DeepEqual(ready, []string{"a"}) {
-		t.Fatalf("rev 占用 + 1 在途时只应选 a，实际 %v", ready)
+}
+
+// 名额判定（能力档上限/网关总上限）拒绝的任务保持 planned，其余照常选中。
+func TestReadyTasksGatedByProfileQuota(t *testing.T) {
+	run := runWithTasks(
+		taskWith("a", "dev", TaskPlanned),
+		taskWith("b", "dev", TaskPlanned),
+		taskWith("c", "rev", TaskPlanned),
+	)
+	used := map[string]int{}
+	claim := func(task *Task) bool {
+		if task.MemberID == "dev" && used["dev"] >= 1 {
+			return false
+		}
+		used[task.MemberID]++
+		return true
+	}
+	ready := readyTasksGated(run, DefaultPolicy(), 0, nil, nil, NewLockRegistry(), claim)
+	if !reflect.DeepEqual(ready, []string{"a", "c"}) {
+		t.Fatalf("dev 名额为 1 时只应选 a 与 c，实际 %v", ready)
 	}
 }
 
@@ -428,8 +454,9 @@ func TestReadyTasksActionDerivedTasks(t *testing.T) {
 	if !reflect.DeepEqual(ready, []string{"lead-s2-0"}) {
 		t.Fatalf("delegate 完成后应释放 summarize 派生，实际 %v", ready)
 	}
-	// 成员单活动任务口径：Lead 已有在途任务时 summarize 派生不选中。
-	busy := map[string]bool{"lead": true}
+	// Lead 控制会话团队唯一：控制会话在途时 summarize 派生（控制回合）不选中。
+	run.Tasks[2].ExecutionContext = ExecutionContextLeadControl
+	busy := map[string]bool{"control:lead": true}
 	if ready = ReadyTasks(run, DefaultPolicy(), 0, busy, nil, NewLockRegistry()); len(ready) != 0 {
 		t.Fatalf("Lead 在途时不得选中 summarize 派生，实际 %v", ready)
 	}

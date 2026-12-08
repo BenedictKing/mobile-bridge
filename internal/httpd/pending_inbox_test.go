@@ -52,7 +52,7 @@ func TestPendingInboxUsesLiveRequestsAndTeamRouting(t *testing.T) {
 	policy := team.DefaultPolicy()
 	policy.AutoDispatch = false
 	if err := server.TeamStore.SaveTeam(&team.Team{ID: "team-a", Name: "Team A", Policy: policy,
-		Members: []team.TeamMember{{ID: "member", AgentKind: "kimi", SessionID: "different-member-session"}}}); err != nil {
+		Members: []team.TeamMember{{ID: "member", AgentKind: "kimi"}}}); err != nil {
 		t.Fatal(err)
 	}
 	run := &team.Run{ID: "run-a", TeamID: "team-a", Status: team.RunDispatching, Goal: "Check plans",
@@ -124,14 +124,15 @@ func TestPendingInboxScopesNumericCodexIDsToTheExecutionSession(t *testing.T) {
 		server.Codex.Publish(id, chat)
 	}
 	teamRow := &team.Team{ID: "team-a", Name: "Team A", Policy: team.DefaultPolicy(),
-		Members: []team.TeamMember{{ID: "member", AgentKind: "codex", SessionID: "ordinary-chat"}}}
+		Members: []team.TeamMember{{ID: "member", AgentKind: "codex"}}}
 	if err := server.TeamStore.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}
 	run := &team.Run{ID: "run-a", TeamID: teamRow.ID, Status: team.RunWaitingInput, Goal: "Check the workspace",
-		Tasks: []team.Task{{ID: "task-a", MemberID: "member", Status: team.TaskRunning}},
-		// Older tasks may have no explicit executionThreadId.
-		Threads:          []team.ExecutionThread{{ID: team.ExecutionThreadIDFor("member"), MemberID: "member", AgentKind: "codex", ProviderSessionID: "run-thread"}},
+		// 在途任务带派发会话与工作线（成员不绑定会话）。
+		Tasks: []team.Task{{ID: "task-a", MemberID: "member", Status: team.TaskRunning,
+			DispatchSessionID: "run-thread", ExecutionThreadID: "th_member_task-a"}},
+		Threads:          []team.ExecutionThread{{ID: "th_member_task-a", MemberID: "member", AgentKind: "codex", ProviderSessionID: "run-thread"}},
 		PendingQuestions: []team.PendingQuestion{{QuestionID: "task-a:42", TaskID: "task-a", Status: team.QuestionStatusOpen}},
 	}
 	if err := server.TeamStore.SaveRun(run); err != nil {

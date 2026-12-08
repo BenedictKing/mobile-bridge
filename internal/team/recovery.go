@@ -454,7 +454,7 @@ func ReconcileUnknown(run *Run, team *Team, probe Probe) []Transition {
 		if member == nil {
 			continue
 		}
-		status, errorText, ok := probe.LedgerStatus(taskProviderSessionID(run, &task, member), task.SubmissionID)
+		status, errorText, ok := probe.LedgerStatus(taskProviderSessionID(team, run, &task), task.SubmissionID)
 		switch {
 		case !ok, status == SubStatusUnknown, status == SubStatusQueued,
 			status == SubStatusAccepted, status == SubStatusIgnored:

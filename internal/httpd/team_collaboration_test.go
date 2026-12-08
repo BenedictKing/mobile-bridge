@@ -13,7 +13,7 @@ func TestRunDetailIncludesReadOnlyCollaborationProtocol(t *testing.T) {
 	teamID, _ := env.createTeam(t)
 	teamRow := env.store.Team(teamID)
 	teamRow.Members = append(teamRow.Members, team.TeamMember{
-		ID: "dev", SessionID: "sess-dev", AgentKind: "kimi", Name: "执行者", Role: team.RoleMember, Enabled: true,
+		ID: "dev", AgentKind: "kimi", Name: "执行者", Role: team.RoleMember, Enabled: true,
 	})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)

@@ -17,7 +17,7 @@ func swarmHTTPFixture(t *testing.T, enabled bool) (*teamTestEnv, *team.Team, *te
 	env := newTeamTestEnv(t, "queued", false)
 	policy := team.DefaultPolicy()
 	policy.SwarmEnabled = enabled
-	teamRow := &team.Team{ID: uuid.NewString(), Name: "Swarm HTTP", LeadID: "lead", Policy: policy, CreatedAt: time.Now(), Members: []team.TeamMember{{ID: "lead", SessionID: "swarm-session", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}}}
+	teamRow := &team.Team{ID: uuid.NewString(), Name: "Swarm HTTP", LeadID: "lead", Policy: policy, CreatedAt: time.Now(), Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}}}
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,8 @@ func TestSwarmHTTPRecheckValidationAndDisabledRun(t *testing.T) {
 }
 
 func TestSwarmHTTPPolicyDefaultAndRunSnapshot(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	response := env.request(http.MethodPost, "/api/teams", `{"name":"default"}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("create default: %d %s", response.Code, response.Body.String())
@@ -201,7 +202,7 @@ func TestSwarmHTTPPolicyDefaultAndRunSnapshot(t *testing.T) {
 		t.Fatal("enabled flag missing")
 	}
 	enabled.LeadID = "lead"
-	enabled.Members = []team.TeamMember{{ID: "lead", SessionID: "unresolved", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}}
+	enabled.Members = []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}}
 	if err := env.store.SaveTeam(&enabled); err != nil {
 		t.Fatal(err)
 	}

@@ -238,6 +238,7 @@ func TestTeamPhase3AutoPlanDelegatesAndSummarize(t *testing.T) {
 		t.Fatal(err)
 	}
 	teamID := created.ID
+	leadControl := env.store.Team(teamID).LeadSessionID
 
 	writeAgentScriptFile(t, env.dataDir, "actions-MAIN.txt",
 		"<team-actions>\n{\"actions\":[\n"+
@@ -341,8 +342,12 @@ func TestTeamPhase3AutoPlanDelegatesAndSummarize(t *testing.T) {
 		t.Fatalf("派发顺序应为 根→reviewer→tester→Lead 汇总: rev=%d test=%d summ=%d",
 			revAt, testAt, summAt)
 	}
-	if records[revAt].session != sessionRev || records[testAt].session != sessionTest {
-		t.Fatalf("delegate 应落在目标成员会话: %v", records)
+	// 每条委派各开一条工作线：会话互不相同，也不是主控。
+	revSession := taskDispatchSession(t, detail, "lead-d1-0")
+	testSession := taskDispatchSession(t, detail, "lead-d1-1")
+	if records[revAt].session != revSession || records[testAt].session != testSession ||
+		revSession == testSession || revSession == leadControl || testSession == leadControl {
+		t.Fatalf("delegate 应落在各自的工作线会话: rev=%s test=%s %v", revSession, testSession, records)
 	}
 	for _, index := range []int{revAt, testAt} {
 		if strings.Contains(records[index].text, "[Team delegation]") {
@@ -360,7 +365,7 @@ func TestTeamPhase3AutoPlanDelegatesAndSummarize(t *testing.T) {
 	if records[summAt].session != taskExecutionSession(t, detail, "lead-d1-2") {
 		t.Fatalf("汇总应进入 Lead 执行会话: %v", records[summAt].session)
 	}
-	if !strings.Contains(records[4].text, "请汇总本次团队执行成果") || records[4].session != sessionLead {
+	if !strings.Contains(records[4].text, "请汇总本次团队执行成果") || records[4].session != leadControl {
 		t.Fatalf("自动收尾应交回 Lead 主控会话: %v", records[4])
 	}
 
@@ -394,6 +399,7 @@ func TestTeamPhase3InvalidActionRepairLoop(t *testing.T) {
 			"<team-actions>{\"actions\":[}</team-actions>")
 		writeAgentScriptFile(t, env.dataDir, "actionsrepair-1.txt",
 			"<team-actions>\n{\"actions\":[{\"type\":\"delegate\",\"sourceTaskId\":\"actfix-lead-1\",\"round\":1,\"member\":\"dev\",\"task\":\"修复后执行任务 PH3-REPAIRED\"}]}\n</team-actions>")
+		leadControl := env.store.Team(teamID).LeadSessionID
 		runID := env.createRun(t, teamID, `{"goal":"REPLYACTIONS:BAD 修复回路验收","mode":"single"}`)
 		if !env.drive(t, 20*time.Second, func() bool {
 			return env.runDetail(t, teamID, runID)["status"] == "completed"
@@ -404,7 +410,7 @@ func TestTeamPhase3InvalidActionRepairLoop(t *testing.T) {
 		records := readTeamPrompts(t, env.dataDir)
 		repairAt := -1
 		for i, record := range records {
-			if record.session == sessionLead && strings.Contains(record.text, "第 1 次解析失败") {
+			if record.session == leadControl && strings.Contains(record.text, "第 1 次解析失败") {
 				repairAt = i
 			}
 		}
@@ -433,8 +439,9 @@ func TestTeamPhase3InvalidActionRepairLoop(t *testing.T) {
 			t.Fatalf("修复后的派生任务应完成: %v", derived)
 		}
 		derivedAt := promptIndex(records, "PH3-REPAIRED")
-		if derivedAt < 0 || records[derivedAt].session != sessionDev {
-			t.Fatalf("派生任务应派发到 dev 会话: %v", records)
+		if derivedAt < 0 || records[derivedAt].session != taskDispatchSession(t, detail, "actfix-lead-1-d1-0") ||
+			records[derivedAt].session == leadControl {
+			t.Fatalf("派生任务应派发到自己的工作线会话: %v", records)
 		}
 		if len(records) != 4 || promptIndex(records, "请汇总本次团队执行成果") < 0 {
 			t.Fatalf("应为根/修复/派生/最终收尾共 4 条提示词: %v", records)
@@ -561,7 +568,7 @@ func writeTeamPhase3LongIDState(t *testing.T, dataDir string) (string, string) {
 		Tasks: []team.Task{*task}, Version: 1, CreatedAt: now, UpdatedAt: now}
 	writeTeamPhase3Files(t, dataDir,
 		map[string]*team.Team{teamID: {ID: teamID, Name: "长 ID 团队",
-			Members: []team.TeamMember{{ID: "lead", SessionID: sessionLead, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+			Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 			LeadID:  "lead", Policy: policy, CreatedAt: now, UpdatedAt: now}},
 		map[string]*team.Run{runID: run},
 		[]*team.Event{
@@ -677,13 +684,13 @@ func writeTeamPhase3RejectState(t *testing.T, dataDir string) (teamA, runA, team
 	teams := map[string]*team.Team{
 		teamA: {ID: teamA, Name: "拒绝团队",
 			Members: []team.TeamMember{
-				{ID: "lead", SessionID: sessionA, AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-				{ID: "dev", SessionID: sessionDevA, AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+				{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+				{ID: "dev", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
 			}, LeadID: "lead", Policy: policyA, CreatedAt: now, UpdatedAt: now},
 		teamB: {ID: teamB, Name: "预览团队",
 			Members: []team.TeamMember{
-				{ID: "lead", SessionID: sessionLeadB, AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-				{ID: "dev", SessionID: "km-team-4", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+				{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+				{ID: "dev", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
 			}, LeadID: "lead", Policy: policyB, CreatedAt: now, UpdatedAt: now},
 	}
 	events := []*team.Event{
@@ -1257,10 +1264,20 @@ func TestTeamPhase3AmendCacheImport(t *testing.T) {
 
 // writeTeamPhase3Files 落预设账本组合：teams.json / team-runs.json /
 // team-journal.jsonl / submissions.json / sessions.txt（ nil 项跳过；journal
-// 事件按切片序重编全局单调序号）。
+// 事件按切片序重编全局单调序号）。生产上的团队必带项目目录与 Lead 控制会话：
+// 夹具未写时补测试目录与 sessions 登记的首个会话。
 func writeTeamPhase3Files(t *testing.T, dataDir string, teams map[string]*team.Team,
 	runs map[string]*team.Run, events []*team.Event, ledger map[string]*submissionEntry, sessions string) {
 	t.Helper()
+	firstSession, _, _ := strings.Cut(sessions, "\x00")
+	for _, row := range teams {
+		if row.ProjectCwd == "" {
+			row.Project, row.ProjectCwd = "acp:"+hashProject(dataDir), dataDir
+		}
+		if row.LeadSessionID == "" {
+			row.LeadSessionID = firstSession
+		}
+	}
 	if teams != nil {
 		raw, err := json.Marshal(teams)
 		if err != nil {
@@ -1367,8 +1384,8 @@ func writeTeamPhase3RecoveryState(t *testing.T, dataDir string) (teamID, runAct,
 
 	teams := map[string]*team.Team{teamID: {ID: teamID, Name: "恢复面团队",
 		Members: []team.TeamMember{
-			{ID: "lead", SessionID: sessionLead, AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-			{ID: "dev", SessionID: sessionDev, AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+			{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+			{ID: "dev", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
 		}, LeadID: "lead", Policy: policy, CreatedAt: now, UpdatedAt: now}}
 	events := []*team.Event{
 		{ID: uuid.NewString(), RunID: runAct, Type: team.EventRunCreated, Source: "user", CreatedAt: now,
@@ -1580,7 +1597,7 @@ func TestTeamPhase3InputHashMismatchVisible(t *testing.T) {
 		Tasks: []team.Task{*task}, Version: 1, CreatedAt: now, UpdatedAt: now}
 	writeTeamPhase3Files(t, dataDir,
 		map[string]*team.Team{teamID: {ID: teamID, Name: "漂移团队",
-			Members: []team.TeamMember{{ID: "lead", SessionID: sessionLead, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+			Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 			LeadID:  "lead", Policy: policy, CreatedAt: now, UpdatedAt: now}},
 		map[string]*team.Run{runID: run},
 		[]*team.Event{

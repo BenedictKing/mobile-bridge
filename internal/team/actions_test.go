@@ -328,21 +328,21 @@ func TestValidateActionsTable(t *testing.T) {
 func TestValidateActionsCountLimit(t *testing.T) {
 	team := testTeam()
 	run := actionsRunFixture()
-	policy := DefaultPolicy() // MaxTasksPerRun=12 → 上限 8。
-	nine := make([]string, 9)
-	for i := range nine {
-		nine[i] = delegateEntry("dev", fmt.Sprintf("任务 %d", i))
+	policy := DefaultPolicy() // MaxTasksPerRun=40 → 上限 24。
+	over := make([]string, maxActionsPerBlock+1)
+	for i := range over {
+		over[i] = delegateEntry("dev", fmt.Sprintf("任务 %d", i))
 	}
-	payload, _ := decodeActionPayload(actionJSON(nine...))
+	payload, _ := decodeActionPayload(actionJSON(over...))
 	_, violations := ValidateActions(payload, team, run, policy)
 	found := false
 	for _, violation := range violations {
-		if strings.Contains(violation, "最多 8 条") {
+		if strings.Contains(violation, fmt.Sprintf("最多 %d 条", maxActionsPerBlock)) {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("9 条动作应超 8 条上限，实际 %v", violations)
+		t.Fatalf("%d 条动作应超 %d 条上限，实际 %v", maxActionsPerBlock+1, maxActionsPerBlock, violations)
 	}
 	// MaxTasksPerRun 更小时按策略收口。
 	strict := DefaultPolicy()
@@ -714,20 +714,20 @@ func newActionsExecHarness(t *testing.T) *actionsExecHarness {
 	// 执行层基线：闸门开（DefaultPolicy 关闭 autoDispatch——闸门双态由
 	// TestPassActionsAutoDispatchGate 显式覆盖）。
 	h.team.Policy.AutoDispatch = true
-	for _, member := range h.team.Members {
-		h.resolver.setSession(member.SessionID, newFakeSession(member.SessionID, "/tmp/"+member.ID))
-		h.resolver.setCwd(member.SessionID, "/tmp/"+member.ID)
-	}
+	h.resolver.setSession(h.team.LeadSessionID, newFakeSession(h.team.LeadSessionID, h.team.ProjectCwd))
+	h.resolver.setCwd(h.team.LeadSessionID, h.team.ProjectCwd)
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatalf("team 保存失败: %v", err)
 	}
 	h.service = NewService(h.store, h.journal, h.queue, h.resolver)
+	h.service.ExecutionSessions = newFakeProvisioner(h.resolver)
 	return h
 }
 
 // saveExecRun 落快照并返回执行状态（stateFor 不启动循环）。
 func (h *actionsExecHarness) saveExecRun(t *testing.T, run *Run) *runState {
 	t.Helper()
+	bindDispatchSessions(run.Tasks)
 	if err := h.store.SaveRun(run); err != nil {
 		t.Fatalf("run 保存失败: %v", err)
 	}
@@ -820,26 +820,18 @@ func TestValidateExecutableTable(t *testing.T) {
 		}), wantSub: "不存在的来源任务"},
 		{name: "成员不存在", action: delegate(func(a *Action) { a.Member = "stranger" }), wantSub: "不存在的成员"},
 		{name: "成员已停用", action: delegate(func(a *Action) { a.Member = "ghost" }), wantSub: "已停用的成员"},
-		{name: "成员会话失效", action: delegate(nil), pre: &actionPrefetch{
-			sessionLive: map[string]bool{"dev": false},
-		}, wantSub: "绑定会话已失效"},
 		{name: "request_context 缺 fromTaskId", action: requestContext(func(a *Action) { a.FromTaskID = "" }), wantSub: "缺少结果来源任务"},
 		{name: "request_context 来源未完成", action: requestContext(func(a *Action) { a.FromTaskID = "wip" }), wantSub: "尚未完成"},
 		{name: "request_context 来源无内容", action: requestContext(func(a *Action) { a.FromTaskID = "empty" }), wantSub: "没有可转发的内容"},
-		{name: "任务内容超上限", action: delegate(func(a *Action) { a.Task = strings.Repeat("长", 801) }), pre: &actionPrefetch{sessionLive: map[string]bool{"dev": true}}, wantSub: "任务内容过长"},
+		{name: "任务内容超上限", action: delegate(func(a *Action) { a.Task = strings.Repeat("长", 801) }), wantSub: "任务内容过长"},
 		{name: "派生任务 ID 超长", action: delegate(func(a *Action) {
 			a.SourceTaskID = strings.Repeat("a", 60)
 			a.ActionKey = ActionKey("team-1", "run-1", strings.Repeat("a", 60), 1, 0)
 		}), wantSub: "派生任务 ID 超长"},
 		{name: "派生任务 ID 已存在", action: delegate(nil), wantSub: "派生任务 ID 已存在"},
 		{name: "任务数达上限", action: delegate(nil), wantSub: "任务数已达上限"},
-		{name: "成员已有运行任务", action: delegate(nil), busy: map[string]bool{"dev": true}, wantSub: "已有运行中的任务"},
-		{name: "团队并发已满", action: delegate(nil), pre: &actionPrefetch{
-			sessionLive: map[string]bool{"dev": true}, teamInFlight: 3,
-		}, wantSub: "团队并发已满"},
 		{name: "同键快照重复提案", action: delegate(nil), wantSub: "重复的动作幂等键"},
 		{name: "同键 journal 重复提案", action: delegate(nil), pre: &actionPrefetch{
-			sessionLive: map[string]bool{"dev": true},
 			facts: &actionJournalFacts{proposed: map[string]int{
 				ActionKey("team-1", "run-1", "lead", 1, 0): 2,
 			}},
@@ -1402,37 +1394,12 @@ func TestPassActionsTransientSessionOpenFailureNotRejected(t *testing.T) {
 	}
 }
 
-// TestPassActionsUnknownSessionRejected 会话不属于任何 ACP Agent
-// （manager 与 session 双 nil：已删除/从未接入）才是 §5.2 的「绑定会话已
-// 失效」——一次性可解释拒绝。
-func TestPassActionsUnknownSessionRejected(t *testing.T) {
-	h := newActionsExecHarness(t)
-	// 摘掉 dev 的会话与归属（manager、session 均 nil）。
-	h.resolver.setSession("s-dev", nil)
-	key := ActionKey("team-1", "run-ex", "lead", 1, 0)
-	run := execRunFixture(Action{
-		Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 1,
-		Member: "dev", Task: "实现接口",
-		ActionKey: key, Status: ActionStatusProposed,
-	})
-	state := h.saveExecRun(t, run)
-	h.service.passActions(state)
-	fresh := h.store.Run("run-ex")
-	if fresh.PendingActions[0].Status != ActionStatusRejected ||
-		!strings.Contains(fresh.PendingActions[0].Reason, "绑定会话已失效") {
-		t.Fatalf("无归属会话应落一次性拒绝: %+v", fresh.PendingActions[0])
-	}
-	if len(h.eventsOf(t, EventActionRejected)) != 1 {
-		t.Fatalf("应恰一条 action_rejected，实际 %d", len(h.eventsOf(t, EventActionRejected)))
-	}
-}
-
 func TestBuildLeadBriefing(t *testing.T) {
 	team := &Team{LeadID: "lead", Members: []TeamMember{
-		{ID: "lead", SessionID: "secret-lead", AgentKind: "kimi", Name: "  主控\n Agent  ", Role: RoleLead, Enabled: true},
-		{ID: "dev", SessionID: "secret-dev", AgentKind: "codex", Role: RoleMember, Enabled: true, Tags: []string{"  Claude\n Sonnet  ", "代码评审"}},
-		{ID: "rev", SessionID: "secret-rev", AgentKind: "zcode", Role: RoleReviewer, Enabled: true},
-		{ID: "ghost", SessionID: "secret-ghost", AgentKind: "zcode", Role: RoleMember, Enabled: false},
+		{ID: "lead", AgentKind: "kimi", Name: "  主控\n Agent  ", Role: RoleLead, Enabled: true},
+		{ID: "dev", AgentKind: "codex", Role: RoleMember, Enabled: true, Tags: []string{"  Claude\n Sonnet  ", "代码评审"}},
+		{ID: "rev", AgentKind: "zcode", Role: RoleReviewer, Enabled: true},
+		{ID: "ghost", AgentKind: "zcode", Role: RoleMember, Enabled: false},
 	}}
 	run := &Run{AutoPlan: true}
 	task := &Task{ID: "lead", MemberID: "lead"}
@@ -1441,7 +1408,7 @@ func TestBuildLeadBriefing(t *testing.T) {
 	briefing := BuildLeadBriefing(team, run, task, policy)
 	for _, want := range []string{
 		"[Team delegation]", "id=lead", "name=主控 Agent", "role=lead · Lead",
-		"id=dev", "tags=Claude Sonnet | 代码评审", "用户维护的 Agent 或模型能力提示",
+		"id=dev", "tags=Claude Sonnet | 代码评审", "用户维护的能力提示", "同一能力档可同时承担多个任务", "相互独立的子任务应在同一动作块里并行派出",
 		"role=reviewer", "team-actions", `"sourceTaskId":"lead"`, "autoDispatch=true",
 		"给 Lead 自己一条 delegate 作为后续任务", "不要在该批动作中直接混用 summarize",
 		"本回合只负责澄清、归类、规划、派发或汇总", "不要在这里编辑文件、执行命令或启动子 Agent",

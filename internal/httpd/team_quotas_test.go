@@ -49,7 +49,7 @@ func TestTeamQuotasRouteAndLeadBriefing(t *testing.T) {
 		t.Fatal(err)
 	}
 	teamRow := env.store.Team(teamID)
-	teamRow.Members = append(teamRow.Members, team.TeamMember{ID: "claude", SessionID: "sess-claude", AgentKind: "claude", Enabled: true})
+	teamRow.Members = append(teamRow.Members, team.TeamMember{ID: "claude", AgentKind: "claude", Enabled: true})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}

@@ -170,7 +170,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 // executeVerifyCommand 用固定 argv 执行闸门命令（§6.4.1：exec.CommandContext
-// 直连、绝不经 shell）。Dir=Lead 成员会话的 cwd（resolver.Cwd）；解析不到 →
+// 直连、绝不经 shell）。Dir=团队项目目录（Team.ProjectCwd）；解析不到 →
 // exit=-1 + reason=cwd_unresolved。stdout/stderr 合并捕获（各限 8192 字节，
 // 超限标 truncated），outputHead 截 2048 字节（按 UTF-8 边界回退）。超时归
 // exit=-1 + reason=timeout（已捕获的部分输出仍随结果返回）。不持任何锁，
@@ -274,14 +274,10 @@ func (s *Service) verifyDirectory(run *Run) (path, workspaceID string, err error
 		}
 		return "", workspaceID, fmt.Errorf("无法解析交付工作区 %s，验证命令未执行", workspaceID)
 	}
-	if team != nil {
-		if member := memberOf(team, team.LeadID); member != nil {
-			if path := s.resolver.Cwd(member.SessionID); path != "" {
-				return path, "", nil
-			}
-		}
+	if team != nil && team.ProjectCwd != "" {
+		return team.ProjectCwd, "", nil
 	}
-	return "", "", errors.New("无法解析 Lead 会话的工作目录，验证命令未执行")
+	return "", "", errors.New("团队缺少项目目录，验证命令未执行")
 }
 
 func (s *Service) verifyFingerprint(path string) (head, content string) {

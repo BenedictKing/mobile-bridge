@@ -210,7 +210,7 @@ func QuestionSession(team *Team, run *Run, taskID string) (agent, sessionID stri
 	if member != nil {
 		agent = member.AgentKind
 	}
-	return agent, taskProviderSessionID(run, task, member)
+	return agent, taskProviderSessionID(team, run, task)
 }
 
 // memberRequest 是会话请求卡提取出的问题形态（kind 为空表示不登记）。
@@ -666,7 +666,7 @@ func (s *Service) AnswerQuestion(runID, questionID string, version uint64, decis
 		return nil, false, fmt.Errorf("%w: 问题来源任务不存在：%s", ErrNotFound, question.TaskID)
 	}
 	// ③ 投递（锁外慢 I/O：resolver.Resolve 冷探测可达 15s）。
-	_, session, resolveErr := s.resolver.Resolve(taskProviderSessionID(run, task, member))
+	_, session, resolveErr := s.resolver.Resolve(taskProviderSessionID(s.store.Team(run.TeamID), run, task))
 	if session == nil {
 		return nil, false, fmt.Errorf("成员会话不可达，回答未送达（问题保持待回答）: %w", resolveErr)
 	}

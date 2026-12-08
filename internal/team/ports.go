@@ -70,22 +70,17 @@ type Session interface {
 // SessionResolver returns known=true with a nil handle when the owner is known but unavailable.
 type SessionResolver interface {
 	Resolve(threadID string) (known bool, session Session, err error)
-	// Cwd 返回成员会话的工作目录；解析不到返回空串（exclusive 写任务缺
+	// Cwd 返回会话的工作目录；解析不到返回空串（exclusive 写任务缺
 	// cwd 时调度会跳过该轮，绝不无锁派发）。
 	Cwd(threadID string) string
 }
 
-// ExecutionSessionProvisioner supplies a durable Run-scoped session for a
-// Lead execution task. Implementations must deduplicate by team/run/member.
+// ExecutionSessionProvisioner 为工作线创建会话（docs/team-member-profiles-
+// design.md §4）：key 在团队内唯一标识一条工作线（Run + 工作线 + 可选的换
+// 会话后缀），实现必须按 team/key/member 幂等，并在新会话上应用能力档的
+// 模型与推理强度（应用失败返回错误，不静默降级）。
 type ExecutionSessionProvisioner interface {
-	EnsureExecutionSession(teamID, runID string, member *TeamMember, cwd string) (sessionID string, err error)
-}
-
-// SessionRecreator 是可选的会话恢复端口：仅在 session/load 明确报告会话
-// 不存在或确定无法恢复（如 zcode 血缘链损坏）时创建同 Agent、cwd 的替代
-// 会话；调用方负责回写成员绑定。
-type SessionRecreator interface {
-	Recreate(agentKind, threadID, cwd string) (sessionID string, err error)
+	EnsureExecutionSession(teamID, key string, member *TeamMember, cwd string) (sessionID string, err error)
 }
 
 // TranscriptSource 提取成员会话的有界转录（§7.1「用户可以选择注入最近 N 条

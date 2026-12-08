@@ -71,7 +71,8 @@ type continuityCandidate struct {
 
 // continuityEligibleTask 判定任务能否参与续用（当前任务与候选来源任务同一
 // 口径）：审查保持独立判断，自动 worktree 随工作区清理，Swarm 写任务与隔离
-// 工作区各有专属会话，分类与汇总不是执行工作。
+// 工作区各有专属会话，分类、汇总与 Lead 控制回合不是执行工作。其余任务都在
+// 工作线会话里执行，均可续用上一轮同能力档的会话。
 func continuityEligibleTask(team *Team, run *Run, task *Task) bool {
 	if task == nil || task.IssueClassificationOnly || task.Reduction || IsAutoWorkspaceTask(task) ||
 		task.WorkspaceMode == WorkspaceIsolatedWorktree || len(task.ReviewOf) > 0 ||
@@ -84,17 +85,16 @@ func continuityEligibleTask(team *Team, run *Run, task *Task) bool {
 	if team != nil && (IsReviewTask(team, task) || IsAdvisorTask(team, task)) {
 		return false
 	}
-	return task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != ""
+	return true
 }
 
-// continuityCandidates 在前情 Run 中找同成员、同 Agent 的执行线程，按亲和度
+// continuityCandidates 在前情 Run 中找同能力档、同 Agent 的工作线，按亲和度
 // （同 workflow > 同执行上下文 > 其它）再按新近排序。
 func continuityCandidates(team *Team, prior []*Run, task *Task, member *TeamMember) []continuityCandidate {
 	var candidates []continuityCandidate
 	for _, previous := range prior {
 		for _, thread := range previous.Threads {
 			if thread.MemberID != task.MemberID || thread.ProviderSessionID == "" ||
-				thread.ProviderSessionID == member.SessionID ||
 				(thread.AgentKind != "" && thread.AgentKind != member.AgentKind) {
 				continue
 			}

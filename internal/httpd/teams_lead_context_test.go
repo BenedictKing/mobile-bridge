@@ -1,8 +1,8 @@
 package httpd
 
 // teams_lead_context_test.go 覆盖主控上下文管理端点（teams_lead_context.go）：
-// /new 只换绑 Lead（幂等、不动其他成员、不建 Run）、rebind 的校验与幂等、
-// 版本/预期会话/非终态 Run/排队消息各防线的 409。
+// /new 只轮换团队的 Lead 控制会话（幂等、不动能力档、不建 Run）、rebind 的
+// 校验与幂等、版本/预期会话/非终态 Run/排队消息各防线的 409。
 
 import (
 	"encoding/json"
@@ -18,16 +18,15 @@ import (
 	"github.com/google/uuid"
 )
 
-// leadContextEnv 建好「主控 + 单成员」团队。
-func leadContextEnv(t *testing.T) (*teamIntegrationEnv, string, string, string) {
+// leadContextEnv 建好「Lead + 单成员」两个能力档的团队，返回建团时创建的
+// Lead 控制会话。
+func leadContextEnv(t *testing.T) (*teamIntegrationEnv, string, string) {
 	t.Helper()
 	env := newTeamIntegrationEnv(t, t.TempDir())
-	lead := env.createMemberSession(t, "req-lead", "主控会话")
-	member := env.createMemberSession(t, "req-member", "成员会话")
-	members := `[{"id":"lead-1","sessionId":"` + lead + `","role":"lead"},` +
-		`{"id":"member-1","sessionId":"` + member + `","role":"member"}]`
+	members := `[{"id":"lead-1","agent":"kimi","role":"lead"},` +
+		`{"id":"member-1","agent":"kimi","role":"member"}]`
 	teamID := env.createTeamWithMembers(t, members)
-	return env, teamID, lead, member
+	return env, teamID, env.server.TeamStore.Team(teamID).LeadSessionID
 }
 
 func (e *teamIntegrationEnv) leadContext(t *testing.T, teamID, body string) *leadContextResult {
@@ -47,29 +46,20 @@ type leadContextResult struct {
 	Action    string `json:"action"`
 	SessionID string `json:"sessionId"`
 	Team      struct {
-		ID      string `json:"id"`
-		Version uint64 `json:"version"`
-		LeadID  string `json:"leadId"`
-		Members []struct {
-			ID        string `json:"id"`
-			SessionID string `json:"sessionId"`
+		ID            string `json:"id"`
+		Version       uint64 `json:"version"`
+		LeadID        string `json:"leadId"`
+		LeadSessionID string `json:"leadSessionId"`
+		Members       []struct {
+			ID string `json:"id"`
 		} `json:"members"`
 	} `json:"team"`
 }
 
-func (r *leadContextResult) memberSession(memberID string) string {
-	for _, member := range r.Team.Members {
-		if member.ID == memberID {
-			return member.SessionID
-		}
-	}
-	return ""
-}
-
-// /new 换绑主控：其他成员不动、版本自增、不创建 Run；同请求 id 重放收敛到
-// 同一新会话（不被自增后的版本门挡住）。
+// /new 轮换 Lead 控制会话：能力档不动、版本自增、不创建 Run；同请求 id 重放
+// 收敛到同一新会话（不被自增后的版本门挡住）。
 func TestLeadContextNewRebindsLeadOnly(t *testing.T) {
-	env, teamID, lead, member := leadContextEnv(t)
+	env, teamID, lead := leadContextEnv(t)
 	teamRow := env.server.TeamStore.Team(teamID)
 	body := `{"id":"` + uuid.NewString() + `","action":"new","version":` +
 		jsonUint(teamRow.Version) + `,"expectedSessionId":"` + lead + `"}`
@@ -78,11 +68,11 @@ func TestLeadContextNewRebindsLeadOnly(t *testing.T) {
 	if result.SessionID == "" || result.SessionID == lead {
 		t.Fatalf("new lead session = %q", result.SessionID)
 	}
-	if got := result.memberSession("lead-1"); got != result.SessionID {
-		t.Fatalf("lead member still bound to %q", got)
+	if result.Team.LeadSessionID != result.SessionID {
+		t.Fatalf("team still points at lead session %q", result.Team.LeadSessionID)
 	}
-	if got := result.memberSession("member-1"); got != member {
-		t.Fatalf("other member was rebound: %q", got)
+	if len(result.Team.Members) != 2 || result.Team.LeadID != "lead-1" {
+		t.Fatalf("/new must not touch member profiles: %+v", result.Team)
 	}
 	if result.Team.Version != teamRow.Version+1 {
 		t.Fatalf("version = %d, want %d", result.Team.Version, teamRow.Version+1)
@@ -108,7 +98,7 @@ func TestLeadContextNewRebindsLeadOnly(t *testing.T) {
 
 // 版本门、预期会话门、非终态 Run、排队消息的 409 分支。
 func TestLeadContextGuards(t *testing.T) {
-	env, teamID, lead, _ := leadContextEnv(t)
+	env, teamID, lead := leadContextEnv(t)
 	teamRow := env.server.TeamStore.Team(teamID)
 
 	post := func(body string) (*leadContextResult, int) {
@@ -158,7 +148,7 @@ func TestLeadContextGuards(t *testing.T) {
 }
 
 func TestLeadContextNewAfterCancellingParkedRun(t *testing.T) {
-	env, teamID, lead, _ := leadContextEnv(t)
+	env, teamID, lead := leadContextEnv(t)
 	teamRow := env.store.Team(teamID)
 	run := &team.Run{ID: uuid.NewString(), TeamID: teamID, Goal: "停靠的任务", Status: team.RunWaitingInput,
 		Tasks: []team.Task{{ID: "pending", MemberID: "lead-1", Status: team.TaskPlanned}}}
@@ -200,10 +190,10 @@ func TestLeadContextNewAfterCancellingParkedRun(t *testing.T) {
 	}
 }
 
-// rebind（网关转录压缩后的换绑）：合法目标换绑、重复 rebind 幂等、其他成员
-// 占用的会话与未知会话拒绝。
+// rebind（网关转录压缩后的换绑）：合法目标换绑、重复 rebind 幂等、Agent 与
+// Lead 能力档不一致的会话与未知会话拒绝。
 func TestLeadContextRebindValidates(t *testing.T) {
-	env, teamID, lead, member := leadContextEnv(t)
+	env, teamID, lead := leadContextEnv(t)
 	teamRow := env.server.TeamStore.Team(teamID)
 	compacted := env.createMemberSession(t, "req-compacted", "压缩后的主控")
 
@@ -212,19 +202,26 @@ func TestLeadContextRebindValidates(t *testing.T) {
 			`","version":` + jsonUint(version) + `,"expectedSessionId":"` + expected + `"}`
 	}
 	result := env.leadContext(t, teamID, body(compacted, lead, teamRow.Version))
-	if result.SessionID != compacted || result.memberSession("lead-1") != compacted {
-		t.Fatalf("rebind did not land: %+v", result.Team.Members)
+	if result.SessionID != compacted || result.Team.LeadSessionID != compacted {
+		t.Fatalf("rebind did not land: %+v", result.Team)
 	}
 	// 同一目标重复 rebind：幂等返回，不再自增版本。
 	again := env.leadContext(t, teamID, body(compacted, compacted, result.Team.Version))
 	if again.SessionID != compacted || again.Team.Version != result.Team.Version {
 		t.Fatalf("idempotent rebind changed state: %+v", again)
 	}
-	// 其他成员占用的会话不能成为主控。
+	// 别的 Agent 的会话不能成为主控（Lead 能力档是 kimi）。
+	other := acpruntime.NewCommand(settingsAgent(t, t.TempDir()))
+	env.server.ACPAgents["kimi2"] = other
+	t.Cleanup(func() { other.Close() })
+	foreign, err := other.Create("req-foreign", env.dataDir, "别的 Agent", 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	response := env.request(http.MethodPost, "/api/teams/"+teamID+"/lead-context",
-		body(member, compacted, again.Team.Version))
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "已被成员") {
-		t.Fatalf("member-held session → %d %s", response.Code, response.Body.String())
+		body(foreign.ID, compacted, again.Team.Version))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "不一致") {
+		t.Fatalf("foreign-agent session → %d %s", response.Code, response.Body.String())
 	}
 	// 未知会话拒绝。
 	response = env.request(http.MethodPost, "/api/teams/"+teamID+"/lead-context",
@@ -284,10 +281,10 @@ for line in sys.stdin:
 	return []string{"/usr/bin/env", "python3", "-u", path}
 }
 
-// /new 换绑时新主控继承旧主控的模型与推理强度（网关侧 effort 词经 EffortMap
-// 反查），且继承失败绝不阻断换绑。
+// /new 新建的主控按 Lead 能力档设置模型与推理强度（网关侧 effort 词经
+// EffortMap 映射）。
 func TestLeadContextNewInheritsSettings(t *testing.T) {
-	env, _, _, _ := leadContextEnv(t)
+	env, _, _ := leadContextEnv(t)
 	agentDir := t.TempDir()
 	manager := acpruntime.NewCommand(settingsAgent(t, agentDir))
 	manager.Label = "Settings"
@@ -295,18 +292,12 @@ func TestLeadContextNewInheritsSettings(t *testing.T) {
 	env.server.ACPAgents["kimi2"] = manager
 	t.Cleanup(func() { manager.Close() })
 
-	lead, err := manager.Create("req-settings-lead", env.dataDir, "设置主控", 30*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manager.UpdateSettings(lead, "m-pro", "high", nil); err != nil {
-		t.Fatalf("预设旧主控设置: %v", err)
-	}
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead-2","sessionId":"`+lead.ID+`","role":"lead"}]`)
+	teamID := env.createTeamWithMembers(t,
+		`[{"id":"lead-2","agent":"kimi2","model":"m-pro","effort":"high","role":"lead"}]`)
 	teamRow := env.server.TeamStore.Team(teamID)
 
 	result := env.leadContext(t, teamID, `{"id":"`+uuid.NewString()+`","action":"new","version":`+
-		jsonUint(teamRow.Version)+`,"expectedSessionId":"`+lead.ID+`"}`)
+		jsonUint(teamRow.Version)+`,"expectedSessionId":"`+teamRow.LeadSessionID+`"}`)
 	sets := recordedFile(agentDir, "sets.txt")
 	if !strings.Contains(sets, result.SessionID+" model=m-pro") ||
 		!strings.Contains(sets, result.SessionID+" thought_level=high") {

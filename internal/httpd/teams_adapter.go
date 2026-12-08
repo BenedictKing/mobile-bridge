@@ -150,89 +150,44 @@ type teamSessionResolver struct {
 	executionSessions *teamExecutionSessionProvisioner
 }
 
-func (r teamSessionResolver) EnsureExecutionSession(teamID, runID string, member *team.TeamMember, cwd string) (string, error) {
+func (r teamSessionResolver) EnsureExecutionSession(teamID, key string, member *team.TeamMember, cwd string) (string, error) {
 	provisioner := r.executionSessions
 	if provisioner == nil {
 		provisioner = &teamExecutionSessionProvisioner{server: r.server}
 	}
-	return provisioner.EnsureExecutionSession(teamID, runID, member, cwd)
+	return provisioner.EnsureExecutionSession(teamID, key, member, cwd)
 }
 
+// teamExecutionSessionProvisioner 为工作线创建会话（team.ExecutionSessionProvisioner）。
+// 同一工作线键串行（同一请求的重试不能看到创建中的空认领），不同工作线
+// 并行创建——20 路并行派发不会被一把全局锁串成排队。
 type teamExecutionSessionProvisioner struct {
 	server *Server
-	mu     sync.Mutex
+	locks  sync.Map // creationID → *sync.Mutex
 }
 
-func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID string, member *team.TeamMember, cwd string) (string, error) {
-	if member == nil || teamID == "" || runID == "" || cwd == "" {
-		return "", errors.New("Lead 执行会话缺少团队、Run、成员或项目目录")
+func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, key string, member *team.TeamMember, cwd string) (string, error) {
+	if member == nil || teamID == "" || key == "" || cwd == "" {
+		return "", errors.New("工作线会话缺少团队、工作线、成员或项目目录")
 	}
-	manager := p.server.acpAgentSet()[member.AgentKind]
-	isCodex := member.AgentKind == "codex"
-	if manager == nil && !(isCodex && p.server.codexTeamMemberSupported()) {
-		return "", fmt.Errorf("Agent %s 未配置", member.AgentKind)
-	}
-	ledger := p.server.Creations
-	if ledger == nil {
-		return "", errors.New("Lead 执行会话创建账本未装配")
-	}
-	requestID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("mobile-bridge:team-execution:"+teamID+":"+runID+":"+member.ID)).String()
-	project := "team-execution:" + teamID
+	creationID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("mobile-bridge:team-execution:"+teamID+":"+key+":"+member.ID)).String()
+	lock, _ := p.locks.LoadOrStore(creationID, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	memberName := strings.TrimSpace(member.Name)
 	if memberName == "" {
 		memberName = member.ID
 	}
-	title := truncateSubText("团队执行 · "+memberName+" · "+runID, 120)
-
-	// Serialize same-process retries so one request cannot observe an id-less
-	// claim while its first session/new is still completing.
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if existing := ledger.lookup(requestID); existing != nil {
-		if existing.Agent != member.AgentKind || existing.Project != project || existing.ProjectCwd != cwd || existing.Title != title {
-			return "", errors.New("Lead 执行会话创建请求与已有内容不匹配")
-		}
-		if existing.ID == "" {
-			return "", errors.New("Lead 执行会话创建结果尚不确定，请检查 Agent 会话列表后重试")
-		}
-		return existing.ID, nil
+	label := key
+	if index := strings.LastIndex(label, "/"); index >= 0 {
+		label = label[index+1:]
 	}
-	claim := &creationEntry{
-		Agent: member.AgentKind, Project: project, ProjectCwd: cwd, Title: title,
-		Host: "local", At: ledger.now(), State: "creating",
-	}
-	if isCodex {
-		claim.Execution, claim.TeamID = "cli", teamID
-	}
-	entry, claimed, err := ledger.begin(requestID, claim)
-	if err != nil {
-		return "", err
-	}
-	if !claimed {
-		if entry == nil || entry.ID == "" {
-			return "", errors.New("Lead 执行会话创建结果尚不确定，请检查 Agent 会话列表后重试")
-		}
-		return entry.ID, nil
-	}
-	if isCodex {
-		id, _, err := p.server.createTeamCodexSession(requestID, cwd, title)
-		return id, err
-	}
-	session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
-	if createErr != nil {
-		if definiteCreateFailure(createErr) {
-			if releaseErr := ledger.release(requestID); releaseErr != nil {
-				return "", releaseErr
-			}
-		}
-		return "", createErr
-	}
-	if err := ledger.complete(requestID, session.ID); err != nil {
-		return "", err
-	}
-	(&handler{server: p.server}).inheritSessionSettings(manager, member.SessionID, session)
-	warmupMemberSession(manager, session)
-	return session.ID, nil
+	label = strings.TrimPrefix(label, "th_"+member.ID+"_")
+	id, _, err := p.server.createProfileSession(profileSessionRequest{
+		creationID: creationID, teamID: teamID, member: member, project: "team-execution:" + teamID,
+		cwd: cwd, title: truncateSubText("团队执行 · "+memberName+" · "+label, 120),
+	})
+	return id, err
 }
 
 // Resolve 返回成员会话归属事实、当前 ACP Session 和打开错误。只读历史必须
@@ -259,27 +214,6 @@ func (r teamSessionResolver) Resolve(threadID string) (bool, team.Session, error
 	}
 	resolution.session.Touch()
 	return resolution.manager != nil, resolution.session, resolution.err
-}
-
-// Recreate 用成员绑定的 Agent 类型创建替代会话；旧 sessionId 已不在任何
-// 列表中也可恢复。懒物化 Agent 继续走既有预热，避免重启后再次丢失。
-func (r teamSessionResolver) Recreate(agentKind, threadID, cwd string) (string, error) {
-	manager := r.server.acpAgentSet()[agentKind]
-	if manager == nil {
-		return "", fmt.Errorf("Agent %s 未配置", agentKind)
-	}
-	if cwd == "" {
-		cwd = r.Cwd(threadID)
-	}
-	if cwd == "" {
-		return "", errors.New("无法确定原会话工作目录")
-	}
-	session, err := manager.Create("sess_"+uuid.NewString(), cwd, "团队会话恢复", 60*time.Second)
-	if err != nil {
-		return "", err
-	}
-	warmupMemberSession(manager, session)
-	return session.ID, nil
 }
 
 // Cwd 返回成员会话的工作目录：只查 live 句柄与既有 list 缓存（CwdFor），
@@ -337,10 +271,12 @@ func (s *Server) teamMemberKind(sessionID string) (string, bool) {
 	return "", false
 }
 
-// teamMemberAvailable 报告成员会话当前是否可达（live 或 Knows 命中），作为
-// Team 列表/详情里成员的 available 标记（§4.1：引用失效时保留记录并标记，
-// 不静默改派）。同样不做冷探测，避免列表读取被成员探测阻塞。
-func (s *Server) teamMemberAvailable(sessionID string) bool {
-	_, ok := s.teamMemberKind(sessionID)
-	return ok
+// teamAgentAvailable 报告能力档的 Agent 当前是否可用（网关已配置该 Agent；
+// Codex 需本机支持 CLI 团队成员），作为 Team 列表/详情里成员的 available
+// 标记。不做探测，避免列表读取被阻塞。
+func (s *Server) teamAgentAvailable(kind string) bool {
+	if kind == "codex" {
+		return s.codexTeamMemberSupported()
+	}
+	return s.acpAgentSet()[kind] != nil
 }

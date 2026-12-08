@@ -217,16 +217,16 @@ func TestWriteCompletionStalesBoundReviews(t *testing.T) {
 		{ID: "impl2", MemberID: "dev", Prompt: "补充实现", WriteLock: TaskWriteLockExclusive},
 	})
 	// impl → review（绑定 d1，passed）→ impl2 写入完成 → review stale。
-	sub, text := h.waitForSubmission(t, "s-dev", "任务 impl")
-	h.completeSubmission("s-dev", sub, text, "实现完成。")
+	// impl 与 impl2 同为 dev 且互不依赖：并行派发、各用一条工作线。
+	impl := h.waitForTaskSession(t, run.ID, "impl", "任务 impl")
+	h.completeSubmission(impl.threadID, impl.submissionID, impl.text, "实现完成。")
 	h.waitForSubmission(t, "s-rev", "任务 review")
 	h.completeSubmission("s-rev", h.queue.entriesFor("s-rev")[0].submissionID,
 		h.queue.entriesFor("s-rev")[0].text, "审查通过。\n<team-review>passed</team-review>")
 	waitFor(t, "审查完成", func() bool { return h.taskOf(run.ID, "review").Status == TaskCompleted })
-	// impl2 独占写任务完成（写锁释放后派发）。
-	waitFor(t, "补充实现入队", func() bool { return len(h.queue.entriesFor("s-dev")) > 1 })
-	entries := h.queue.entriesFor("s-dev")
-	h.completeSubmission("s-dev", entries[1].submissionID, entries[1].text, "补充完成。")
+	// impl2 是 dev 的另一条工作线（独立会话），不挤占 impl 的会话。
+	entry := h.waitForTaskSession(t, run.ID, "impl2", "补充实现入队")
+	h.completeSubmission(entry.threadID, entry.submissionID, entry.text, "补充完成。")
 	waitFor(t, "审查裁决过期", func() bool {
 		return h.taskOf(run.ID, "review").ReviewVerdictStale
 	})

@@ -13,9 +13,9 @@ func reviewTestTeam() *Team {
 		ID:     "t1",
 		LeadID: "lead",
 		Members: []TeamMember{
-			{ID: "lead", SessionID: "s-lead", Role: RoleLead, Enabled: true},
-			{ID: "dev", SessionID: "s-dev", Role: RoleMember, Enabled: true},
-			{ID: "rev", SessionID: "s-rev", Role: RoleReviewer, Enabled: true},
+			{ID: "lead", Role: RoleLead, Enabled: true},
+			{ID: "dev", Role: RoleMember, Enabled: true},
+			{ID: "rev", Role: RoleReviewer, Enabled: true},
 		},
 		Policy: DefaultPolicy(),
 	}

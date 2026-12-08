@@ -26,9 +26,7 @@ func newGoalWorkflowRun(t *testing.T) (*dispatchHarness, *InputLedger, *Run) {
 	h := newDispatchHarness(t)
 	h.team.Policy.AutoDispatch = true
 	h.team.Policy.MaxTasksPerRun = 20
-	for _, member := range h.team.Members {
-		h.resolver.setSession(member.SessionID, newFakeSession(member.SessionID, "/tmp/"+member.ID))
-	}
+	h.resolver.setSession(h.team.LeadSessionID, newFakeSession(h.team.LeadSessionID, h.team.ProjectCwd))
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +522,7 @@ func TestGoalWorkflowSameTaskIDsAcrossRunsCannotShareWriteLock(t *testing.T) {
 	dispatch := func(run *Run) *taskDispatch {
 		state := h.service.stateFor(run.ID)
 		state.mu.Lock()
-		value, err := h.service.accountDispatchLocked(state, h.team, h.store.Run(run.ID), run.Tasks[0].ID, "/tmp/shared", nil)
+		value, err := h.service.accountDispatchLocked(state, h.team, h.store.Run(run.ID), run.Tasks[0].ID, "/tmp/shared", nil, "", "", "", dispatchExtras{}, "s-dev")
 		state.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)

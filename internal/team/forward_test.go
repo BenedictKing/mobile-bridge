@@ -413,6 +413,7 @@ func TestForwardToMemberCrashWindowHealsEnqueueOnly(t *testing.T) {
 	h := newDispatchHarness(t) // 不挂 OnEvent 的裸基座。
 	queue := &crashWindowQueue{fakeQueue: h.queue, failFirst: true}
 	service := NewService(h.store, h.journal, queue, h.resolver)
+	service.ExecutionSessions = h.service.ExecutionSessions
 	run := forwardRunFixture("run-crash")
 	if err := h.store.SaveRun(run); err != nil {
 		t.Fatalf("run 保存失败: %v", err)
@@ -730,8 +731,8 @@ func TestForwardToMemberStripsActionBlocks(t *testing.T) {
 func TestForwardToMemberRejectsLoopAndLongChain(t *testing.T) {
 	h := newForwardHarness(t)
 	h.team.Members = append(h.team.Members,
-		TeamMember{ID: "ops", SessionID: "s-ops", Role: RoleMember, Enabled: true},
-		TeamMember{ID: "qa", SessionID: "s-qa", Role: RoleMember, Enabled: true})
+		TeamMember{ID: "ops", Role: RoleMember, Enabled: true},
+		TeamMember{ID: "qa", Role: RoleMember, Enabled: true})
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatal(err)
 	}

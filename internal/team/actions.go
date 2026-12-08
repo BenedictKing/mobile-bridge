@@ -47,7 +47,7 @@ const (
 	actionRepairPrefix = "actfix-"
 	// maxActionsPerBlock 是单个信封的动作数硬上限（与 MaxTasksPerRun 取小，
 	// §5.2「动作数量都必须校验」）。
-	maxActionsPerBlock = 8
+	maxActionsPerBlock = 24 // 20 路并行 + 少量后续任务（能力档重构）
 	// repairViolationRunes 是单条 violation 的截断长度；repairMaxViolations
 	// 是列表条数上限——逐条先截再拼，绝不整包拼完才检查（账本 100000 字节
 	// 上限，internal/httpd/queue.go validateSubmissionInput）。
@@ -1029,7 +1029,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	}
 	var builder strings.Builder
 	builder.WriteString("[Team delegation]\n")
-	builder.WriteString("你是本次自动规划的 Lead。以下是启用成员；委派时 member 必须使用这里的真实 ID：\n")
+	builder.WriteString("你是本次自动规划的 Lead。以下是启用的能力档（成员）；委派时 member 必须使用这里的真实 ID。同一能力档可同时承担多个任务，网关为每个任务开独立会话、按需续用上一轮会话，你不需要也不能指定会话：\n")
 	for i := range team.Members {
 		member := &team.Members[i]
 		// 侦察成员由网关自动调度，不列给 Lead，避免被委派。
@@ -1044,7 +1044,17 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 		if role == "" {
 			role = RoleMember
 		}
-		fmt.Fprintf(&builder, "- id=%s · name=%s · agent=%s · role=%s", member.ID, truncateRunes(name, 120), member.AgentKind, role)
+		fmt.Fprintf(&builder, "- id=%s · name=%s · agent=%s", member.ID, truncateRunes(name, 120), member.AgentKind)
+		if member.Model != "" {
+			fmt.Fprintf(&builder, " · model=%s", truncateRunes(member.Model, 80))
+		}
+		if member.Effort != "" {
+			fmt.Fprintf(&builder, " · effort=%s", member.Effort)
+		}
+		fmt.Fprintf(&builder, " · role=%s", role)
+		if member.MaxSessions > 0 {
+			fmt.Fprintf(&builder, " · 同时最多 %d 个任务", member.MaxSessions)
+		}
 		if len(member.Tags) > 0 {
 			tags := make([]string, 0, len(member.Tags))
 			for _, tag := range member.Tags {
@@ -1053,13 +1063,17 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 			builder.WriteString(" · tags=")
 			builder.WriteString(strings.Join(tags, " | "))
 		}
+		if note := strings.Join(strings.Fields(member.Note), " "); note != "" {
+			builder.WriteString(" · 能力说明=")
+			builder.WriteString(truncateRunes(note, 120))
+		}
 		if member.ID == team.LeadID {
 			builder.WriteString(" · Lead")
 		}
 		builder.WriteString("\n")
 	}
 	builder.WriteString(leadControlInstruction)
-	builder.WriteString("tags 是用户维护的 Agent 或模型能力提示；制定工作流和选择成员时应参考 tags 与 agent 类型，但不要臆测未标注的能力。\n")
+	builder.WriteString("tags、能力说明、model 与 effort 是用户维护的能力提示；按它们选档——查找、批量机械改动交给便宜快速的档，架构判断、疑难调试交给强档——但不要臆测未标注的能力。相互独立的子任务应在同一动作块里并行派出，同一能力档也可以派多条；超出并发上限的任务由网关排队，不必等前一条结束再派。\n")
 	if team.HasAdvisor() {
 		builder.WriteString("role=advisor 的成员是只读方案顾问：需要独立方案、方案比较或文案意见时委派给它，不要让它实现；网关会自动附上用户原话，task 里只写要它回答的问题，不要夹带你自己的草稿结论。拿到顾问意见后按「一致点 / 采纳 / 不采纳及理由 / 需用户拍板」汇总。\n")
 	}
@@ -1093,7 +1107,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	if actionLimit > maxActionsPerBlock {
 		actionLimit = maxActionsPerBlock
 	}
-	fmt.Fprintf(&builder, "当前限制：round 为 1–%d；整个 Run 最多 %d 条任务；单个动作块最多 %d 条动作；团队最多 %d 个在途任务。\n",
+	fmt.Fprintf(&builder, "当前限制：round 为 1–%d；整个 Run 最多 %d 条任务；单个动作块最多 %d 条动作；同时最多 %d 个任务在途（超出的排队）。\n",
 		policy.MaxRounds, policy.MaxTasksPerRun, actionLimit, policy.MaxParallelTasks)
 	workflowField := ""
 	if run.Planning != nil {
@@ -1401,19 +1415,9 @@ func actionRejectedPayload(action *Action, reason string) map[string]any {
 	return payload
 }
 
-// actionPrefetch 是执行判定的锁外预取输入（仿 resolveCandidateCwds 的分段
-// 拆锁：慢 I/O 绝不进 state.mu）：目标成员会话可达性、团队级在途任务数与
-// journal 动作事实。零值/nil 字段表示「未预取」——对应判定跳过，交给派发/
-// 转发路径兜底。
+// actionPrefetch 是执行判定的锁外预取输入（慢 I/O 绝不进 state.mu）：
+// journal 动作事实。nil 字段表示「未预取」——对应判定跳过。
 type actionPrefetch struct {
-	// sessionLive 记录目标成员（含 Lead）的会话可解析性；键不存在＝未预取
-	// 或「归属明确但暂时打不开」（不判定会话失效，动作保持 proposed 由后续
-	// 循环重试），键为 false＝会话不属于任何 ACP Agent（已删除/从未接入，
-	// §5.2 拒绝项），键为 true＝会话可达。
-	sessionLive map[string]bool
-	// teamInFlight 是团队级在途任务数（§6.3 层 1 的 Team 级口径：全部 Run 的
-	// dispatching/running 快照 + 派发池在途窗口）；<0 表示未统计。
-	teamInFlight int
 	// facts 是一次 journal Replay 提取的动作事实；nil 表示未提取。
 	facts *actionJournalFacts
 }
@@ -1473,7 +1477,7 @@ func ValidateExecutableWithDeps(run *Run, team *Team, policy TeamPolicy, action 
 		return false, "同一 Run 中出现重复的动作幂等键：" + action.ActionKey
 	}
 	// 目标成员（delegate/request_context 用 member，summarize 用 Lead）：存在、
-	// 启用、绑定会话可达（§5.2 前三条）。
+	// 启用（§5.2）。
 	targetMember := action.Member
 	if action.Type == ActionTypeSummarize {
 		if team.LeadID == "" {
@@ -1487,11 +1491,6 @@ func ValidateExecutableWithDeps(run *Run, team *Team, policy TeamPolicy, action 
 	}
 	if !member.Enabled {
 		return false, fmt.Sprintf("动作引用了已停用的成员：%s", targetMember)
-	}
-	if pre != nil && pre.sessionLive != nil {
-		if live, resolved := pre.sessionLive[targetMember]; resolved && !live {
-			return false, fmt.Sprintf("动作目标成员的绑定会话已失效：%s", targetMember)
-		}
 	}
 	// 审查顺序屏障（docs/team-demand-queue-plan.md §8，阶段 2 起）：解析通过
 	// 的动作可能延迟执行（崩溃恢复窗口、策略变更），执行期按当时快照复判，
@@ -1538,8 +1537,8 @@ func ValidateExecutableWithDeps(run *Run, team *Team, policy TeamPolicy, action 
 			return false, fmt.Sprintf("结果来源任务没有可转发的内容：%s", action.FromTaskID)
 		}
 	}
-	// 任务创建类（delegate/summarize）：内容上限、派生 ID、任务数、成员单
-	// 活动任务与团队级并发（§5.2 后四条）。写锁不产生拒绝——动作声明的
+	// 任务创建类（delegate/summarize）：内容上限、派生 ID、任务数。能力档
+	// 可并行，成员在途与团队并发不再拒绝动作——超限任务排队等名额。写锁不产生拒绝——动作声明的
 	// writeLock 已在解析期校验，缺省按动作类型归一（buildActionTask：delegate
 	// → exclusive、summarize → none），互斥由派发期的写锁机制执行。
 	if action.Type == ActionTypeDelegate || action.Type == ActionTypeSummarize {
@@ -1566,16 +1565,6 @@ func ValidateExecutableWithDeps(run *Run, team *Team, policy TeamPolicy, action 
 			if len(run.Tasks)+1 > policy.MaxTasksPerRun {
 				return false, fmt.Sprintf("任务数已达上限 %d，无法创建派生任务", policy.MaxTasksPerRun)
 			}
-		}
-		lease := targetMember
-		if action.WorkflowID != "" {
-			lease = actionLeaseKey(run, action)
-		}
-		if action.WorkflowID == "" && memberBusy != nil && memberBusy[lease] {
-			return false, fmt.Sprintf("成员 %s 在本 Run 中已有运行中的任务", targetMember)
-		}
-		if action.WorkflowID == "" && pre != nil && pre.teamInFlight >= 0 && pre.teamInFlight >= policy.MaxParallelTasks {
-			return false, fmt.Sprintf("团队并发已满（上限 %d 个在途任务），无法创建派生任务", policy.MaxParallelTasks)
 		}
 	}
 	return true, ""
@@ -1732,10 +1721,63 @@ func buildActionTaskWithKeys(run *Run, team *Team, action *Action, batchKeys map
 			task.ExecutionContext = ExecutionContextLeadControl
 		}
 	}
+	if task.ExecutionThreadID == "" {
+		task.ExecutionThreadID = inheritDependencyThread(run, team, &task)
+	}
 	// 创建期确定性字段（与 planner/修复任务同口径）：contextText 恒空串，
 	// 派发期按真实注入上下文重算（accountDispatchLocked）。
 	task.InputHash = InputHashFor(&task, PolicyDigest(team.Policy), "")
 	return task
+}
+
+// inheritDependencyThread 是 Run 内续用（docs/team-member-profiles-design.md
+// §4）：任务的依赖闭包（直接依赖 + 传递依赖）里有同一能力档的执行任务、
+// 且那条工作线没有被其他未结束任务占用时，沿用那条工作线——上下文最热，
+// 免去重复查找。直接依赖优先，其次按依赖顺序找传递依赖（workflow 里 Lead
+// 的「计划 → 成员实现 → 核验」：核验续用计划的会话）。审查/顾问/侦察/汇总
+// 与隔离工作区任务保持独立会话；一条工作线同时只接一个后续任务，其余并行
+// 后续任务各开新工作线。
+func inheritDependencyThread(run *Run, team *Team, task *Task) string {
+	if task.Reduction || task.WorkspaceMode == WorkspaceIsolatedWorktree || IsScoutTask(task) ||
+		len(task.ReviewOf) > 0 || IsReviewTask(team, task) || IsAdvisorTask(team, task) {
+		return ""
+	}
+	// 依赖闭包（广度优先：先直接依赖，再逐层向外），同能力档、非终态占用的
+	// 工作线才可接续。
+	queue := append([]string(nil), task.DependsOn...)
+	seen := map[string]bool{}
+	// 工作线被占用 = 除前序任务自身外，还有别的未结束任务显式绑定在这条
+	// 工作线上（前序任务自身的状态无关：依赖关系保证它先于本任务结束）。
+	threadFree := func(thread, depID string) bool {
+		for i := range run.Tasks {
+			other := &run.Tasks[i]
+			if other.ID != depID && !terminalTask(other.Status) && other.ExecutionThreadID == thread {
+				return false
+			}
+		}
+		return true
+	}
+	for len(queue) > 0 {
+		depID := queue[0]
+		queue = queue[1:]
+		if seen[depID] || depID == task.ID {
+			continue
+		}
+		seen[depID] = true
+		dep := findTaskIn(run, depID)
+		if dep == nil {
+			continue
+		}
+		queue = append(queue, dep.DependsOn...)
+		if dep.MemberID != task.MemberID || isLeadControlTask(dep) || IsScoutTask(dep) || dep.Reduction ||
+			dep.WorkspaceMode == WorkspaceIsolatedWorktree || IsReviewTask(team, dep) {
+			continue
+		}
+		if thread := executionThreadIDForTask(dep); threadFree(thread, dep.ID) {
+			return thread
+		}
+	}
+	return ""
 }
 
 // hasRunnableProposedActions 报告 run 是否还有会被执行流处理的 proposed 动作

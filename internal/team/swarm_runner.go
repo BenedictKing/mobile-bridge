@@ -331,11 +331,13 @@ func (s *Service) swarmTaskCwd(run *Run, task *Task) (string, error) {
 			return "", err
 		}
 	} else {
-		member := memberOf(s.store.Team(run.TeamID), task.MemberID)
-		if member == nil {
+		team := s.store.Team(run.TeamID)
+		if memberOf(team, task.MemberID) == nil {
 			return "", fmt.Errorf("成员不存在")
 		}
-		cwd = s.resolver.Cwd(taskProviderSessionID(run, task, member))
+		if cwd = s.resolver.Cwd(taskProviderSessionID(team, run, task)); cwd == "" && team != nil {
+			cwd = team.ProjectCwd
+		}
 	}
 	if cwd == "" {
 		return "", fmt.Errorf("无法确定候选工作区")
@@ -529,7 +531,8 @@ func (s *Service) planSwarmReview(state *runState, run *Run, a *SwarmArtifact) b
 	independent := reviewer != nil && reviewer.Enabled
 	if independent {
 		for _, source := range swarmArtifactAuthors(run, a) {
-			if source.MemberID == reviewer.ID || taskProviderSessionID(run, source, memberOf(team, source.MemberID)) == reviewer.SessionID {
+			// 每个任务各有工作线会话，独立性只需成员（能力档）不同。
+			if source.MemberID == reviewer.ID {
 				independent = false
 			}
 		}

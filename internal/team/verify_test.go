@@ -170,13 +170,19 @@ func TestVerifyRunsInDeliveryWorktreeAndRejectsMixedTargets(t *testing.T) {
 	}
 }
 
-// newVerifyHarness 装配闸门基座：注入伪 make、Lead 会话 cwd 指向真实目录
+// newVerifyHarness 装配闸门基座：注入伪 make、团队项目目录指向真实目录
 // （闸门命令的 Dir）、argv 记录文件就位、闸门超时缩到秒级以下可覆盖。
 func newVerifyHarness(t *testing.T) (*dispatchHarness, string) {
 	t.Helper()
 	h := newDispatchHarness(t)
 	workDir := t.TempDir()
-	h.resolver.setCwd("s-lead", workDir)
+	// 闸门命令的 Dir 是团队项目目录（能力档成员不绑定会话）。
+	h.team.ProjectCwd = workDir
+	h.resolver.setCwd(h.team.LeadSessionID, workDir)
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.team = h.store.Team(h.team.ID)
 	shimVerifyBin(t, "make")
 	t.Setenv("VERIFY_ARGV_FILE", filepath.Join(t.TempDir(), "argv.log"))
 	h.service.verifyTimeout = 5 * time.Second
@@ -414,18 +420,26 @@ func TestVerifyGateTimeoutFailsClosed(t *testing.T) {
 	_, _ = h.service.Cancel(run.ID)
 }
 
-// TestVerifyGateCwdUnresolved Lead 会话 cwd 解析不到 → 闸门不执行命令，
-// exit=-1 + reason=cwd_unresolved，run 停靠。任务用显式 writeLock:none 的
-// single 计划（合成 Lead 任务默认 exclusive，缺 cwd 时调度本就不派发）。
+// TestVerifyGateCwdUnresolved 执行闸门时团队项目目录已不可用 → 不执行命令，
+// exit=-1 + reason=cwd_unresolved，run 停靠。项目目录在任务派发之后失效
+// （没有项目目录时任务本身就派不出去）。
 func TestVerifyGateCwdUnresolved(t *testing.T) {
 	h, _ := newVerifyHarness(t)
-	h.resolver.setCwd("s-lead", "") // 模拟会话已不可解析
 	plan := []PlanTaskInput{{ID: "lead", MemberID: "lead", Prompt: "产出实现", WriteLock: TaskWriteLockNone}}
 	run, err := h.service.CreateRun(h.team, "", "产出实现", ModeSingle, "", []string{"make", "check"}, plan, false, "")
 	if err != nil {
 		t.Fatalf("创建 run 失败: %v", err)
 	}
-	completeVerifyRunTask(t, h, run)
+	submissionID, sentText := h.waitForSubmission(t, "s-lead", "lead 任务入队")
+	h.team.ProjectCwd = ""
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.team = h.store.Team(h.team.ID)
+	h.completeSubmission("s-lead", submissionID, sentText, "实现完成。")
+	waitFor(t, "任务 completed", func() bool {
+		return h.taskOf(run.ID, "lead").Status == TaskCompleted
+	})
 	waitFor(t, "cwd 解析失败 run 暂停", func() bool {
 		return h.store.Run(run.ID).Status == RunWaitingInput
 	})
@@ -433,7 +447,7 @@ func TestVerifyGateCwdUnresolved(t *testing.T) {
 	if fresh.Verify == nil || fresh.Verify.ExitCode != -1 {
 		t.Fatalf("cwd 未解析应归 exitCode=-1: %+v", fresh.Verify)
 	}
-	if !strings.Contains(fresh.Verify.OutputHead, "无法解析") {
+	if !strings.Contains(fresh.Verify.OutputHead, "项目目录") {
 		t.Fatalf("结果应说明未执行原因: %+v", fresh.Verify)
 	}
 	payloads := verifyEventsOf(t, h.journal, run.ID)

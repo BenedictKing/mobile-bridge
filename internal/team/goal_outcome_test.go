@@ -443,7 +443,7 @@ func TestWaitingActionsIdentifyTheirActualBlocker(t *testing.T) {
 		{Run{StopReason: "任务 impl 输入哈希与派发记录不一致，需修订计划"}, "recovery_drift", "revise"},
 		{Run{StopReason: "对账发现计划外任务 ghost，需人工确认"}, "recovery_drift", "revise"},
 		// 目标循环停靠按原因给出可执行的下一步：到上限只能修订，自动派发关闭去设置，其余按主控阻塞处理。
-		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason, Planning: &GoalPlanningState{MaxIterations: 3}, Tasks: make([]Task, 12)}, "goal_loop_capped", "revise"},
+		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopTaskCapReason, Planning: &GoalPlanningState{MaxIterations: 3}, Tasks: make([]Task, DefaultPolicy().MaxTasksPerRun)}, "goal_loop_capped", "revise"},
 		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + goalLoopIterationCapReason, Planning: &GoalPlanningState{Iteration: 3, MaxIterations: 3}}, "goal_loop_capped", "revise"},
 		// 评估回合里因轮次用尽被强制 blocked：停靠文案是主控的阻塞项，但 Resume 同样拒绝，不能给「继续」。
 		{Run{Status: RunWaitingInput, StopReason: GoalLoopStopPrefix + "缺少凭据；达到目标续做轮次上限或连续两轮没有可验证进展", Planning: &GoalPlanningState{Status: "blocked", Iteration: 3, MaxIterations: 3}}, "goal_loop_capped", "revise"},

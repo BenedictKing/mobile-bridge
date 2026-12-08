@@ -13,9 +13,9 @@ import (
 
 func graphTestTeam() *Team {
 	return &Team{ID: "t1", LeadID: "lead", Policy: DefaultPolicy(), Members: []TeamMember{
-		{ID: "lead", SessionID: "s1", AgentKind: "kimi", Role: RoleLead, Enabled: true},
-		{ID: "dev", SessionID: "s2", AgentKind: "zcode", Role: RoleMember, Enabled: true},
-		{ID: "rev", SessionID: "s3", AgentKind: "claude", Role: RoleReviewer, Enabled: true},
+		{ID: "lead", AgentKind: "kimi", Role: RoleLead, Enabled: true},
+		{ID: "dev", AgentKind: "zcode", Role: RoleMember, Enabled: true},
+		{ID: "rev", AgentKind: "claude", Role: RoleReviewer, Enabled: true},
 	}}
 }
 

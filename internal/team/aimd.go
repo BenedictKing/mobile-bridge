@@ -180,26 +180,14 @@ func stopOutcomeFreshSubmission(outcome string) bool {
 	return false
 }
 
-// ProviderBucketKey 计算 AIMD 桶键（§6.3 provider/model 级）：会话快照的
-// latestModel 非空 → "kind:model"；会话不可达或 latestModel 为空（冷会话
-// 取不到 model，依赖 session/update 回填）→ 降级 "kind:"（防空键误聚桶）。
-// Resolve+Snapshot 是慢 I/O，只在锁外调用（executeDispatch 的准入步骤）。
-func ProviderBucketKey(member *TeamMember, session Session) string {
+// ProviderBucketKey 计算 AIMD 桶键（§6.3 provider/model 级）：直接取能力档的
+// "kind:model"（模型为空即 Agent 默认模型，记 "kind:"）。不依赖会话快照，
+// 准入因此可以在建会话之前完成，被拒时不会留下空闲会话。
+func ProviderBucketKey(member *TeamMember) string {
 	if member == nil {
 		return ""
 	}
-	if session != nil {
-		if snapshot := session.Snapshot(); snapshot != nil {
-			model, _ := snapshot.MustGet("latestModel").(string)
-			if model == "" {
-				model, _ = snapshot.MustGet("model").(string)
-			}
-			if model != "" {
-				return member.AgentKind + ":" + model
-			}
-		}
-	}
-	return member.AgentKind + ":"
+	return member.AgentKind + ":" + member.Model
 }
 
 // Touch 登记桶的团队策略边界：ceiling 取触碰过该桶的 Team 的

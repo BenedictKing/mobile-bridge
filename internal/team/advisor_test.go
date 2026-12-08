@@ -7,7 +7,7 @@ import (
 
 func advisorTeam() *Team {
 	team := testTeam()
-	team.Members = append(team.Members, TeamMember{ID: "adv", SessionID: "s-adv", AgentKind: "gemini", Role: RoleAdvisor, Enabled: true})
+	team.Members = append(team.Members, TeamMember{ID: "adv", AgentKind: "gemini", Role: RoleAdvisor, Enabled: true})
 	return team
 }
 

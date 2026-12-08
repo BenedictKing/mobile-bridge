@@ -181,6 +181,17 @@ func (r *fakeTeamResolver) Resolve(threadID string) (bool, team.Session, error) 
 	return r.manager != nil, r.session, nil
 }
 
+// EnsureExecutionSession 让工作线落到预置会话上（team.ExecutionSessionProvisioner）：
+// 轻量环境只模拟一个 Agent 会话，Resolve 本就对任意 ID 返回它。
+func (r *fakeTeamResolver) EnsureExecutionSession(teamID, key string, member *team.TeamMember, cwd string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.session == nil {
+		return "", errors.New("测试环境没有可用的 Agent 会话")
+	}
+	return r.session.ID, nil
+}
+
 func (r *fakeTeamResolver) Cwd(threadID string) string {
 	if r.manager == nil {
 		return ""
@@ -228,6 +239,8 @@ func newTeamTestEnv(t *testing.T, queueStatus string, withAgent bool, agentScrip
 	csrf, _ := session.MustGet("csrf").(string)
 	server := New(authenticator, fsys{}, 8791, "instance")
 	env := &teamTestEnv{server: server, store: store, journal: journal, token: token, csrf: csrf, dataDir: dataDir}
+	// 建团要创建 Lead 控制会话，按请求 id 幂等依赖创建账本（main.go 同构装配）。
+	server.Creations = mustLoadCreations(t, filepath.Join(dataDir, "creations.json"))
 	if withAgent {
 		script := teamsHoldAgent
 		if len(agentScript) > 0 && agentScript[0] != nil {
@@ -272,6 +285,7 @@ func newTeamTestEnv(t *testing.T, queueStatus string, withAgent bool, agentScrip
 }
 
 func (e *teamTestEnv) request(method, target, body string) *httptest.ResponseRecorder {
+	body = legacyTeamCreateBody(e.server, method, target, body, e.dataDir)
 	return featureRequest(e.server, e.token, e.csrf, method, target, body)
 }
 
@@ -400,11 +414,11 @@ func TestTeamsValidation(t *testing.T) {
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "成员 ID 无效") {
 		t.Fatalf("坏成员 ID 应 400: %d %s", response.Code, response.Body.String())
 	}
-	// 非 ACP 会话（解析不到归属）。
+	// 能力档的 Agent 未启用。
 	response = env.request(http.MethodPost, "/api/teams",
-		`{"name":"非 ACP","members":[{"id":"lead","sessionId":"codex-thread-001"}]}`)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "成员会话不可用") {
-		t.Fatalf("非 ACP 会话应 400: %d %s", response.Code, response.Body.String())
+		`{"name":"未知 Agent","members":[{"id":"lead","agent":"no-such-agent"}]}`)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "执行 Agent 无效") {
+		t.Fatalf("未知 Agent 应 400: %d %s", response.Code, response.Body.String())
 	}
 	// 策略取值校验：isolated_worktree / autoApplyChanges / 非法整数 /
 	// maxResultChars=0（0 会被 ExtractResult 当作不截断，结果 payload 失去
@@ -472,9 +486,9 @@ func TestTeamsValidation(t *testing.T) {
 		!strings.Contains(response.Body.String(), "a → b → a") {
 		t.Fatalf("循环依赖应 400 且含环路径: %d %s", response.Code, response.Body.String())
 	}
-	// 超任务数：默认上限 12 条。
-	plan := make([]string, 0, 13)
-	for i := 0; i < 13; i++ {
+	// 超任务数：默认上限 40 条（支撑约 20 路并行派发）。
+	plan := make([]string, 0, 41)
+	for i := 0; i < 41; i++ {
 		plan = append(plan, fmt.Sprintf(`{"id":"t%d","memberId":"lead","prompt":"第 %d 条"}`, i, i))
 	}
 	response = env.request(http.MethodPost, "/api/teams/"+teamID+"/runs",
@@ -518,7 +532,8 @@ func TestTeamsValidation(t *testing.T) {
 }
 
 func TestTeamsCreateIdempotency(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	const requestID = "2aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	payload := `{"id":"` + requestID + `","name":"幂等团队","members":[]}`
 	response := env.request(http.MethodPost, "/api/teams", payload)
@@ -581,9 +596,10 @@ func TestTeamsCreateFromProject(t *testing.T) {
 		t.Fatalf("按项目创建团队失败: %d %s", response.Code, response.Body.String())
 	}
 	var created struct {
-		ID      string `json:"id"`
-		Project string `json:"project"`
-		Members []struct {
+		ID            string `json:"id"`
+		Project       string `json:"project"`
+		LeadSessionID string `json:"leadSessionId"`
+		Members       []struct {
 			SessionID string `json:"sessionId"`
 			AgentKind string `json:"agentKind"`
 			Role      string `json:"role"`
@@ -592,12 +608,14 @@ func TestTeamsCreateFromProject(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.ID != requestID || created.Project != project || len(created.Members) != 1 || created.Members[0].SessionID != env.sessionID ||
-		created.Members[0].AgentKind != "kimi" || created.Members[0].Role != team.RoleLead {
+	// 成员是能力档（不带会话）；建团只新建 Lead 控制会话。
+	if created.ID != requestID || created.Project != project || len(created.Members) != 1 || created.Members[0].SessionID != "" ||
+		created.Members[0].AgentKind != "kimi" || created.Members[0].Role != team.RoleLead ||
+		created.LeadSessionID == "" {
 		t.Fatalf("项目成员投影不正确: %+v", created)
 	}
 	if got := creationCount(); got != 2 {
-		t.Fatalf("项目成员应新建 1 个专用会话，总会话数=%d", got)
+		t.Fatalf("建团应只新建 1 个 Lead 控制会话，总会话数=%d", got)
 	}
 
 	response = env.request(http.MethodPost, "/api/teams", payload)
@@ -671,67 +689,6 @@ for line in sys.stdin:
 	raw, err := os.ReadFile(filepath.Join(env.dataDir, "attempts.txt"))
 	if err != nil || string(raw) != "3" {
 		t.Fatalf("初始、失败、重试应各创建一次: %q %v", raw, err)
-	}
-}
-
-func TestTeamsCreateFromProjectCreatesMembersConcurrently(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", true, func(t *testing.T, dir string) []string {
-		python, err := exec.LookPath("python3")
-		if err != nil {
-			t.Skip(err)
-		}
-		script := `import fcntl,json,os,sys,time
-DIR = "` + dir + `"
-def change(delta):
- with open(os.path.join(DIR,"concurrency.lock"),"w") as lock:
-  fcntl.flock(lock,fcntl.LOCK_EX)
-  path=os.path.join(DIR,"concurrency.json")
-  try:
-   with open(path) as fh: state=json.load(fh)
-  except FileNotFoundError: state={"active":0,"maximum":0,"count":0}
-  state["active"]+=delta
-  if delta>0:
-   state["count"]+=1
-   state["maximum"]=max(state["maximum"],state["active"])
-  with open(path,"w") as fh: json.dump(state,fh)
-  return state["count"]
-for line in sys.stdin:
- m=json.loads(line); method=m.get("method"); ident=m.get("id")
- if method == "initialize":
-  result={"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"fake"},"authMethods":[]}
- elif method == "session/new":
-  n=change(1);time.sleep(0.25);change(-1)
-  result={"sessionId":"km-team-"+str(n),"modes":{"currentModeId":"default","availableModes":[{"id":"default"}]},"configOptions":[]}
- elif method == "session/list":
-  result={"sessions":[{"sessionId":"km-team-1","cwd":DIR,"title":"成员会话","updatedAt":1}]}
- else:
-  result={}
- print(json.dumps({"jsonrpc":"2.0","id":ident,"result":result}),flush=True)
-`
-		path := filepath.Join(t.TempDir(), "agent.py")
-		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return []string{python, "-u", path}
-	})
-	project := "acp:" + hashProject(env.dataDir)
-	payload := fmt.Sprintf(`{"name":"并发团队","members":[{"id":"lead","project":%q,"agent":"kimi","role":"lead"},{"id":"dev","project":%q,"agent":"kimi"},{"id":"review","project":%q,"agent":"kimi","role":"reviewer"}],"leadId":"lead"}`, project, project, project)
-	response := env.request(http.MethodPost, "/api/teams", payload)
-	if response.Code != http.StatusOK {
-		t.Fatalf("并发创建团队失败: %d %s", response.Code, response.Body.String())
-	}
-	raw, err := os.ReadFile(filepath.Join(env.dataDir, "concurrency.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state struct {
-		Maximum int `json:"maximum"`
-	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	if state.Maximum < 2 {
-		t.Fatalf("成员会话应并发冷启动，最大并发=%d", state.Maximum)
 	}
 }
 
@@ -965,7 +922,7 @@ func TestTeamConversationLeadResolution(t *testing.T) {
 func TestTeamLeadAndMemberChangesGuardActiveRuns(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	project := "acp:" + hashProject(env.dataDir)
-	createPayload := fmt.Sprintf(`{"name":"保护团队","project":%q,"members":[]}`, project)
+	createPayload := fmt.Sprintf(`{"name":"保护团队","project":%q,"members":[{"id":"lead","agent":"kimi","role":"lead"}]}`, project)
 	created := env.request(http.MethodPost, "/api/teams", createPayload)
 	if created.Code != http.StatusOK {
 		t.Fatalf("创建项目团队失败: %d %s", created.Code, created.Body.String())
@@ -982,16 +939,16 @@ func TestTeamLeadAndMemberChangesGuardActiveRuns(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("按 Agent 添加成员失败: %d %s", response.Code, response.Body.String())
 	}
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"dev","version":2}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("空团队应允许指定主控: %d %s", response.Code, response.Body.String())
-	}
 	runID := env.createRun(t, teamID, `{"goal":"持续任务","mode":"single"}`)
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"","version":3}`)
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"dev","version":2}`)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("活跃 Run 换主控应 409: %d %s", response.Code, response.Body.String())
 	}
-	response = env.request(http.MethodDelete, "/api/teams/"+teamID+"/members/dev?version=3", "{}")
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"","version":2}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("团队不能没有负责人: %d %s", response.Code, response.Body.String())
+	}
+	response = env.request(http.MethodDelete, "/api/teams/"+teamID+"/members/lead?version=2", "{}")
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("负责人不能直接移除: %d %s", response.Code, response.Body.String())
 	}
@@ -999,20 +956,24 @@ func TestTeamLeadAndMemberChangesGuardActiveRuns(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("取消测试 Run 失败: %d %s", response.Code, response.Body.String())
 	}
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"","version":3}`)
+	oldControl := env.store.Team(teamID).LeadSessionID
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID, `{"leadId":"dev","version":2}`)
 	if response.Code != http.StatusOK {
-		t.Fatalf("终态后应允许清空主控: %d %s", response.Code, response.Body.String())
+		t.Fatalf("终态后应允许更换主控: %d %s", response.Code, response.Body.String())
 	}
-	response = env.request(http.MethodDelete, "/api/teams/"+teamID+"/members/dev?version=4", "{}")
+	if stored := env.store.Team(teamID); stored.LeadID != "dev" || stored.LeadSessionID == "" {
+		t.Fatalf("换主控后应有新的 Lead 控制会话: %+v (旧=%s)", stored, oldControl)
+	}
+	response = env.request(http.MethodDelete, "/api/teams/"+teamID+"/members/lead?version=3", "{}")
 	if response.Code != http.StatusOK {
-		t.Fatalf("终态并更换主控后应允许移除成员: %d %s", response.Code, response.Body.String())
+		t.Fatalf("更换主控后应允许移除原负责人: %d %s", response.Code, response.Body.String())
 	}
 }
 
 func TestTeamMemberTagsUpdate(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	project := "acp:" + hashProject(env.dataDir)
-	created := env.request(http.MethodPost, "/api/teams", fmt.Sprintf(`{"name":"标签团队","project":%q,"members":[]}`, project))
+	created := env.request(http.MethodPost, "/api/teams", fmt.Sprintf(`{"name":"标签团队","project":%q,"members":[{"id":"lead","agent":"kimi","role":"lead"}]}`, project))
 	if created.Code != http.StatusOK {
 		t.Fatalf("创建团队失败: %d %s", created.Code, created.Body.String())
 	}
@@ -1033,7 +994,7 @@ func TestTeamMemberTagsUpdate(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &teamView); err != nil {
 		t.Fatal(err)
 	}
-	if len(teamView.Members) != 1 || !reflect.DeepEqual(teamView.Members[0].Tags, []string{"前端", "React"}) {
+	if len(teamView.Members) != 2 || !reflect.DeepEqual(teamView.Members[1].Tags, []string{"前端", "React"}) {
 		t.Fatalf("成员标签未规范化: %+v", teamView.Members)
 	}
 	response = env.request(http.MethodPatch, "/api/teams/"+teamView.ID+"/members/dev",
@@ -1041,7 +1002,7 @@ func TestTeamMemberTagsUpdate(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("更新成员标签失败: %d %s", response.Code, response.Body.String())
 	}
-	if got := env.store.Team(teamView.ID).Members[0].Tags; !reflect.DeepEqual(got, []string{"Claude Sonnet", "代码评审"}) {
+	if got := env.store.Team(teamView.ID).Members[1].Tags; !reflect.DeepEqual(got, []string{"Claude Sonnet", "代码评审"}) {
 		t.Fatalf("成员标签未持久化: %v", got)
 	}
 	response = env.request(http.MethodPatch, "/api/teams/"+teamView.ID+"/members/dev",
@@ -1056,7 +1017,7 @@ func TestTeamRunCreateSeparatesReviewerExecutionFromReview(t *testing.T) {
 	teamID, _ := env.createTeam(t)
 	teamRow := env.store.Team(teamID)
 	teamRow.ReviewerID = "rev"
-	teamRow.Members = append(teamRow.Members, team.TeamMember{ID: "rev", SessionID: "sess-rev", AgentKind: "kimi", Role: team.RoleReviewer, Enabled: true})
+	teamRow.Members = append(teamRow.Members, team.TeamMember{ID: "rev", AgentKind: "kimi", Role: team.RoleReviewer, Enabled: true})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}
@@ -1087,16 +1048,18 @@ func TestTeamRunCreateSeparatesReviewerExecutionFromReview(t *testing.T) {
 	}
 }
 
-// seedRunTeam 直落一支带 lead 成员的团队（绕过 HTTP 成员校验的 ACP 探测，
-// Run 创建链路只依赖 ParsePlan 的成员存在性检查）。注册收尾清理：取消该
+// seedRunTeam 直落一支带 lead 成员的团队（绕过 HTTP 建团）。Lead 控制会话
+// 取环境的伪 Agent 会话：调用方应挂 Agent，否则根任务派发即失败、Run 提前
+// 终局。注册收尾清理：取消该
 // 团队全部 Run，让调度循环先于 t.TempDir 的目录清理退出（否则循环写盘撞
 // 上目录删除，测试收尾报 directory not empty）。
 func (e *teamTestEnv) seedRunTeam(t *testing.T) string {
 	t.Helper()
 	teamRow := &team.Team{
 		ID: "team-run-idem", Name: "幂等 Run 团队", LeadID: "lead",
+		LeadSessionID: e.sessionID, Project: "acp:" + hashProject(e.dataDir), ProjectCwd: e.dataDir,
 		Policy:  team.DefaultPolicy(),
-		Members: []team.TeamMember{{ID: "lead", SessionID: "sess-team-1", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+		Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 	}
 	if err := e.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -1113,7 +1076,7 @@ func (e *teamTestEnv) seedRunTeam(t *testing.T) string {
 // 重放返回已建 Run + duplicate:true（网络重试不产生重复 Run）；异内容
 // （goal 或 verifyCommand 变化）400；无 id 走原行为。
 func TestTeamsRunCreateIdempotency(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	const requestID = "3bbbbbbb-cccc-4ddd-8eee-ffffffffffff"
 	payload := `{"id":"` + requestID + `","goal":"幂等运行","mode":"single","verifyCommand":["make","check"]}`
@@ -1180,7 +1143,7 @@ func TestTeamsRunCreateIdempotency(t *testing.T) {
 // TestTeamsRunCreateVerifyCommandValidation 验证命令的创建期校验（§6.4.1/
 // §16.8：固定 argv 白名单，禁任意 shell 字符串）映射 400。
 func TestTeamsRunCreateVerifyCommandValidation(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	cases := []struct {
 		payload string
@@ -1232,7 +1195,7 @@ func (s *failingTeamStore) SaveRun(run *team.Run) error {
 // TestTeamsStoreIOErrorMaps500 账本 IO 故障映射 500『服务内部错误』（评审
 // 遗留①：曾被统一映射 409，误导用户以为重试可解）；版本哨兵仍走 409。
 func TestTeamsStoreIOErrorMaps500(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	version := env.store.Team(teamID).Version
 	broken := &failingTeamStore{TeamStore: env.store, failSaveTeam: true, failSaveRun: true}
@@ -1282,7 +1245,8 @@ func TestTeamsVersionConflictCarriesCode(t *testing.T) {
 }
 
 func TestTeamsVersionConflicts(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	response := env.request(http.MethodPost, "/api/teams", `{"name":"版本团队","members":[]}`)
 	var team struct {
 		ID      string `json:"id"`
@@ -1316,7 +1280,8 @@ func TestTeamsVersionConflicts(t *testing.T) {
 		t.Fatalf("PATCH 结果: %+v", updated)
 	}
 	// 成员路由的版本冲突与 404。
-	response = env.request(http.MethodPatch, "/api/teams/"+team.ID+"/members/lead", `{"version":1,"role":"reviewer"}`)
+	response = env.request(http.MethodPatch, "/api/teams/"+team.ID+"/members/ghost",
+		fmt.Sprintf(`{"version":%d,"role":"reviewer"}`, updated.Version))
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "成员不存在") {
 		t.Fatalf("未知成员应 404: %d %s", response.Code, response.Body.String())
 	}
@@ -1657,8 +1622,8 @@ func TestTeamsRunEventsSSE(t *testing.T) {
 		return response
 	}
 
-	teamResponse := authorized(http.MethodPost, "/api/teams",
-		`{"name":"SSE 团队","members":[{"id":"lead","sessionId":"`+env.sessionID+`","role":"lead"}],"leadId":"lead"}`)
+	teamResponse := authorized(http.MethodPost, "/api/teams", `{"name":"SSE 团队","project":"acp:`+
+		hashProject(env.dataDir)+`","members":[{"id":"lead","agent":"kimi","role":"lead"}],"leadId":"lead"}`)
 	body, _ := io.ReadAll(teamResponse.Body)
 	teamResponse.Body.Close()
 	var teamRow struct {
@@ -1783,8 +1748,8 @@ func TestTeamsRunEventsSSEStaleSinceReplaysBacklog(t *testing.T) {
 		return response
 	}
 
-	teamResponse := authorized(http.MethodPost, "/api/teams",
-		`{"name":"SSE 积压团队","members":[{"id":"lead","sessionId":"`+env.sessionID+`","role":"lead"}],"leadId":"lead"}`)
+	teamResponse := authorized(http.MethodPost, "/api/teams", `{"name":"SSE 积压团队","project":"acp:`+
+		hashProject(env.dataDir)+`","members":[{"id":"lead","agent":"kimi","role":"lead"}],"leadId":"lead"}`)
 	body, _ := io.ReadAll(teamResponse.Body)
 	teamResponse.Body.Close()
 	var teamRow struct {
@@ -1929,10 +1894,11 @@ func (e *teamTestEnv) seedForwardTeam(t *testing.T) string {
 	t.Helper()
 	teamRow := &team.Team{
 		ID: "team-forward", Name: "转发团队", LeadID: "lead", Policy: team.DefaultPolicy(),
+		LeadSessionID: e.sessionID, Project: "acp:" + hashProject(e.dataDir), ProjectCwd: e.dataDir,
 		Members: []team.TeamMember{
-			{ID: "lead", SessionID: "sess-team-1", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-			{ID: "helper", SessionID: "sess-team-2", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
-			{ID: "sleepy", SessionID: "sess-team-3", AgentKind: "kimi", Role: team.RoleMember, Enabled: false},
+			{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+			{ID: "helper", AgentKind: "kimi", Role: team.RoleMember, Enabled: true},
+			{ID: "sleepy", AgentKind: "kimi", Role: team.RoleMember, Enabled: false},
 		},
 	}
 	if err := e.store.SaveTeam(teamRow); err != nil {
@@ -1980,7 +1946,8 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 
 // TestTeamsRunForward 成员间转发的三态校验、幂等与终态拒绝（§7）。
 func TestTeamsRunForward(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedForwardTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"转发","mode":"pipeline","plan":[
 		{"id":"t1","memberId":"lead","prompt":"甲"},{"id":"t2","memberId":"helper","prompt":"乙"}]}`)
@@ -2044,11 +2011,14 @@ func TestTeamsRunForward(t *testing.T) {
 	if forwarded.SubmissionID == "" || forwarded.Duplicate {
 		t.Fatalf("首次转发: %+v", forwarded)
 	}
-	if submission, ok := env.queue.Submission("sess-team-2", forwarded.SubmissionID); !ok || submission.Status != team.SubStatusQueued {
-		t.Fatalf("目标成员会话应入队: %+v ok=%v", submission, ok)
+	// helper 在本 Run 没有工作线：转发由网关新开会话。轻量环境只模拟一个
+	// Agent 会话，新会话就是它（工作线登记由 TestTeamIntegration2Forward 覆盖）。
+	helperSession := env.sessionID
+	if submission, ok := env.queue.Submission(helperSession, forwarded.SubmissionID); !ok || submission.Status != team.SubStatusQueued {
+		t.Fatalf("目标成员的工作线会话应入队: session=%q %+v ok=%v", helperSession, submission, ok)
 	}
 	env.queue.mu.Lock()
-	forwardText := env.queue.entries["sess-team-2:"+forwarded.SubmissionID].text
+	forwardText := env.queue.entries[helperSession+":"+forwarded.SubmissionID].text
 	env.queue.mu.Unlock()
 	if !strings.Contains(forwardText, "[Team context]") || !strings.Contains(forwardText, "完成的结果内容") ||
 		!strings.Contains(forwardText, "请接手") {
@@ -2108,7 +2078,7 @@ func TestTeamsTaskDiffProjection(t *testing.T) {
 	_, worktree := newGitWorktreeFixture(t, "wt-diff")
 	registryPath := filepath.Join(t.TempDir(), "team-workspaces.json")
 	writeRegistry(t, registryPath, map[string]teamWorkspaceEntry{"wt-1": {Path: worktree}})
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	env.server.TeamWorkspaceRegistry = NewTeamWorkspaceRegistry(registryPath)
 	env.server.Teams.Workspaces = env.server.TeamWorkspaceRegistry
 	teamID := env.seedRunTeam(t)
@@ -2211,7 +2181,7 @@ func TestTeamsTaskWorkspaceCleanup(t *testing.T) {
 	writeRegistry(t, registryPath, map[string]teamWorkspaceEntry{
 		"wt-clean": {Path: clean}, "wt-dirty": {Path: dirty},
 	})
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	env.server.TeamWorkspaceRegistry = NewTeamWorkspaceRegistry(registryPath)
 	env.server.Teams.Workspaces = env.server.TeamWorkspaceRegistry
 	teamID := env.seedRunTeam(t)
@@ -2284,7 +2254,7 @@ func TestTeamsTaskWorkspaceCleanup(t *testing.T) {
 // TestTeamsAIMDSnapshotEndpoint AIMD 快照端点（§6.3）：空表是空数组、团队
 // 不存在 404。
 func TestTeamsAIMDSnapshotEndpoint(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/aimd", "")
 	if response.Code != http.StatusOK {
@@ -2310,7 +2280,7 @@ func TestTeamsAIMDSnapshotEndpoint(t *testing.T) {
 // 未装配降级（§6.4）：isolated 必带 workspaceId（planner 400）、shared 不允许
 // 携带、未装配 Workspaces 时 isolated 创建降级 409、装配后透传进任务快照。
 func TestTeamsRunCreateWorkspaceValidation(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	cases := []struct {
 		payload string
@@ -2352,7 +2322,7 @@ func TestTeamsRunCreateWorkspaceValidation(t *testing.T) {
 // TestTeamsRunMetaPhase2Keys changes meta 与 Run 列表的阶段二新键（§6.4.1/
 // §6.5）：mode/collectPolicy/verify 摘要；verifying 的两个稳态用投影函数直验。
 func TestTeamsRunMetaPhase2Keys(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID,
 		`{"goal":"新键","mode":"pipeline","collectPolicy":"all","verifyCommand":["make","check"],`+
@@ -2523,7 +2493,7 @@ func (e *teamTestEnv) seedAmendTeam(t *testing.T) string {
 	t.Helper()
 	teamRow := &team.Team{
 		ID: "team-amend", Name: "修订团队", LeadID: "lead", Policy: team.DefaultPolicy(),
-		Members: []team.TeamMember{{ID: "lead", SessionID: "sess-team-1", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+		Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 	}
 	if err := e.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -2811,7 +2781,7 @@ func TestTeamsRunDecision(t *testing.T) {
 	env := newTeamTestEnv(t, "queued", true)
 	teamRow := &team.Team{
 		ID: "team-decision", Name: "提问团队", LeadID: "lead", Policy: team.DefaultPolicy(),
-		Members: []team.TeamMember{{ID: "lead", SessionID: env.sessionID, AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
+		Members: []team.TeamMember{{ID: "lead", AgentKind: "kimi", Role: team.RoleLead, Enabled: true}},
 	}
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -2965,7 +2935,7 @@ func responseText(t *testing.T, value any) string {
 // TestTeamsRunQuestionsProjection questions 端点与 pendingQuestions 投影
 // （§5.4）：快照直出、空表空数组、404、meta 只带计数不带文本。
 func TestTeamsRunQuestionsProjection(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"提问投影","mode":"single"}`)
 	env.forceRunUpdate(t, runID, func(run *team.Run) {
@@ -3044,7 +3014,7 @@ func TestTeamsRunQuestionsProjection(t *testing.T) {
 // TestTeamsRunCreateAutoPlan autoPlan 透传（§5.1/§10.2：plan 为空才允许 Lead
 // 产生 team-actions）：无 plan 键或空数组 → autoPlan=true；显式计划 → 不带。
 func TestTeamsRunCreateAutoPlan(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	// 无 plan：autoPlan=true。
 	detail := env.runDetail(t, teamID, env.createRun(t, teamID, `{"goal":"自动规划","mode":"single"}`))
@@ -3074,7 +3044,7 @@ func TestTeamsRunCreateAutoPlan(t *testing.T) {
 // autoPlan=true（「让 Lead 再规划一轮」拿得到 team-actions 解析）；显式
 // 计划的修订 → 不带 autoPlan 键。
 func TestTeamsRunAmendAutoPlan(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	parentID := env.createRun(t, teamID, `{"goal":"原始目标","mode":"single"}`)
 
@@ -3112,7 +3082,7 @@ func TestTeamsRunAmendAutoPlan(t *testing.T) {
 // TestTeamsRunAmendSupersedesParkedParent 显式「创建修订 Run」接替停靠中的父 Run：
 // 父 Run 收尾为 stopped，不再永驻 waiting_input 挡住删除团队、换主控与定时。
 func TestTeamsRunAmendSupersedesParkedParent(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	now := time.Now()
 	parent := &team.Run{ID: "parked-parent", TeamID: teamID, Goal: "原始目标", Mode: team.ModeSingle,
@@ -3230,7 +3200,8 @@ func filterTeamDispatchRows[T any](rows []T, typeOf func(T) string) []T {
 // TestTeamsPhase3EventStreamChanges 七类新事件经 changes 增量下发（Ingest
 // 无事件类型白名单）且 payload 有界（§10.3）。
 func TestTeamsPhase3EventStreamChanges(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"事件流","mode":"single"}`)
 	// 游标锚：reset 页取当前 epoch/sequence。
@@ -3316,7 +3287,7 @@ func TestTeamsPhase3EventStreamSSE(t *testing.T) {
 	env.server.LocalHosts[hostPort] = true
 	defer api.Close()
 
-	teamResponse := featureRequest(env.server, env.token, env.csrf, http.MethodPost, "/api/teams",
+	teamResponse := env.request(http.MethodPost, "/api/teams",
 		`{"name":"SSE 阶段三","members":[{"id":"lead","sessionId":"`+env.sessionID+`","role":"lead"}],"leadId":"lead"}`)
 	var teamRow struct {
 		ID string `json:"id"`
@@ -3400,7 +3371,7 @@ func authorizedSSEGet(t *testing.T, env *teamTestEnv, baseURL, hostPort, target 
 // detail.pendingActions 是 Lead 动作与拒绝原因的唯一展示源（run 级事件在
 // 前端 applyEvent 早退不留 payload），三态与字段全量直出。
 func TestTeamsRunPendingActionsProjection(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"动作预览","mode":"single"}`)
 	env.forceRunUpdate(t, runID, func(run *team.Run) {
@@ -3814,13 +3785,13 @@ func TestTeamsRunStatsEndpoint(t *testing.T) {
 // apiContract（id/label/status/memberIds/agentKinds/dependsOn/runCount/
 // resultHead/truncated——agentKinds 必带，web 成员徽标依赖）。
 func TestTeamsRunGraphEndpoint(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	// 成员表补两成员供 agentKinds 解析（seedRunTeam 只有 lead）。
 	teamRow := env.store.Team(teamID)
 	teamRow.Members = append(teamRow.Members,
-		team.TeamMember{ID: "dev", SessionID: "sess-team-2", AgentKind: "zcode", Role: team.RoleMember, Enabled: true},
-		team.TeamMember{ID: "rev", SessionID: "sess-team-3", AgentKind: "claude", Role: team.RoleReviewer, Enabled: true})
+		team.TeamMember{ID: "dev", AgentKind: "zcode", Role: team.RoleMember, Enabled: true},
+		team.TeamMember{ID: "rev", AgentKind: "claude", Role: team.RoleReviewer, Enabled: true})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
 	}
@@ -3933,7 +3904,7 @@ func TestTeamsRunDetailInstructionsHead(t *testing.T) {
 // budgetCeiling/paused 状态值域）经 Run 全字段 MarshalJSON 自动带出——
 // 投影零手写、测试断言防回归。
 func TestTeamsRunDetailStage4Fields(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := "run-detail-stage41"
 	env.seedStage4Run(t, teamID, runID, func(run *team.Run) {
@@ -3967,7 +3938,8 @@ func TestTeamsRunDetailStage4Fields(t *testing.T) {
 // schedule 不进 meta；阶段四只扩 status 值域，不新增键——meta 逐键变更触发
 // 前端整页重渲染契约）。对照 phase2/3 键集逐键断言相等。
 func TestTeamsRunMetaStage4NoNewKeys(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 建团要创建 Lead 控制会话，需要可用的 Agent。
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"meta 键集","mode":"single"}`)
 	metaKeys := func(run map[string]any) []string {
@@ -4005,7 +3977,8 @@ func TestTeamsRunMetaStage4NoNewKeys(t *testing.T) {
 // run_budget_resumed）经 OnEvent→TeamFeedRegistry.Ingest 自动入流（无白
 // 名单），照七类新事件先例断言 changes 增量可见且 payload 有界。
 func TestTeamsStage4EventStreamChanges(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	// 根任务要在 Lead 控制会话里规划，需要可用的 Agent（否则派发失败事件混入增量页）。
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"新事件","mode":"single"}`)
 	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/runs/"+runID+"/changes?after=-1", "")
@@ -4132,8 +4105,8 @@ func TestTeamRunLoopProjection(t *testing.T) {
 	teamRow := &team.Team{
 		ID: "team-echo", Name: "回音团队", LeadID: "lead",
 		Members: []team.TeamMember{
-			{ID: "lead", Name: "主控", SessionID: "s1", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
-			{ID: "dev", Name: "开发", SessionID: "s2", AgentKind: "codex", Role: team.RoleMember, Enabled: true},
+			{ID: "lead", Name: "主控", AgentKind: "kimi", Role: team.RoleLead, Enabled: true},
+			{ID: "dev", Name: "开发", AgentKind: "codex", Role: team.RoleMember, Enabled: true},
 		},
 	}
 	run := &team.Run{
@@ -4212,7 +4185,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 // 都携带闭环四要素（currentOwner 可缺——没有活动任务时不虚构），Dashboard
 // 列表不逐行拉 Run Detail。
 func TestTeamsRunListCarriesLoopProjection(t *testing.T) {
-	env := newTeamTestEnv(t, "queued", false)
+	env := newTeamTestEnv(t, "queued", true)
 	teamID := env.seedRunTeam(t)
 	runID := env.createRun(t, teamID, `{"goal":"投影校验","mode":"single"}`)
 	response := env.request(http.MethodGet, "/api/teams/"+teamID+"/runs", "")

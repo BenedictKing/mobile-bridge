@@ -73,8 +73,11 @@ func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int
 	if member := memberOf(team, task.MemberID); member != nil && member.Name != "" {
 		name = member.Name
 	}
-	if memberBusy[taskLeaseKey(&task)] {
-		return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("成员 %s 正在执行其他任务，空闲后自动派发任务 %s", name, task.ID)}
+	if memberBusy[taskLeaseKey(run, &task)] {
+		if isLeadControlTask(&task) {
+			return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("Lead 控制会话正在处理其他回合，空闲后自动派发任务 %s", task.ID)}
+		}
+		return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("%s 的这条工作线正在执行上一个任务，完成后自动派发任务 %s", name, task.ID)}
 	}
 	if TakesWriteLock(&task) {
 		if locks != nil && locks.teamBlocked(run.TeamID) {
@@ -82,7 +85,7 @@ func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int
 		}
 		cwd, resolved := cwdByTask[task.ID]
 		if !resolved {
-			return DispatchBlock{DispatchBlockCwdUnresolved, fmt.Sprintf("无法解析成员 %s 的工作目录，写任务 %s 不能加锁派发：请检查成员会话是否仍存在", name, task.ID)}
+			return DispatchBlock{DispatchBlockCwdUnresolved, fmt.Sprintf("团队缺少项目目录，写任务 %s 不能加锁派发：请检查团队的项目空间", task.ID)}
 		}
 		if locks != nil && cwd != "" {
 			if holder := locks.Holder(cwd); holder != "" {

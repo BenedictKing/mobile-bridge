@@ -1,8 +1,8 @@
 package httpd
 
 // teams_lead_context.go 实现团队主控（Lead）会话的上下文管理入口：
-// POST /api/teams/:teamId/lead-context。只动 Lead 一人的绑定，其他成员、
-// 角色、Run 历史与原会话本体一概不动。
+// POST /api/teams/:teamId/lead-context。只动团队的 Lead 控制会话
+// （Team.LeadSessionID），成员能力档、Run 历史与原会话本体一概不动。
 //
 //	action=new    ——创建空白主控会话并换绑（懒物化 Agent 异步预热）；
 //	action=rebind ——把网关转录压缩（同 Agent migrate）产出的新会话换绑为主控。
@@ -108,21 +108,13 @@ func (h *handler) handleTeamLeadContext(teamID string) {
 			return
 		}
 	}
-	kind, _ := h.server.teamMemberKind(targetID)
-	// rebind（网关压缩）同样继承旧主控设置；/new 的继承在创建点完成。
-	if action == "rebind" && kind != "" {
-		if manager := h.server.acpAgentSet()[kind]; manager != nil {
-			h.inheritSessionSettings(manager, expected, manager.Get(targetID))
+	// rebind（网关压缩）的新会话按 Lead 能力档补设置；/new 在创建点已应用。
+	if action == "rebind" {
+		if err := h.server.applyProfileSettings(teamLeadMember(fresh), targetID); err != nil {
+			log.Printf("team %s 压缩后的主控会话设置未同步: %v", fresh.ID, err)
 		}
 	}
-	for i := range fresh.Members {
-		if fresh.Members[i].ID != fresh.LeadID {
-			continue
-		}
-		fresh.Members[i].SessionID = targetID
-		fresh.Members[i].AgentKind = kind
-		break
-	}
+	fresh.LeadSessionID = targetID
 	fresh.UpdatedAt = time.Now()
 	if saveErr := h.server.TeamStore.SaveTeam(fresh); saveErr != nil {
 		h.failTeamStoreError(saveErr)
@@ -176,79 +168,29 @@ func (h *handler) leadContextGuard(teamRow *team.Team, expectedSessionID string)
 	return nil
 }
 
-// createLeadSession 为 /new 创建空白主控会话：同 Agent、团队项目目录，懒物化
-// Agent 异步预热（与成员恢复同一预热通道）。Creations 账本按请求 id 去重：
-// 重试（含响应丢失后的重放）不会创建第二个会话，也不重跑静止校验——上次
-// 换绑可能已成功，收敛由调用方的幂等分支完成。返回可绑定的会话 id。
+// createLeadSession 为 /new 创建空白主控会话：按 Lead 能力档（Agent、模型、
+// 推理强度）在团队项目目录创建。Creations 账本按请求 id 去重：重试（含响应
+// 丢失后的重放）不会创建第二个会话，也不重跑静止校验——上次换绑可能已成功，
+// 收敛由调用方的幂等分支完成。返回可绑定的会话 id。
 func (h *handler) createLeadSession(teamRow *team.Team, expectedSessionID, requestID string) (string, error) {
-	kind, ok := h.server.teamMemberKind(expectedSessionID)
-	if !ok {
-		return "", &teamInputError{http.StatusConflict, "当前主控会话不可用，请刷新后重试"}
-	}
-	manager := h.server.acpAgentSet()[kind]
-	if manager == nil {
-		return "", &teamInputError{http.StatusConflict, "Agent " + kind + " 未配置"}
-	}
-	title := "团队主控 · " + teamRow.Name
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	projectKey := "team:" + teamRow.ID
-	ledger := h.server.Creations
-	if ledger != nil {
-		if entry := ledger.lookup(requestID); entry != nil {
-			if entry.Agent != kind || entry.Project != projectKey || entry.Title != title {
-				return "", &teamInputError{http.StatusBadRequest, "同一创建请求不能用于不同内容"}
-			}
-			if entry.ID == "" {
-				return "", &teamInputError{http.StatusConflict, "上次创建结果尚不确定，请先刷新聊天列表后重试"}
-			}
-			return entry.ID, nil
+	replay := h.server.Creations != nil && h.server.Creations.lookup(requestID) != nil
+	if !replay {
+		if guardErr := h.leadContextGuard(teamRow, expectedSessionID); guardErr != nil {
+			return "", guardErr
 		}
 	}
-	if guardErr := h.leadContextGuard(teamRow, expectedSessionID); guardErr != nil {
-		return "", guardErr
-	}
-	cwd := h.teamProjectCwd(teamRow)
-	if cwd == "" {
-		cwd = (teamSessionResolver{server: h.server}).Cwd(expectedSessionID)
-	}
-	if cwd == "" {
-		return "", &teamInputError{http.StatusConflict, "无法确定团队项目目录，请稍后重试"}
-	}
-	if ledger != nil {
-		entry, claimed, claimErr := ledger.begin(requestID, &creationEntry{Agent: kind, Project: projectKey,
-			Title: title, Host: "local", At: ledger.now(), State: "creating"})
-		if claimErr != nil {
-			return "", &teamInputError{http.StatusServiceUnavailable, claimErr.Error()}
+	id, status, err := h.server.createLeadControlSession(teamRow, requestID)
+	if err != nil {
+		log.Printf("主控新会话创建失败（team=%s）: %v", teamRow.ID, err)
+		if status == 0 {
+			status = http.StatusConflict
 		}
-		if !claimed {
-			if entry.Agent != kind || entry.Project != projectKey || entry.Title != title {
-				return "", &teamInputError{http.StatusBadRequest, "同一创建请求不能用于不同内容"}
-			}
-			if entry.ID == "" {
-				return "", &teamInputError{http.StatusConflict, "上次创建结果尚不确定，请先刷新聊天列表后重试"}
-			}
-			return entry.ID, nil
-		}
+		return "", &teamInputError{status, err.Error()}
 	}
-	session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
-	if createErr != nil {
-		log.Printf("主控新会话创建失败（team=%s）: %v", teamRow.ID, createErr)
-		return "", &teamInputError{http.StatusConflict, createErr.Error()}
-	}
-	if ledger != nil {
-		if err := ledger.complete(requestID, session.ID); err != nil {
-			return "", &teamInputError{http.StatusServiceUnavailable, err.Error()}
-		}
-	}
-	warmupMemberSession(manager, session)
-	h.inheritSessionSettings(manager, expectedSessionID, session)
-	return session.ID, nil
+	return id, nil
 }
 
-// inheritSessionSettings 把源会话的模型与推理强度应用到新会话：团队主控换绑
-// 与普通会话 /new 共用；
+// inheritSessionSettings 把源会话的模型与推理强度应用到新会话（普通会话 /new）；
 // 不应把用户选过的设置悄悄重置回 Agent 默认。尽力而为——旧会话不在线（拿
 // 不到当前设置）或新会话拒绝该设置时只记日志，绝不阻断换绑；settings 的
 // effort 词表是网关侧词汇（UpdateSettings 经 EffortMap 映射），View 里存的
@@ -276,17 +218,18 @@ func (h *handler) inheritSessionSettings(manager *acpruntime.Manager, oldSession
 	}
 }
 
-// validateLeadRebind 校验 rebind 的目标会话：属于本网关的 ACP 会话、未被其他
-// 成员占用、项目团队还必须仍在同一项目目录（引用失效保留记录，不静默改派）。
+// validateLeadRebind 校验 rebind 的目标会话：属于本网关的 ACP 会话、与 Lead
+// 能力档同一 Agent、项目团队还必须仍在同一项目目录（不静默改派）。
 func (h *handler) validateLeadRebind(teamRow *team.Team, sessionID string) error {
 	if !teamIDPattern.MatchString(sessionID) {
 		return errors.New("目标会话标识无效")
 	}
-	if holder := teamSessionHolder(teamRow, sessionID); holder != "" {
-		return fmt.Errorf("会话已被成员 %s 绑定，一个会话同一时间只能属于一个成员", holder)
+	kind, ok := h.server.teamMemberKind(sessionID)
+	if !ok || kind == "codex" {
+		return errors.New("主控会话仅支持 ACP Agent 会话")
 	}
-	if kind, ok := h.server.teamMemberKind(sessionID); !ok || kind == "codex" {
-		return errors.New("阶段一 Team 成员仅支持 ACP Agent 会话，请从会话列表选择")
+	if lead := teamLeadMember(teamRow); lead == nil || lead.AgentKind != kind {
+		return fmt.Errorf("目标会话的 Agent（%s）与主控能力档不一致", kind)
 	}
 	if teamRow.Project != "" {
 		if projectErr := h.validateTeamSessionProject(teamRow.Project, sessionID); projectErr != nil {

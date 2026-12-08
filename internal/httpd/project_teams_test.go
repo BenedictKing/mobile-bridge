@@ -23,10 +23,11 @@ func TestDefaultTeamEnsureIsIdempotent(t *testing.T) {
 		ProjectCwd        string `json:"projectCwd"`
 		DefaultForProject bool   `json:"defaultForProject"`
 		LeadID            string `json:"leadId"`
+		LeadSessionID     string `json:"leadSessionId"`
 		Created           bool   `json:"created"`
 		Members           []struct {
-			ID        string `json:"id"`
-			SessionID string `json:"sessionId"`
+			ID    string `json:"id"`
+			Agent string `json:"agentKind"`
 		} `json:"members"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
@@ -35,9 +36,13 @@ func TestDefaultTeamEnsureIsIdempotent(t *testing.T) {
 	if created.ID == "" || created.Project != project || created.ProjectCwd != env.dataDir || !created.DefaultForProject || !created.Created || created.LeadID == "" || len(created.Members) == 0 {
 		t.Fatalf("默认团队投影不正确: %+v", created)
 	}
+	// 成员是能力档（只带 Agent，不绑定会话）；团队唯一的长期会话是 Lead 控制会话。
+	if created.LeadSessionID == "" {
+		t.Fatalf("默认团队应带 Lead 控制会话: %+v", created)
+	}
 	for _, member := range created.Members {
-		if member.SessionID == "" {
-			t.Fatalf("默认团队成员缺少专用会话: %+v", member)
+		if member.Agent != "kimi" {
+			t.Fatalf("默认团队成员应是 kimi 能力档: %+v", member)
 		}
 	}
 

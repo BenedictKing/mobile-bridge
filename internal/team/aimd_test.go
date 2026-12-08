@@ -338,20 +338,16 @@ func withModel(model string) func(view *acpview.View) {
 	}
 }
 
-func TestProviderBucketKeyDegradation(t *testing.T) {
-	member := &TeamMember{ID: "lead", SessionID: "s-lead", AgentKind: "kimi"}
-	if key := ProviderBucketKey(member, nil); key != "kimi:" {
-		t.Fatalf("会话不可达应降级 kind 级: %q", key)
+func TestProviderBucketKeyFromProfile(t *testing.T) {
+	member := &TeamMember{ID: "lead", AgentKind: "kimi"}
+	if key := ProviderBucketKey(member); key != "kimi:" {
+		t.Fatalf("能力档未指定模型应聚到 kind 级默认桶: %q", key)
 	}
-	plain := newFakeSession("s-lead", "/tmp/lead")
-	if key := ProviderBucketKey(member, plain); key != "kimi:" {
-		t.Fatalf("无 model 的会话应降级 kind 级: %q", key)
+	member.Model = "glm-5.3"
+	if key := ProviderBucketKey(member); key != "kimi:glm-5.3" {
+		t.Fatalf("能力档指定模型应聚到 kind:model 桶: %q", key)
 	}
-	withSlot := newFakeSession("s-lead", "/tmp/lead", withModel("glm-5.3"))
-	if key := ProviderBucketKey(member, withSlot); key != "kimi:glm-5.3" {
-		t.Fatalf("有 latestModel 应聚到 kind:model 桶: %q", key)
-	}
-	if key := ProviderBucketKey(nil, withSlot); key != "" {
+	if key := ProviderBucketKey(nil); key != "" {
 		t.Fatalf("无成员应返回空键: %q", key)
 	}
 }

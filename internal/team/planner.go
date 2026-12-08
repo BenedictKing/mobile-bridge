@@ -427,6 +427,14 @@ func ParsePlan(team *Team, goal string, mode string, collect string, raw []PlanT
 		task.InputHash = InputHashFor(&task, policyDigest, "")
 		tasks = append(tasks, task)
 	}
+	// Run 内续用（docs/team-member-profiles-design.md §4）：依赖同能力档任务的后续
+	// 任务沿用其工作线。拓扑序保证被依赖的任务先于后续任务出现。
+	planRun := &Run{Tasks: tasks}
+	for i := range tasks {
+		if thread := inheritDependencyThread(planRun, team, &tasks[i]); thread != "" {
+			tasks[i].ExecutionThreadID = thread
+		}
+	}
 	if err := validatePlanPhaseGate(team, tasks); err != nil {
 		return nil, err
 	}

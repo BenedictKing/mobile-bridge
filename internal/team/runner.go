@@ -60,8 +60,8 @@ type Service struct {
 	journal       *Journal
 	queue         QueueAdapter
 	resolver      SessionResolver
-	// ExecutionSessions creates the Lead's Run-scoped worker sessions. Nil keeps
-	// the legacy member binding for non-production/test adapters.
+	// ExecutionSessions 为工作线创建会话（能力档成员不绑定会话）。Nil 时只有
+	// Lead 控制任务能派发，其余任务确定性失败。
 	ExecutionSessions ExecutionSessionProvisioner
 	locks             *LockRegistry
 	// claimMu/sessionClaims 是执行会话续用的进程内认领（continuity.go）：
@@ -158,6 +158,9 @@ type Service struct {
 	// Team 级 inFlight——同 Team 多 Run 并发时在途合计不超过
 	// policy.MaxParallelTasks。纯内存，重启即空（与 pendingDispatch 同存亡）。
 	teamPending map[string]int
+	// MaxLiveSessions 是网关所有团队同时在途任务（≈在用会话）的总上限，
+	// 防止 20 路并行叠加多个团队时进程/内存失控；≤0 不限。由网关启动时注入。
+	MaxLiveSessions int
 	// teamMemberPending 是各 Run 派发窗口（投递池→快照落 dispatching 之间）
 	// 占用的成员计数（teamID→memberID→n，s.mu 保护）：跨 Run 成员 lease 的
 	// 窗口期记账，与 teamPending 同点登记、同点对称释放。
@@ -512,6 +515,9 @@ func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect st
 		if task.Review != nil {
 			payload["review"] = *task.Review
 		}
+		if task.ExecutionThreadID != "" {
+			payload["executionThreadId"] = task.ExecutionThreadID // Run 内续用的工作线
+		}
 		if len(task.ReviewOf) > 0 {
 			// reviewOf（阶段 5）：审查绑定随创建事实入账，供 journal 重建。
 			payload["reviewOf"] = append([]string(nil), task.ReviewOf...)
@@ -644,15 +650,7 @@ func (s *Service) reserveRecoveryWriteBarriersLocked(state *runState, run *Run) 
 		if state.taskCwds[task.ID] != "" || state.teamWriteReservations[task.ID] != "" {
 			continue
 		}
-		cwd := ""
-		if task.WorkspaceMode == WorkspaceIsolatedWorktree {
-			if s.Workspaces != nil {
-				cwd, _ = s.Workspaces.Resolve(task.WorkspaceID)
-			}
-		} else {
-			sessionID := taskProviderSessionID(run, task, memberOf(team, task.MemberID))
-			cwd = s.resolver.Cwd(sessionID)
-		}
+		cwd := s.writeLockCwd(team, run, task)
 		lockID := taskLockKey(run.ID, task.ID)
 		if cwd == "" {
 			s.locks.reserve(writeScope{teamID: run.TeamID}, lockID)
@@ -662,6 +660,24 @@ func (s *Service) reserveRecoveryWriteBarriersLocked(state *runState, run *Run) 
 			state.taskCwds[task.ID] = cwd
 		}
 	}
+}
+
+// writeLockCwd 返回任务写锁的键（与 resolveCandidateCwds 同口径）：隔离工作区
+// 任务用 worktree 路径（注册表解析不到时取工作线会话的 cwd），共享工作区任务
+// 用团队项目目录。
+func (s *Service) writeLockCwd(team *Team, run *Run, task *Task) string {
+	if task.WorkspaceMode == WorkspaceIsolatedWorktree {
+		if s.Workspaces != nil {
+			if path, err := s.Workspaces.Resolve(task.WorkspaceID); err == nil && path != "" {
+				return path
+			}
+		}
+		return s.resolver.Cwd(taskProviderSessionID(team, run, task))
+	}
+	if team != nil {
+		return team.ProjectCwd
+	}
+	return ""
 }
 
 // loopCurrent 报告 generation 是否仍是存活的一代。
@@ -881,12 +897,9 @@ func (s *Service) resolveCandidateCwds(runID string) map[string]string {
 		if !TakesWriteLock(task) {
 			continue
 		}
-		member := memberOf(team, task.MemberID)
-		if member == nil {
-			continue
-		}
-		if cwd := s.resolver.Cwd(member.SessionID); cwd != "" {
-			cwdByTask[task.ID] = cwd
+		// 共享工作区写任务的锁键是团队项目目录（工作线会话都开在这里）。
+		if memberOf(team, task.MemberID) != nil && team.ProjectCwd != "" {
+			cwdByTask[task.ID] = team.ProjectCwd
 		}
 	}
 	return cwdByTask
@@ -942,51 +955,8 @@ func (s *Service) passActions(state *runState) {
 	// ValidateActions 的批级校验保证，这里容错（解析不到不重排）。
 	batchKeys, _ := validateActionBatchKeys(team, run, proposed)
 	sortActionsByBatchDependencies(runnable, batchKeys)
-	pre := &actionPrefetch{sessionLive: map[string]bool{}, teamInFlight: -1}
-	pre.facts = s.actionFacts(state.runID)
-	// ① 锁外预取（慢 I/O）：目标成员会话可达性（delegate/request_context 用
-	// member，summarize 用 Lead）。journal 已有终局事实的（崩溃窗口）无需预取。
-	for i := range runnable {
-		action := &runnable[i]
-		if pre.facts != nil {
-			if _, settled := pre.facts.settled[action.ActionKey]; settled {
-				continue
-			}
-		}
-		memberID := action.Member
-		if action.Type == ActionTypeSummarize {
-			memberID = team.LeadID
-		}
-		if memberID == "" {
-			continue
-		}
-		if _, resolved := pre.sessionLive[memberID]; resolved {
-			continue
-		}
-		member := memberOf(team, memberID)
-		if member == nil {
-			continue // 不存在的成员由 ValidateExecutable 给出可解释拒绝。
-		}
-		known, session, _ := s.resolver.Resolve(member.SessionID)
-		switch {
-		case session != nil:
-			pre.sessionLive[memberID] = true
-		case !known:
-			// 会话不属于任何 ACP Agent（已删除/从未接入）：绑定真失效，
-			// 落 sessionLive=false（§5.2 拒绝项，一次性可解释拒绝）。
-			pre.sessionLive[memberID] = false
-		default:
-			// 归属明确但当前打不开——openACP 的瞬态
-			// 或环境性失败（agent 冷启超时/被桌面端持有/CwdFor 暂空）：不算
-			// 绑定失效，不落键（键缺省＝跳过该项判定），动作保持 proposed，
-			// 由后续循环与派发/转发路径兜底重试——与 executeDispatch 对同类
-			// Resolve 失败仅降级 AIMD 桶键、任务照常入队的语义对齐。
-		}
-	}
-	// ② 团队级在途（锁外：本函数此刻不持有任何 state.mu；teamInFlight 会短暂
-	// 持有其他 Run 的 state.mu，持锁调用会锁序倒置）。
-	pre.teamInFlight = s.teamInFlight(team.ID)
-	// ③ 逐动作执行/收敛/拒绝。
+	pre := &actionPrefetch{facts: s.actionFacts(state.runID)}
+	// 逐动作执行/收敛/拒绝。能力档不绑定会话，无需预取成员会话可达性。
 	for i := range runnable {
 		s.executeAction(state, team, policy, &runnable[i], pre, batchKeys)
 	}
@@ -1055,6 +1025,9 @@ func (s *Service) executePlannedAction(state *runState, team *Team, policy TeamP
 			}
 			if task.Review != nil {
 				payload["review"] = *task.Review
+			}
+			if task.ExecutionThreadID != "" {
+				payload["executionThreadId"] = task.ExecutionThreadID // Run 内续用的工作线
 			}
 			addWorkflowTaskPayload(payload, &task)
 			addTaskScopePayload(payload, &task)
@@ -1227,18 +1200,18 @@ func findProposedActionIndex(run *Run, actionKey string) int {
 
 // memberBusyOf 返回本 Run 当前在途任务占用的成员集（快照 dispatching/running
 // + 派发池在途 pendingDispatch——与 passDispatch 的 inFlight 记账同口径，
-// §5.2 成员单活动任务）。
+// 同一工作线单活动任务）。
 func memberBusyOf(run *Run, pendingDispatch map[string]bool) map[string]bool {
 	busy := map[string]bool{}
 	for i := range run.Tasks {
 		switch run.Tasks[i].Status {
 		case TaskDispatching, TaskRunning:
-			busy[taskLeaseKey(&run.Tasks[i])] = true
+			busy[taskLeaseKey(run, &run.Tasks[i])] = true
 		}
 	}
 	for taskID := range pendingDispatch {
 		if task := findTaskIn(run, taskID); task != nil {
-			busy[taskLeaseKey(task)] = true
+			busy[taskLeaseKey(run, task)] = true
 		}
 	}
 	return busy
@@ -1292,13 +1265,50 @@ func (s *Service) actionFacts(runID string) *actionJournalFacts {
 	return facts
 }
 
-// teamInFlight 统计团队级在途任务数（§6.3 层 1 的 Team 级口径，§5.2「超过
-// 并发数」拒绝与 passDispatch 派发护栏共用的同一口径）：全部 Run 快照的
-// dispatching/running 任务 + teamPending（各 Run 派发池在途窗口）。锁外调用
-// 即可——只读快照与 s.mu 计数，绝不触碰任何 Run 的 state.mu。
-func (s *Service) teamInFlight(teamID string) int {
+// pendingLeaseKey 是派发窗口计数键：能力档 + 工作线占位键，同一张表既判定
+// 工作线占用，又统计能力档的在途数。
+func pendingLeaseKey(memberID, lease string) string { return memberID + "\x00" + lease }
+
+func splitPendingLeaseKey(key string) (memberID, lease string) {
+	memberID, lease, _ = strings.Cut(key, "\x00")
+	return memberID, lease
+}
+
+// sessionQuotaGate 返回派发选择的名额判定（调用方持有 s.mu）：能力档在途数
+// 达到 member.MaxSessions，或网关所有团队在途数达到 MaxLiveSessions 时拒绝；
+// 第二个返回值描述最近一次拒绝的原因，供派发阻塞诊断。
+func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (func(*Task) bool, *DispatchBlock) {
+	block := &DispatchBlock{}
+	live := -1
+	if s.MaxLiveSessions > 0 {
+		live = s.liveTaskCountLocked()
+	}
+	return func(task *Task) bool {
+		if live >= 0 && live >= s.MaxLiveSessions {
+			*block = DispatchBlock{DispatchBlockCapacity, fmt.Sprintf("网关同时在用的团队会话已达上限 %d 个，其他任务收尾后自动派发", s.MaxLiveSessions)}
+			return false
+		}
+		if member := memberOf(team, task.MemberID); member != nil && member.MaxSessions > 0 && profileInFlight[member.ID] >= member.MaxSessions {
+			name := member.Name
+			if name == "" {
+				name = member.ID
+			}
+			*block = DispatchBlock{DispatchBlockCapacity, fmt.Sprintf("能力档 %s 同时在途已达上限 %d 个，空出名额后自动派发任务 %s", name, member.MaxSessions, task.ID)}
+			return false
+		}
+		profileInFlight[task.MemberID]++
+		if live >= 0 {
+			live++
+		}
+		return true
+	}, block
+}
+
+// liveTaskCountLocked 统计网关所有团队的在途任务数（快照 dispatching/running
+// + 各团队派发窗口）。调用方持有 s.mu。
+func (s *Service) liveTaskCountLocked() int {
 	count := 0
-	for _, run := range s.store.RunsByTeam(teamID) {
+	for _, run := range s.store.Runs() {
 		if terminalRun(run.Status) {
 			continue
 		}
@@ -1308,13 +1318,13 @@ func (s *Service) teamInFlight(teamID string) int {
 			}
 		}
 	}
-	s.mu.Lock()
-	count += s.teamPending[teamID]
-	s.mu.Unlock()
+	for _, pending := range s.teamPending {
+		count += pending
+	}
 	return count
 }
 
-// teamMemberPendingDelta 对称调整团队派发窗口的成员占用计数（s.mu 保护）；
+// teamMemberPendingDelta 对称调整团队派发窗口的工作线占用计数（s.mu 保护）；
 // 归零删除键防长期运行下无限增长（teamPendingDelta 同款纪律）。
 func (s *Service) teamMemberPendingDelta(teamID, memberID string, delta int) {
 	if memberID == "" {
@@ -1421,7 +1431,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	// 记账，防重复选中）。
 	for taskID := range state.pendingDispatch {
 		if task := findTaskIn(run, taskID); task != nil {
-			memberBusy[taskLeaseKey(task)] = true
+			memberBusy[taskLeaseKey(run, task)] = true
 		}
 	}
 	// Team 级并发护栏（评审遗留②）：inFlight 从「本 Run 快照 + 本 Run 派发
@@ -1434,16 +1444,19 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	// 临界区与它们的登记/清除互斥，读数不会漏（快照先落、计数后减，计数只
 	// 可能短暂偏大，绝不偏小）。
 	//
-	// 成员 lease 与活动 Run 准入（阶段 3，§5）在同一临界区扩展：
-	//   - 成员互斥升级为 Team 级口径——兄弟 Run 的 dispatching/running 任务
-	//     与各 Run 派发窗口（teamMemberPending）占用的成员一律视为忙，
-	//     跨 Run 同一成员最多一个在途任务；
+	// 工作线 lease、能力档名额与活动 Run 准入在同一临界区扩展：
+	//   - 工作线互斥为 Team 级口径——兄弟 Run 的 dispatching/running 任务
+	//     与各 Run 派发窗口（teamMemberPending）占用的工作线一律视为忙
+	//     （Lead 控制会话跨 Run 共用，因而跨 Run 串行）；
+	//   - 能力档上限（member.MaxSessions）与网关总上限（MaxLiveSessions）
+	//     经 sessionQuotaGate 判定，超出的任务保持 planned 排队；
 	//   - 活跃 Run（有在途任务的非终态 Run）超过 MaxActiveRuns 时，未激活
 	//     的 Run 本轮不派发（planned 保持，槽位随在飞收尾轮转释放，不抢占）。
 	s.mu.Lock()
 	inFlight := 0
 	activeRuns := 0
 	selfActive := false
+	profileInFlight := map[string]int{} // 能力档 → Team 级在途数（含派发窗口）
 	for _, sibling := range s.store.RunsByTeam(run.TeamID) {
 		if terminalRun(sibling.Status) {
 			continue
@@ -1452,7 +1465,8 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		for i := range sibling.Tasks {
 			if sibling.Tasks[i].Status == TaskDispatching || sibling.Tasks[i].Status == TaskRunning {
 				inFlight++
-				memberBusy[taskLeaseKey(&sibling.Tasks[i])] = true
+				memberBusy[taskLeaseKey(sibling, &sibling.Tasks[i])] = true
+				profileInFlight[sibling.Tasks[i].MemberID]++
 				siblingInFlight = true
 			}
 		}
@@ -1480,9 +1494,11 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		s.mu.Unlock()
 		return true
 	}
-	for memberID, pending := range s.teamMemberPending[run.TeamID] {
+	for key, pending := range s.teamMemberPending[run.TeamID] {
 		if pending > 0 {
-			memberBusy[memberID] = true
+			member, lease := splitPendingLeaseKey(key)
+			memberBusy[lease] = true
+			profileInFlight[member] += pending
 		}
 	}
 	inFlight += s.teamPending[run.TeamID]
@@ -1497,10 +1513,14 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 			}
 		}
 	}
-	selected := ReadyTasks(selectionRun, policy, inFlight, memberBusy, cwdByTask, s.locks)
+	claim, quotaBlock := s.sessionQuotaGate(team, profileInFlight)
+	selected := readyTasksGated(selectionRun, policy, inFlight, memberBusy, cwdByTask, s.locks, claim)
 	state.dispatchBlock = DispatchBlock{}
 	if len(selected) == 0 && !selfActive {
 		state.dispatchBlock = diagnoseDispatchBlock(selectionRun, team, policy, inFlight, memberBusy, cwdByTask, s.locks)
+		if state.dispatchBlock.Code == "" && quotaBlock.Code != "" {
+			state.dispatchBlock = *quotaBlock
+		}
 	}
 	// 预算余量封顶（§9）：闸门判定用的是已落账计数，本批选择还要扣掉
 	// 派发窗口在途（pendingDispatch，尚未落账的记账窗口）——否则同批
@@ -1518,7 +1538,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		s.teamPending[run.TeamID]++
 		memberID := ""
 		if task := findTaskIn(run, taskID); task != nil {
-			memberID = taskLeaseKey(task)
+			memberID = pendingLeaseKey(task.MemberID, taskLeaseKey(run, task))
 			members := s.teamMemberPending[run.TeamID]
 			if members == nil {
 				members = map[string]int{}
@@ -1687,85 +1707,86 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		return
 	}
 	if !member.Enabled {
-		s.stopTaskBlocked(state, runID, taskID, OutcomeMemberDisabled, "成员已下线，请重新上线或换绑其他 Agent 后继续")
+		s.stopTaskBlocked(state, runID, taskID, OutcomeMemberDisabled, "成员已下线，请在团队设置中重新上线后继续")
 		return
 	}
-	providerSessionID := member.SessionID
-	if a := swarmReviewArtifact(run, task.ID); a != nil {
-		if s.ExecutionSessions == nil || s.SwarmRunner == nil {
+	// (1.5) 供应商桶准入（§6.3，docs/team-member-profiles-design.md §5）：桶键取
+	// 能力档的 kind:model，先准入再建会话——被拒（冷却/满窗）=本轮暂缓，任务
+	// 保持 planned，不会留下空闲会话。预留制（aimd.go）：Admit 通过即占一个
+	// 名额，本 worker 的每条出口路径必须把它转记为 watcher 在途（OnDispatch）
+	// 或归还（Abandon，见下方 defer）。
+	bucketKey := ""
+	aimdReserved := false
+	if s.AIMD != nil {
+		bucketKey = ProviderBucketKey(member)
+		s.AIMD.Touch(bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
+		if !s.AIMD.Admit(bucketKey) {
+			return
+		}
+		aimdReserved = bucketKey != "" // Admit 对空键/未登记桶不预留
+	}
+	defer func() {
+		// 预留收尾兜底：正常路径已在步骤⑥转记（aimdReserved=false），只有
+		// 中途退出（建会话失败/绑定失败/记账失败/暂缓/入队失败/取消窗口/spawn
+		// 跳过）会走到这里。
+		if aimdReserved {
+			s.AIMD.Abandon(bucketKey)
+		}
+	}()
+	// (1.6) 会话选择（§4）：Lead 控制任务用团队控制会话；独立审查用产物目录的
+	// 专用会话；其余任务按工作线续用、迁移或新建会话。
+	leadControl := isLeadControlTask(task)
+	providerSessionID := ""
+	continuity := sessionContinuity{}
+	sessionKey := ""
+	executionCwd := ""
+	artifact := swarmReviewArtifact(run, task.ID)
+	switch {
+	case leadControl:
+		if providerSessionID = team.LeadSessionID; providerSessionID == "" {
+			s.failDispatch(state, runID, taskID, "团队缺少 Lead 控制会话，请在团队设置中重置主控会话")
+			return
+		}
+	case s.ExecutionSessions == nil:
+		s.failDispatch(state, runID, taskID, "网关未装配工作线会话能力，任务无法派发")
+		return
+	case artifact != nil:
+		if s.SwarmRunner == nil {
 			s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "独立审查能力未就绪")
 			return
 		}
-		artifact, err := s.SwarmRunner.LoadArtifact(context.Background(), a.ID)
+		loaded, err := s.SwarmRunner.LoadArtifact(context.Background(), artifact.ID)
 		if err != nil {
 			s.failDispatch(state, runID, taskID, err.Error())
 			return
 		}
-		providerSessionID, err = s.ExecutionSessions.EnsureExecutionSession(teamID, runID+"-"+a.ID, member, artifact.Directory)
-		if err != nil {
+		sessionKey, executionCwd = runID+"-"+artifact.ID, loaded.Directory
+		if providerSessionID, err = s.ExecutionSessions.EnsureExecutionSession(teamID, sessionKey, member, executionCwd); err != nil {
 			s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, err.Error())
 			return
 		}
-		cwd = artifact.Directory
-	}
-	if task.IssueClassificationOnly && s.ExecutionSessions == nil {
-		s.failDispatch(state, runID, taskID, "历史归类要求独立 Lead 执行会话，但网关未装配执行会话端口")
-		return
-	}
-	if task.WorkflowID != "" && s.ExecutionSessions == nil {
-		s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "workflow 需要独立执行会话能力，当前网关未装配")
-		return
-	}
-	// 自动 worktree 供给（auto_worktree.go）：Lead 声明 workspaceId:"auto" 的
-	// 写任务在此创建/找回独立工作区，再走独立执行会话。注册表未登记即待供给；
-	// 用户手工键未注册仍是后面的确定性失败。创建幂等由端口保证，失败按确定
-	// 性错误落账，绝不盲目重建或退回共享工作区。
-	autoWorkspace := IsAutoWorkspaceTask(task)
-	autoOwner := ""
-	if autoWorkspace {
-		autoOwner = autoWorkspaceOwnerID(run, task)
-	}
-	if autoOwner == task.ID {
-		provisioner, ok := s.Workspaces.(WorkspaceProvisioner)
-		if !ok || s.ExecutionSessions == nil {
-			s.failDispatch(state, runID, taskID, "自动 worktree 需要工作区供给与独立执行会话能力，当前网关未装配")
-			return
+		cwd = executionCwd
+	default:
+		// 自动 worktree 供给（auto_worktree.go）：Lead 声明 workspaceId:"auto" 的
+		// 写任务在此创建/找回独立工作区。创建幂等由端口保证，失败按确定性错误
+		// 落账，绝不盲目重建或退回共享工作区。
+		if IsAutoWorkspaceTask(task) && autoWorkspaceOwnerID(run, task) == task.ID {
+			provisioner, ok := s.Workspaces.(WorkspaceProvisioner)
+			if !ok {
+				s.failDispatch(state, runID, taskID, "自动 worktree 需要工作区供给能力，当前网关未装配")
+				return
+			}
+			if team.ProjectCwd == "" {
+				s.failDispatch(state, runID, taskID, "无法确定自动 worktree 的主工作区目录")
+				return
+			}
+			if _, err := provisioner.Provision(run, task, team.ProjectCwd); err != nil {
+				s.failDispatch(state, runID, taskID, "自动 worktree 创建失败："+err.Error())
+				return
+			}
+			cwd = ""
 		}
-		baseCwd := team.ProjectCwd
-		if baseCwd == "" {
-			baseCwd = s.resolver.Cwd(member.SessionID)
-		}
-		if baseCwd == "" {
-			s.failDispatch(state, runID, taskID, "无法确定自动 worktree 的主工作区目录")
-			return
-		}
-		if _, err := provisioner.Provision(run, task, baseCwd); err != nil {
-			s.failDispatch(state, runID, taskID, "自动 worktree 创建失败："+err.Error())
-			return
-		}
-		cwd = ""
-	}
-	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "" || IsScoutTask(task)) && s.ExecutionSessions != nil
-	continuity := sessionContinuity{}
-	if autoWorkspace {
-		independentExecution = true
-	}
-	if swarmReviewArtifact(run, task.ID) != nil {
-		independentExecution = false
-	}
-	if run.Swarm != nil && swarmWorker(team, task) {
-		if s.ExecutionSessions == nil {
-			s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "Swarm 写任务需要专用执行会话能力")
-			return
-		}
-		independentExecution = true
-	}
-	if independentExecution {
-		if s.ExecutionSessions == nil {
-			s.failDispatch(state, runID, taskID, "独立执行会话能力未就绪")
-			return
-		}
-		executionCwd := cwd
+		executionCwd = cwd
 		if task.WorkspaceMode == WorkspaceIsolatedWorktree {
 			if s.Workspaces == nil {
 				s.failDispatch(state, runID, taskID, ErrWorkspacesUnavailable.Error())
@@ -1782,110 +1803,71 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			executionCwd = s.scoutCwd(team, run, task) // 侦察在主任务的项目目录里进行
 		}
 		if executionCwd == "" {
-			executionCwd = s.resolver.Cwd(member.SessionID)
+			executionCwd = team.ProjectCwd
 		}
 		if executionCwd == "" {
-			s.failDispatch(state, runID, taskID, "无法确定 Lead 执行会话的项目目录")
+			s.failDispatch(state, runID, taskID, "无法确定任务的项目目录：团队缺少项目空间")
 			return
 		}
-		// 会话连续性（continuity.go）：线程已续用旧会话时重派沿用绑定；本 Run
-		// 首派先找上一轮同成员的执行会话，按其状态决定续用、迁移或新建。
-		if bound := findThreadIn(run, executionThreadIDForTask(task)); bound != nil && bound.ResumedFromRunID != "" {
-			providerSessionID = bound.ProviderSessionID
-		} else if bound == nil {
-			continuity = s.planSessionContinuity(team, run, task, member, executionCwd, time.Now())
-			// 新建会话去做写任务时先侦察（scout.go）：主任务本轮不派发，等侦察结束。
-			if scout := s.scoutCandidate(team, run, task, continuity); scout != nil && s.insertScoutTask(state, run, task, scout) {
-				return
-			}
+		threadID := executionThreadIDForTask(task)
+		sessionKey = runID + "/" + threadID
+		if bound := findThreadIn(run, threadID); bound != nil && bound.ProviderSessionID != "" {
+			providerSessionID = bound.ProviderSessionID // 重派/同工作线后续任务沿用会话
+			break
 		}
-		var createErr error
-		provisionRunID := run.ID
-		if task.WorkflowID != "" {
-			provisionRunID += "-workflow-" + task.WorkflowID
-		}
-		if run.Swarm != nil && swarmWorker(team, task) || IsScoutTask(task) {
-			provisionRunID += "-" + task.ID
-		}
-		if autoWorkspace {
-			// 每个自动 worktree 一个独立执行会话（同一成员多个隔离任务不串 cwd）。
-			provisionRunID += "-" + autoOwner
+		// 会话连续性（continuity.go）：本 Run 首派先找上一轮同能力档的会话，按其
+		// 状态决定续用、迁移或新建；新建会话去做写任务时先侦察（scout.go）。
+		continuity = s.planSessionContinuity(team, run, task, member, executionCwd, time.Now())
+		if scout := s.scoutCandidate(team, run, task, continuity); scout != nil && s.insertScoutTask(state, run, task, scout) {
+			return
 		}
 		if continuity.resumed() {
 			providerSessionID = continuity.SessionID
-		} else if bound := findThreadIn(run, executionThreadIDForTask(task)); bound == nil || bound.ResumedFromRunID == "" {
-			providerSessionID, createErr = s.ExecutionSessions.EnsureExecutionSession(team.ID, provisionRunID, member, executionCwd)
+			break
 		}
-		if createErr != nil {
+		var err error
+		if providerSessionID, err = s.ExecutionSessions.EnsureExecutionSession(teamID, sessionKey, member, executionCwd); err != nil {
 			if run.Swarm != nil {
-				s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "独立执行会话未就绪，需要核查："+createErr.Error())
+				s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "工作线会话未就绪，需要核查："+err.Error())
 				return
 			}
-			s.failDispatch(state, runID, taskID, fmt.Sprintf("创建 Lead 执行会话失败：%v", createErr))
+			s.failDispatch(state, runID, taskID, fmt.Sprintf("创建工作线会话失败：%v", err))
 			return
 		}
 	}
 	_, session, resolveErr := s.resolver.Resolve(providerSessionID)
-	recoveredMemberSession := false
-	if sessionRecreationNeeded(resolveErr) && !independentExecution && swarmReviewArtifact(run, task.ID) == nil {
-		if err := s.recoverMissingMemberSession(team, member, cwd); err != nil {
-			s.failDispatch(state, runID, taskID, err.Error())
+	if sessionRecreationNeeded(resolveErr) {
+		if leadControl {
+			s.failDispatch(state, runID, taskID, fmt.Sprintf("Lead 控制会话已无法恢复，请在团队设置中重置主控会话：%v", resolveErr))
 			return
 		}
-		providerSessionID = member.SessionID
-		recoveredMemberSession = true
-		_, session, _ = s.resolver.Resolve(providerSessionID)
+		// 工作线会话被后端清理：换一个新会话（键带上旧会话 ID，幂等且不与旧
+		// 会话冲突），冷启动交接包由下方 coldSession 判定补发。
+		replacement, err := s.ExecutionSessions.EnsureExecutionSession(teamID, sessionKey+"#"+providerSessionID, member, executionCwd)
+		if err != nil {
+			s.failDispatch(state, runID, taskID, fmt.Sprintf("工作线会话已失效且无法新建：%v", err))
+			return
+		}
+		providerSessionID, continuity = replacement, sessionContinuity{}
+		_, session, resolveErr = s.resolver.Resolve(providerSessionID)
 	}
-	if independentExecution && sessionRecreationNeeded(resolveErr) {
-		s.failDispatch(state, runID, taskID, fmt.Sprintf("Lead 执行会话无法恢复，请检查该 Run 的执行聊天后重试：%v", resolveErr))
-		return
-	}
-	if (independentExecution || swarmReviewArtifact(run, task.ID) != nil) && session == nil {
-		reason := "Agent 未返回 Lead 执行会话"
+	// 工作线会话刚由网关创建或续用，必须可达；Lead 控制会话允许暂时打不开
+	// （冷启动/被桌面端持有），由既有队列 worker 负责打开后派发。
+	if session == nil && !leadControl {
+		reason := "Agent 未返回会话"
 		if resolveErr != nil {
 			reason = resolveErr.Error()
 		}
-		s.failDispatch(state, runID, taskID, "Lead 执行会话暂不可用："+reason)
+		s.failDispatch(state, runID, taskID, "任务会话暂不可用："+reason)
 		return
 	}
 	if cwd == "" {
 		cwd = s.resolver.Cwd(providerSessionID)
 	}
-	// (2) 锁外慢 I/O：AIMD 桶准入（§6.3）+ 测试注入缝。桶键按会话快照的
-	// latestModel 聚桶，解析不到降级 kind 级（防误聚桶）；Touch 登记该
-	// Team 的 MaxProviderConcurrency/MinParallelTasks 为桶的 ceiling/floor
-	// （跨 Team 取 max/min）。准入被拒（冷却/满窗）=本轮暂缓：任务保持
-	// planned，下轮重新决策，registry 不主动唤醒（aimd.go Admit 注释）。
-	// 预留制（aimd.go）：Admit 通过即占一个名额，本 worker 的每条出口路径
-	// 必须把它转记为 watcher 在途（OnDispatch）或归还（Abandon）——准入与
-	// 派发收尾之间隔着记账写盘与入队，只读检查会让多个并发 worker 全部
-	// 通过后在途数超过窗口（限流后 window=1 时尤甚）。
-	bucketKey := ""
-	aimdReserved := false
-	if s.AIMD != nil || s.Admission != nil {
-		if s.AIMD != nil {
-			bucketKey = ProviderBucketKey(member, session)
-			s.AIMD.Touch(bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
-			if !s.AIMD.Admit(bucketKey) {
-				return
-			}
-			if bucketKey != "" {
-				aimdReserved = true // Admit 对空键/未登记桶不预留
-			}
-		}
-		// 注入缝仅在有会话时生效（准入是限流缝，不是放行前提）。
-		if s.Admission != nil && session != nil && !s.Admission.Admit(task, member, session) {
-			return
-		}
+	// (2) 测试注入的准入缝（DispatchAdmission）：携带已解析的会话（缺会话时不生效）。
+	if s.Admission != nil && session != nil && !s.Admission.Admit(task, member, session) {
+		return
 	}
-	defer func() {
-		// 预留收尾兜底：正常路径已在步骤⑥转记（aimdReserved=false），只有
-		// 中途退出（绑定失败/记账失败/暂缓/入队失败/取消窗口/spawn 跳过）
-		// 会走到这里。
-		if aimdReserved {
-			s.AIMD.Abandon(bucketKey)
-		}
-	}()
 	// (2.5) isolated 工作区绑定（§6.4，锁外 I/O：注册表读取 + rev-parse）：
 	// 注册表缺失/会话 cwd 不在 worktree/基线读取失败都是确定性失败
 	// （failDispatch 落 task failed），绝不 spawn 新会话、绝不静默搁置；
@@ -1950,12 +1932,12 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			}
 		}
 	}
-	// 冷启动会话（新建执行会话或恢复重建的成员会话）补交接包：线程已绑定同一
+	// 冷启动会话（新建或换新的工作线会话）补交接包：线程已绑定同一
 	// 会话说明不是首派，不重复注入；审查/顾问保持独立判断，不接收前情结论。
 	// 续用旧会话只补增量简报；迁移在交接包后附旧会话的压缩转录。
 	handoff := ""
-	coldSession := recoveredMemberSession
-	if independentExecution && swarmReviewArtifact(run, task.ID) == nil {
+	coldSession := false
+	if !leadControl && artifact == nil {
 		thread := findThreadIn(run, executionThreadIDForTask(task))
 		coldSession = thread == nil || thread.ProviderSessionID != providerSessionID
 	}
@@ -1972,7 +1954,7 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		handoff += scoutBrief.text
 	}
 	state.mu.Lock()
-	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff,
+	dispatch, err := s.accountDispatchLocked(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff,
 		dispatchExtras{handoff: handoff, continuity: continuity, scout: scoutBrief}, providerSessionID)
 	if err == nil && dispatch != nil {
 		s.teamPendingDelta(teamID, -1)
@@ -2068,7 +2050,7 @@ func (s *Service) applyCollectLocked(state *runState, run *Run, team *Team, poli
 				continue
 			}
 			targets = append(targets, cancelTarget{
-				sessionID:    taskProviderSessionID(fresh, task, member),
+				sessionID:    taskProviderSessionID(team, fresh, task),
 				submissionID: task.SubmissionID,
 				sentText:     s.sentTextFor(fresh, task, policy),
 			})
@@ -2122,7 +2104,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 			}
 			adoptions = append(adoptions, isolatedAdoption{
 				task:      *task.Clone(),
-				sessionID: taskProviderSessionID(run, task, member),
+				sessionID: taskProviderSessionID(team, run, task),
 			})
 			continue
 		}
@@ -2133,8 +2115,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 		// 已持同 cwd 锁（重启前就并发的既成事实），同样留痕跳过。
 		if TakesWriteLock(task) {
 			if _, held := state.taskCwds[task.ID]; !held {
-				sessionID := taskProviderSessionID(run, task, member)
-				if cwd := s.resolver.Cwd(sessionID); cwd != "" {
+				if cwd := s.writeLockCwd(team, run, task); cwd != "" {
 					if s.locks.Acquire(cwd, taskLockKey(run.ID, task.ID)) {
 						state.taskCwds[task.ID] = cwd
 					} else {
@@ -2142,8 +2123,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 							run.ID, task.ID, cwd, s.locks.Holder(cwd))
 					}
 				} else {
-					log.Printf("team run %s 收养 exclusive 任务 %s 时无法解析会话 %s 的 cwd，写锁未登记",
-						run.ID, task.ID, sessionID)
+					log.Printf("team run %s 收养 exclusive 任务 %s 时无法确定工作目录，写锁未登记", run.ID, task.ID)
 				}
 			}
 		}
@@ -2155,7 +2135,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 		// 误落 outcome_unknown。空串（旧账本迁移窗口）才确定性重算。
 		s.spawnWatcherLocked(state, &taskDispatch{
 			taskID:       task.ID,
-			sessionID:    taskProviderSessionID(run, task, member),
+			sessionID:    taskProviderSessionID(team, run, task),
 			threadID:     task.ExecutionThreadID,
 			submissionID: task.SubmissionID,
 			sentText:     s.sentTextFor(run, task, policy),
@@ -2727,7 +2707,7 @@ func (s *Service) expireRun(state *runState) (finished, dwellPass bool) {
 					continue
 				}
 				targets = append(targets, cancelTarget{
-					sessionID:    taskProviderSessionID(fresh, task, member),
+					sessionID:    taskProviderSessionID(team, fresh, task),
 					submissionID: task.SubmissionID,
 					sentText:     s.sentTextFor(fresh, task, policy),
 				})
@@ -4044,7 +4024,7 @@ func (s *Service) cancel(runID string, expectedVersion *uint64) (*Run, error) {
 					continue
 				}
 				targets = append(targets, cancelTarget{
-					sessionID:    taskProviderSessionID(fresh, task, member),
+					sessionID:    taskProviderSessionID(team, fresh, task),
 					submissionID: task.SubmissionID,
 					sentText:     s.sentTextFor(fresh, task, policy),
 				})

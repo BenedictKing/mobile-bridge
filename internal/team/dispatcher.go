@@ -8,7 +8,6 @@ package team
 // team-logic（planner/scheduler/reducer/recovery），本文件只做顺序与 I/O。
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -37,13 +36,15 @@ func TaskSubmissionID(teamID, runID, taskID string, attempt int) string {
 		[]byte("mobile-bridge:"+TaskIdempotencyKey(teamID, runID, taskID, attempt))).String()
 }
 
-// ExecutionThreadIDFor 生成成员在 Run 内的执行线程 ID（阶段一契约：一个
-// Run + Member 默认一条线程）。确定性派生保证 journal 重建与重派幂等；
-// memberID 在 Team 内唯一，故线程 ID 在 Run 内唯一。
+// ExecutionThreadIDFor 生成成员的默认线程 ID（仅作 ExecutionThreadIDForContext
+// 的兜底；任务线程以 executionThreadIDForTask 为准）。
 func ExecutionThreadIDFor(memberID string) string {
 	return "th_" + memberID
 }
 
+// executionThreadIDForTask 返回任务的工作线：显式线程（返工/追问/workflow/
+// 同档后续任务沿用来源线程）优先；Lead 控制任务共用控制线程；其余任务各开
+// 一条工作线，同一能力档的多个任务因此可以并行，各自一个会话。
 func executionThreadIDForTask(task *Task) string {
 	if task == nil {
 		return ""
@@ -51,27 +52,36 @@ func executionThreadIDForTask(task *Task) string {
 	if task.ExecutionThreadID != "" {
 		return task.ExecutionThreadID
 	}
-	id := ExecutionThreadIDForContext(task.MemberID, task.ExecutionContext)
-	if IsAutoWorkspaceTask(task) {
-		return id + "_" + task.WorkspaceID
+	if task.ExecutionContext == ExecutionContextLeadControl {
+		return ExecutionThreadIDForContext(task.MemberID, task.ExecutionContext)
 	}
-	return id
+	return "th_" + task.MemberID + "_" + task.ID
 }
 
-func taskProviderSessionID(run *Run, task *Task, member *TeamMember) string {
-	if task != nil && task.DispatchSessionID != "" && task.Status != TaskReady && task.Status != TaskPlanned {
-		return task.DispatchSessionID
-	}
-	if member == nil {
+// isLeadControlTask 报告任务是否在 Lead 控制会话（Team.LeadSessionID）中执行。
+func isLeadControlTask(task *Task) bool {
+	return task != nil && task.ExecutionContext == ExecutionContextLeadControl
+}
+
+// taskProviderSessionID 返回任务当前绑定的会话：已派发的派发会话 → 工作线
+// 绑定 → Lead 控制任务的团队控制会话。尚未派发的普通任务返回空（会话由
+// executeDispatch 按工作线续用或新建）。
+func taskProviderSessionID(team *Team, run *Run, task *Task) string {
+	if task == nil {
 		return ""
 	}
-	threadID := executionThreadIDForTask(task)
+	if task.DispatchSessionID != "" && task.Status != TaskReady && task.Status != TaskPlanned {
+		return task.DispatchSessionID
+	}
 	if run != nil {
-		if thread := findThreadIn(run, threadID); thread != nil && thread.ProviderSessionID != "" {
+		if thread := findThreadIn(run, executionThreadIDForTask(task)); thread != nil && thread.ProviderSessionID != "" {
 			return thread.ProviderSessionID
 		}
 	}
-	return member.SessionID
+	if isLeadControlTask(task) && team != nil {
+		return team.LeadSessionID
+	}
+	return ""
 }
 
 // taskDispatch 是一次成功派发的产物（watcher 的输入）。bucketKey 是该次
@@ -108,18 +118,10 @@ type workspaceBinding struct {
 // （锁外 I/O：注册表读取 + git rev-parse；调用方绝不持有 state.mu）：
 //
 //  1. 注册表解析失败（端口未装配/未注册）→ 确定性失败；
-//  2. 成员会话 cwd 与 worktree 路径经 filepath.Clean 后全等——会话开在别的
-//     目录时空 cwd/不相等路径同样失败，绝不 spawn 新会话（§6.4：worktree
-//     任务要求成员会话已开在 worktree 中）；
+//  2. 工作线会话 cwd 与 worktree 路径经 filepath.Clean 后全等（会话由
+//     executeDispatch 在 worktree 中创建；不等即绑定错乱，确定性失败）；
 //  3. 首派（Task.BaseRevision 为空）读取当前 HEAD 作为基线，读取失败同样
 //     确定性失败；重派（重试/resume 重臂）沿用既有基线。
-func (s *Service) resolveWorkspaceBinding(task *Task, member *TeamMember) (*workspaceBinding, error) {
-	if member == nil {
-		return nil, errors.New("任务成员不存在")
-	}
-	return s.resolveWorkspaceBindingForSession(task, member, member.SessionID)
-}
-
 func (s *Service) resolveWorkspaceBindingForSession(task *Task, member *TeamMember, sessionID string) (*workspaceBinding, error) {
 	if s.Workspaces == nil {
 		return nil, ErrWorkspacesUnavailable
@@ -129,7 +131,7 @@ func (s *Service) resolveWorkspaceBindingForSession(task *Task, member *TeamMemb
 		return nil, fmt.Errorf("工作区不存在：%s（%v）", task.WorkspaceID, err)
 	}
 	if cwd := s.resolver.Cwd(sessionID); filepath.Clean(cwd) != filepath.Clean(path) {
-		return nil, fmt.Errorf("成员会话工作区与任务工作区不一致，请把会话开在 worktree 中（%s）", path)
+		return nil, fmt.Errorf("工作线会话的工作区与任务工作区不一致（%s）", path)
 	}
 	base := task.BaseRevision
 	if base == "" {
@@ -146,48 +148,6 @@ func (s *Service) resolveWorkspaceBindingForSession(task *Task, member *TeamMemb
 // （AIMD 冷却窗口语义）。实现不得长时间阻塞（在派发池工作体内执行）。
 type DispatchAdmission interface {
 	Admit(task *Task, member *TeamMember, session Session) bool
-}
-
-// submitTaskLocked 是同步派发的兼容入口（旧单测直驱；生产路径经团队派发池
-// 的 executeDispatch 异步执行：cwd 锁外解析 → 记账 → 入队）。调用方持有
-// state.mu。返回 (nil, nil)=本轮暂缓；(nil, err)=确定性失败。
-func (s *Service) submitTaskLocked(state *runState, team *Team, run *Run, taskID string) (*taskDispatch, error) {
-	task := findTaskIn(run, taskID)
-	if task == nil {
-		return nil, fmt.Errorf("任务不存在：%s", taskID)
-	}
-	member := memberOf(team, task.MemberID)
-	if member == nil {
-		return nil, fmt.Errorf("任务 %s 引用的成员不存在：%s", taskID, task.MemberID)
-	}
-	cwd := ""
-	var binding *workspaceBinding
-	if task.WorkspaceMode == WorkspaceIsolatedWorktree {
-		// isolated：注册表/基线校验 + 写锁键改用 worktree 路径（§6.4）。
-		// 此兼容入口在锁内做 I/O 仅供旧单测直驱；生产路径经 executeDispatch
-		// 在锁外完成同一校验。
-		var bindErr error
-		binding, bindErr = s.resolveWorkspaceBinding(task, member)
-		if bindErr != nil || binding == nil {
-			return nil, bindErr
-		}
-		cwd = binding.path
-	} else if TakesWriteLock(task) {
-		cwd = s.resolver.Cwd(member.SessionID)
-	}
-	dispatch, err := s.accountDispatchLocked(state, team, run, taskID, cwd, binding)
-	if err != nil || dispatch == nil {
-		return nil, err
-	}
-	// 入队（外部副作用）：mode=queue，绝不立即派发。duplicate=true 是既有
-	// 账本的幂等重入（崩溃恢复重放同 id 同内容），无二次副作用。
-	status, _, err := s.queue.Enqueue(dispatch.sessionID, dispatch.submissionID, dispatch.sentText, task.Attachments...)
-	if err != nil {
-		// 账本确定性拒绝（内容超限/同 id 不同内容）。任务文本不可变，正常
-		// 路径不会走到这里；出现即为对账冲突，任务确定性失败、绝不重发。
-		return nil, fmt.Errorf("任务 %s 入队失败（账本状态 %s）: %w", taskID, status, err)
-	}
-	return dispatch, nil
 }
 
 // accountDispatchLocked 是派发的记账体（§3.1 原则 4 的先记账后发送，调用方
@@ -208,25 +168,6 @@ func (s *Service) submitTaskLocked(state *runState, team *Team, run *Run, taskID
 // 是确定性失败（内容超限等），调用方应把任务落 failed。入队（queue.Enqueue）
 // 由调用方在锁外执行——绝不在这里直接调 dispatchSubmission，派发时机完全
 // 属于既有队列。
-func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding) (*taskDispatch, error) {
-	task := findTaskIn(run, taskID)
-	member := (*TeamMember)(nil)
-	if task != nil {
-		member = memberOf(team, task.MemberID)
-	}
-	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, "", "", "", dispatchExtras{}, taskProviderSessionID(run, task, member))
-}
-
-func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string) (*taskDispatch, error) {
-	task := findTaskIn(run, taskID)
-	member := (*TeamMember)(nil)
-	if task != nil {
-		member = memberOf(team, task.MemberID)
-	}
-	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding,
-		leadBriefing, reviewHead, reviewDiff, dispatchExtras{}, taskProviderSessionID(run, task, member))
-}
-
 // dispatchExtras 是首派附带的上下文经济性输入：handoff 是交接包/续用简报/
 // 迁移转录的合成文本（冻结进 SentText），continuity 是会话连续性决策。
 type dispatchExtras struct {
@@ -235,7 +176,7 @@ type dispatchExtras struct {
 	scout      scoutBriefing
 }
 
-func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string, extras dispatchExtras, providerSessionID string) (*taskDispatch, error) {
+func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string, extras dispatchExtras, providerSessionID string) (*taskDispatch, error) {
 	task := findTaskIn(run, taskID)
 	if task == nil {
 		return nil, fmt.Errorf("任务不存在：%s", taskID)
@@ -248,7 +189,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		return nil, fmt.Errorf("任务 %s 引用的成员不存在：%s", taskID, task.MemberID)
 	}
 	if providerSessionID == "" {
-		providerSessionID = member.SessionID
+		return nil, fmt.Errorf("任务 %s 没有可派发的会话", taskID)
 	}
 
 	// ① 上下文与 Lead 简报合成 + 账本硬上限预检（planner 按 rune 预留余量，
@@ -328,7 +269,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 			current.ReviewPaths = reviewTouchedPaths(fresh, current)
 		}
 		// 执行线程绑定（阶段一契约）：成员在本 Run 的首派创建线程并落
-		// thread_bound 事实，线程事件先于派发事件落账；成员绑定会话被恢复
+		// thread_bound 事实，线程事件先于派发事件落账；工作线会话被换新
 		// 流程改写（session_recovery.go）后重派按新会话重落绑定。run 级事件
 		// 不带 taskId 键（provider_throttled 同款约定），来源任务用 sourceTaskId。
 		threadID := executionThreadIDForTask(current)
@@ -515,7 +456,7 @@ func composeTaskDispatchMessageWithHandoff(team *Team, run *Run, task *Task, pol
 		message = assignedTaskHeader + "\n" + dispatchPrompt
 	}
 	// 交接包优先级最低：在依赖上下文定稿后才拼入（不挤占其预算），超出账本
-	// 字节上限时只收缩交接包；其余超限仍由 accountDispatchLockedWithBriefingSession
+	// 字节上限时只收缩交接包；其余超限仍由 accountDispatchLocked
 	// 兜底报错。分类与汇总任务不接收前情。
 	if task.IssueClassificationOnly || task.Reduction {
 		handoff = ""
@@ -626,7 +567,7 @@ func matchSubmissionTurn(session Session, snapshot *jsoncompat.Object, sentText 
 
 // matchTurn 在会话快照中按 sentText 全文匹配本任务的 turn（acpview
 // BeginTurn 把完整 prompt 文本存为 turn 的 userMessage，view.go:150-160）。
-// 同一文本出现多个 turn 时取最新一个：成员单活动任务语义下，后派发的任务
+// 同一文本出现多个 turn 时取最新一个：同一工作线单活动任务语义下，后派发的任务
 // 才会出现重复文本，取最新避免错认成历史回合。
 func matchTurn(snapshot *jsoncompat.Object, sentText string) *jsoncompat.Object {
 	if snapshot == nil {

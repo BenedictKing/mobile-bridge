@@ -92,6 +92,8 @@ type Server struct {
 	ACPGoals         *acpgoal.Store
 	Plans            *planstore.Store
 	Hidden           *hiddenSessions
+	// agentModels 按 Agent 缓存模型目录（团队能力档设置用，team_profiles.go）。
+	agentModels      *agentModelCache
 	HiddenProjects   *hiddenProjects
 	Forks            *forkLedger
 	WebFS            fs.FS
@@ -194,7 +196,7 @@ type Server struct {
 }
 
 func New(authenticator *auth.Auth, webFS fs.FS, port int, instanceID string) *Server {
-	server := &Server{Auth: authenticator, WebFS: webFS, Port: port, InstanceID: instanceID,
+	server := &Server{Auth: authenticator, WebFS: webFS, Port: port, InstanceID: instanceID, agentModels: &agentModelCache{},
 		streamsClosed: make(chan struct{}),
 		LocalHosts: map[string]bool{"127.0.0.1:" + strconv.Itoa(port): true,
 			"localhost:" + strconv.Itoa(port): true},
@@ -986,6 +988,11 @@ func (h *handler) handleMethod(write bool) {
 			return
 		}
 		h.handlePool(true)
+	case !write && agentModelsRoute(path) != "":
+		if h.session(write) == nil {
+			return
+		}
+		h.handleAgentModels(agentModelsRoute(path))
 	case path == "/api/teams" || strings.HasPrefix(path, "/api/teams/"):
 		// Team 编排（§10）：PATCH/DELETE 是 web/team.js 契约使用的真实 HTTP
 		// 方法，写判定与 CSRF 校验按「非 GET 即写」在 case 内重算（挂载点
@@ -1349,13 +1356,14 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 	// 桌面项目归属同时服务 codex 行（显式归属优先）与 ACP 行（按根目录
 	// 匹配），两边的 groupKey 由同一份状态解析，保证同目录合组。
 	projects := readLocalProjects(h.server.CodexHome)
+	teamWork := h.server.Creations.teamWorkSessionIDs() // 团队工作线会话只从任务卡进入
 	if h.server.Store != nil && (agent == "" || agent == "codex") {
 		rows, err := h.server.Store.List(text, 100+offset, 0, archived)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			if id, _ := row.MustGet("id").(string); h.server.hiddenSession(id) {
+			if id, _ := row.MustGet("id").(string); h.server.hiddenSession(id) || teamWork[id] {
 				continue
 			}
 			if _, ok := row.Get("host"); !ok {
@@ -1411,7 +1419,7 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 					// protocol text; clean before search filtering and the 未命名聊天 fallback.
 					title = textutil.CleanTitle(title)
 					cwd, _ := row.MustGet("cwd").(string)
-					if id == "" || h.server.hiddenSession(id) || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
+					if id == "" || h.server.hiddenSession(id) || teamWork[id] || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
 						continue
 					}
 					if title == "" {

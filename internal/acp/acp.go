@@ -89,9 +89,12 @@ type Process struct {
 	pending map[string]chan Delivery
 	nextID  int
 	closed  bool
-	writeMu sync.Mutex
-	done    chan struct{}
-	finish  sync.Once
+	// finished is set under mu in the same step finishUnavailable reads
+	// OnClose, so SetOnClose can tell whether it missed the callback.
+	finished bool
+	writeMu  sync.Mutex
+	done     chan struct{}
+	finish   sync.Once
 }
 
 // Start launches the agent process and its reader loop.
@@ -343,12 +346,27 @@ func (p *Process) discard(ident string) {
 // abandon a prompt without waiting for its answer.
 func (p *Process) Discard(ident string) { p.discard(ident) }
 
+// SetOnClose installs the close callback after Start. The reader goroutine may
+// already have observed EOF (an Agent that exits right after spawning), so the
+// assignment takes the same lock finishUnavailable reads under, and a process
+// that already finished runs the callback immediately instead of never.
+func (p *Process) SetOnClose(onClose func()) {
+	p.mu.Lock()
+	p.OnClose = onClose
+	finished := p.finished
+	p.mu.Unlock()
+	if finished && onClose != nil {
+		onClose()
+	}
+}
+
 // finishUnavailable wakes every waiter exactly once. Reader EOF and explicit
 // Close can race when an Agent exits while the gateway is shutting down.
 func (p *Process) finishUnavailable() {
 	p.finish.Do(func() {
 		p.mu.Lock()
 		p.closed = true
+		p.finished = true
 		onClose := p.OnClose
 		p.mu.Unlock()
 		p.failAll(unavailable())

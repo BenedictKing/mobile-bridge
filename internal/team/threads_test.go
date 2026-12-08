@@ -57,13 +57,23 @@ type fakeExecutionSessionProvisioner struct {
 	calls    int
 }
 
-func (p *fakeExecutionSessionProvisioner) EnsureExecutionSession(teamID, runID string, member *TeamMember, cwd string) (string, error) {
-	key := teamID + ":" + runID + ":" + member.ID
+// EnsureExecutionSession 按工作线键 "runID/th_<成员>_<任务>" 命名会话：Lead
+// 的执行工作线共用 "s-lead-execution-<runID>"（沿用旧测试的命名），其余能力档
+// 每条工作线 "s-<成员>-execution-<runID>-<任务>"。
+func (p *fakeExecutionSessionProvisioner) EnsureExecutionSession(teamID, workKey string, member *TeamMember, cwd string) (string, error) {
+	key := teamID + ":" + workKey + ":" + member.ID
 	if id := p.sessions[key]; id != "" {
 		return id, nil
 	}
 	p.calls++
-	id := "s-" + member.ID + "-execution-" + runID
+	runID, thread, _ := strings.Cut(workKey, "/")
+	suffix := ""
+	if task := strings.TrimPrefix(thread, "th_"+member.ID+"_"); task != thread && member.ID != "lead" {
+		suffix = "-" + task
+	} else if thread != "" && !strings.HasPrefix(thread, "th_"+member.ID+"_") {
+		suffix = "-" + thread // workflow 等显式工作线
+	}
+	id := "s-" + member.ID + "-execution-" + runID + suffix
 	p.sessions[key] = id
 	p.resolver.setCwd(id, cwd)
 	p.resolver.setSession(id, newFakeSession(id, cwd))
@@ -112,7 +122,8 @@ func TestLeadControlAndSelfDelegatedExecutionUseSeparateSessions(t *testing.T) {
 		t.Fatalf("派发会话=%s, want %s", delegated.threadID, executionID)
 	}
 	controlThread := findThreadIn(fresh, ExecutionThreadIDForContext("lead", ExecutionContextLeadControl))
-	executionThread := findThreadIn(fresh, ExecutionThreadIDForContext("lead", ExecutionContextLeadRun))
+	// Lead 自委派的执行任务是独立工作线（每个任务一条），不是固定的一条执行线程。
+	executionThread := findThreadIn(fresh, executionThreadIDForTask(continuityExecutionTask(fresh)))
 	if controlThread == nil || executionThread == nil || controlThread.ProviderSessionID != "s-lead" ||
 		executionThread.ProviderSessionID != executionID || controlThread.ID == executionThread.ID {
 		t.Fatalf("Lead 两种会话未隔离: control=%+v execution=%+v", controlThread, executionThread)
@@ -223,8 +234,8 @@ func nthEntry(t *testing.T, q *fakeQueue, threadID string, n int) fakeQueueEntry
 	return fakeQueueEntry{}
 }
 
-// 契约②：一个 Run + Member 默认一条线程——同成员的后续任务复用线程，
-// 不再追加 thread_bound 事实。
+// 契约②：依赖同能力档任务的后续任务续用前一条工作线（Run 内续用），不追加
+// thread_bound 事实；线程 ID 是首任务的独立工作线，而不是成员级固定线程。
 func TestExecutionThreadReusedAcrossTasksOfSameMember(t *testing.T) {
 	h := newDispatchHarness(t)
 	run := h.createRun(t, ModePipeline, []PlanTaskInput{
@@ -242,55 +253,12 @@ func TestExecutionThreadReusedAcrossTasksOfSameMember(t *testing.T) {
 		t.Fatalf("同成员的两个任务应共用一条线程: %+v", fresh.Threads)
 	}
 	for _, task := range fresh.Tasks {
-		if task.ExecutionThreadID != ExecutionThreadIDFor("dev") {
+		if want := executionThreadIDForTask(&fresh.Tasks[0]); task.ExecutionThreadID != want {
 			t.Fatalf("任务 %s 线程归属漂移: %+v", task.ID, task)
 		}
 	}
 	if bound := threadEventsFromJournal(t, h.journal)["dev"]; len(bound) != 1 {
 		t.Fatalf("同成员重派不得追加 thread_bound，实际 %d 条", len(bound))
-	}
-}
-
-// 契约③：成员绑定会话被恢复流程改写后，重派按新会话重落绑定（同 threadId
-// 的第二条 thread_bound，线程快照取最新）。
-func TestExecutionThreadRebindsAfterMemberSessionRecovery(t *testing.T) {
-	h := newDispatchHarness(t)
-	run := h.createRun(t, ModePipeline, []PlanTaskInput{
-		{ID: "t1", MemberID: "dev", Prompt: "先实现", WriteLock: TaskWriteLockNone},
-		{ID: "t2", MemberID: "dev", Prompt: "再补测试", DependsOn: []string{"t1"}, WriteLock: TaskWriteLockNone},
-	})
-	sub, text := h.waitForSubmission(t, "s-dev", "t1")
-	h.completeSubmission("s-dev", sub, text, "第一段完成。")
-
-	// 模拟 session_recovery.go 的回写：成员 dev 换绑到新会话。
-	fresh := h.store.Team(h.team.ID)
-	for i := range fresh.Members {
-		if fresh.Members[i].ID == "dev" {
-			fresh.Members[i].SessionID = "s-dev-2"
-		}
-	}
-	if err := h.store.SaveTeam(fresh); err != nil {
-		t.Fatal(err)
-	}
-	h.resolver.setCwd("s-dev-2", "/tmp/dev")
-
-	entry, ok := h.waitForEntry(t, "s-dev-2", "t2 到新会话")
-	if !ok {
-		t.Fatal("重派应进入新绑定会话")
-	}
-	h.completeSubmission("s-dev-2", entry.submissionID, entry.text, "第二段完成。")
-	waitFor(t, "run 完成", func() bool { return h.store.Run(run.ID).Status == RunCompleted })
-
-	final := h.store.Run(run.ID)
-	thread := findThreadByMember(final, "dev")
-	if thread == nil || thread.ProviderSessionID != "s-dev-2" {
-		t.Fatalf("线程应重绑到新会话 s-dev-2: %+v", thread)
-	}
-	if bound := threadEventsFromJournal(t, h.journal)["dev"]; len(bound) != 2 {
-		t.Fatalf("重绑应追加一条 thread_bound，实际 %d 条", len(bound))
-	}
-	if task := h.taskOf(run.ID, "t2"); task.ResultDetail == nil || task.ResultDetail.SessionID != "s-dev-2" {
-		t.Fatalf("t2 的结果引用应指向新会话: %+v", task.ResultDetail)
 	}
 }
 

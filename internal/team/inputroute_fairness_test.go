@@ -13,9 +13,10 @@ import (
 	"time"
 )
 
-// TestTeamMemberLeaseAcrossRuns 同一成员跨 Run 最多一个在途任务：run-b 的
-// 同成员任务派发必须晚于 run-a 在途任务的 completed 事实（事件序断言）。
-func TestTeamMemberLeaseAcrossRuns(t *testing.T) {
+// TestProfileRunsInParallelAcrossRuns 同一能力档跨 Run 并行（docs/
+// team-member-profiles-design.md §5）：run-a 与 run-b 的 dev 任务各开工作线，
+// 不必等对方完成；会话各自独立。
+func TestProfileRunsInParallelAcrossRuns(t *testing.T) {
 	h := newDispatchHarness(t)
 	runA := h.createRun(t, ModePipeline, []PlanTaskInput{
 		{ID: "a", MemberID: "dev", Prompt: "实现 A", WriteLock: TaskWriteLockNone},
@@ -23,43 +24,62 @@ func TestTeamMemberLeaseAcrossRuns(t *testing.T) {
 	runB := h.createRun(t, ModePipeline, []PlanTaskInput{
 		{ID: "b", MemberID: "dev", Prompt: "实现 B", WriteLock: TaskWriteLockNone},
 	})
-
-	// 两个 Run 的循环竞速，先到者占住成员（a 或 b 都可能先派）。lease 的
-	// 判据：首个任务在途期间 s-dev 恰有一条入账；后派任务的 task_dispatching
-	// 晚于先派任务的 task_completed（journal 事件序，确定性）。
-	waitFor(t, "首个任务入队", func() bool { return len(h.queue.entriesFor("s-dev")) >= 1 })
-	entries := h.queue.entriesFor("s-dev")
-	if len(entries) != 1 {
-		t.Fatalf("成员 lease 被绕过：两个任务同时入队: %+v", entries)
-	}
-	first := entries[0]
-	h.completeSubmission("s-dev", first.submissionID, first.text, "先派任务完成。")
-	waitFor(t, "后派任务入队", func() bool { return len(h.queue.entriesFor("s-dev")) >= 2 })
-
-	var firstCompletedAt, secondDispatchingAt uint64
-	events, err := h.journal.Replay()
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstDispatched, secondDispatched := "", ""
-	for _, event := range events {
-		taskID := payloadString(event.Payload, "taskId")
-		switch {
-		case event.Type == EventTaskDispatching && (event.RunID == runA.ID || event.RunID == runB.ID):
-			if firstDispatched == "" {
-				firstDispatched = taskID
-			} else if taskID != firstDispatched && secondDispatched == "" {
-				secondDispatched = taskID
-				secondDispatchingAt = event.Sequence
+	sessions := map[string]fakeQueueEntry{}
+	waitFor(t, "两个 Run 的同能力档任务都入队", func() bool {
+		sessions = map[string]fakeQueueEntry{}
+		for _, id := range []string{"s-dev", "s-dev-2"} {
+			if entry, ok := h.queue.firstEntry(id); ok {
+				sessions[id] = entry
 			}
-		case event.Type == EventTaskCompleted && taskID == firstDispatched:
-			firstCompletedAt = event.Sequence
+		}
+		return len(sessions) == 2
+	})
+	// 两条工作线、两个会话：彼此都不依赖对方先完成。
+	for _, run := range []*Run{runA, runB} {
+		if fresh := h.store.Run(run.ID); len(fresh.Threads) != 1 || fresh.Threads[0].MemberID != "dev" ||
+			fresh.Threads[0].ID != executionThreadIDForTask(&fresh.Tasks[0]) {
+			t.Fatalf("Run %s 应有一条 dev 工作线: %+v", run.ID, fresh.Threads)
 		}
 	}
-	if firstDispatched == "" || secondDispatched == "" || firstCompletedAt == 0 ||
-		secondDispatchingAt < firstCompletedAt {
-		t.Fatalf("跨 Run 成员 lease 违约：first=%s completed seq=%d，second=%s dispatching seq=%d",
-			firstDispatched, firstCompletedAt, secondDispatched, secondDispatchingAt)
+	ids := []string{}
+	for _, entry := range sessions {
+		ids = append(ids, entry.submissionID)
+		h.completeSubmission(entry.threadID, entry.submissionID, entry.text, "完成。")
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("两个 Run 的任务不应共用会话: %+v", sessions)
+	}
+}
+
+// TestLeadControlSessionSerializesAcrossRuns Lead 控制会话是团队唯一的长期
+// 会话：run-a 的控制回合在途时，run-b 的控制回合保持 planned，run-a 的回合
+// 完成后才派发（journal 事件序确定性）。
+func TestLeadControlSessionSerializesAcrossRuns(t *testing.T) {
+	h := newDispatchHarness(t)
+	for _, id := range []string{"run-a", "run-b"} {
+		run := &Run{ID: id, TeamID: h.team.ID, Goal: "g", Status: RunDispatching, Tasks: []Task{{
+			ID: "input", MemberID: h.team.LeadID, Prompt: "主控回合", Status: TaskPlanned, WriteLock: TaskWriteLockNone,
+			ExecutionContext: ExecutionContextLeadControl,
+		}}}
+		if err := h.store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+		h.service.RecoverRun(id)
+	}
+	first, firstText := h.waitForSubmission(t, "s-lead", "首个控制回合")
+	if entries := h.queue.entriesFor("s-lead"); len(entries) != 1 {
+		t.Fatalf("Lead 控制会话被并发使用: %+v", entries)
+	}
+	h.completeSubmission("s-lead", first, firstText, "完成。")
+	entry := nthEntry(t, h.queue, "s-lead", 2)
+	if entry.submissionID == first {
+		t.Fatalf("第二个控制回合应是新的入账: %+v", entry)
+	}
+	h.completeSubmission("s-lead", entry.submissionID, entry.text, "完成。")
+	for _, id := range []string{"run-a", "run-b"} {
+		if fresh := h.store.Run(id); fresh.Threads[0].ProviderSessionID != h.team.LeadSessionID {
+			t.Fatalf("Run %s 的控制回合应使用团队 Lead 控制会话: %+v", id, fresh.Threads)
+		}
 	}
 }
 
@@ -259,7 +279,10 @@ func TestActiveRunCapExemptsIssueClassification(t *testing.T) {
 	h.createRun(t, ModePipeline, []PlanTaskInput{
 		{ID: "a", MemberID: "dev", Prompt: "实现 A", WriteLock: TaskWriteLockNone},
 	})
-	waitFor(t, "活跃 Run 占住唯一槽位", func() bool { return len(h.queue.entriesFor("s-dev")) == 1 })
+	waitFor(t, "活跃 Run 占住唯一槽位", func() bool {
+		task := findTaskIn(h.store.Run(h.store.Runs()[0].ID), "a")
+		return task != nil && task.SubmissionID != ""
+	})
 	if _, err := h.service.CreateIssueClassificationRun(h.team, "classify-1", "归类这条消息", nil); err != nil {
 		t.Fatal(err)
 	}

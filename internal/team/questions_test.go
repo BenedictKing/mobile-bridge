@@ -85,14 +85,17 @@ func newQuestionsHarness(t *testing.T) *questionsHarness {
 		respond:  &respondRecorder{},
 	}
 	h.team = testTeam()
+	// Lead 控制会话与各能力档的首条工作线会话（与 fakeProvisioner 的命名一致）。
 	for _, member := range h.team.Members {
-		h.resolver.setSession(member.SessionID, newFakeSession(member.SessionID, "/tmp/"+member.ID))
-		h.resolver.setCwd(member.SessionID, "/tmp/"+member.ID)
+		id := "s-" + member.ID
+		h.resolver.setSession(id, newFakeSession(id, h.team.ProjectCwd))
+		h.resolver.setCwd(id, h.team.ProjectCwd)
 	}
 	if err := h.store.SaveTeam(h.team); err != nil {
 		t.Fatalf("team 保存失败: %v", err)
 	}
 	h.service = NewService(h.store, h.journal, h.queue, h.resolver)
+	h.service.ExecutionSessions = newFakeProvisioner(h.resolver)
 	h.service.respondAgent = func(session Session, requestID string, response *jsoncompat.Object) error {
 		return h.respond.record(requestID, response)
 	}
@@ -102,6 +105,16 @@ func newQuestionsHarness(t *testing.T) *questionsHarness {
 // saveQuestionRun 落快照并返回执行状态（stateFor 不启动循环）。
 func (h *questionsHarness) saveQuestionRun(t *testing.T, run *Run) *runState {
 	t.Helper()
+	// 在途任务按其工作线绑定会话（fakeProvisioner 的命名："s-<成员>"）；
+	// 显式设置过 DispatchSessionID/Threads 的任务保持原样。
+	for i := range run.Tasks {
+		task := &run.Tasks[i]
+		if !terminalTask(task.Status) && task.DispatchSessionID == "" &&
+			findThreadIn(run, executionThreadIDForTask(task)) == nil && task.MemberID != "" {
+			run.Threads = append(run.Threads, ExecutionThread{ID: executionThreadIDForTask(task),
+				MemberID: task.MemberID, ProviderSessionID: "s-" + task.MemberID, SourceTaskID: task.ID})
+		}
+	}
 	if err := h.store.SaveRun(run); err != nil {
 		t.Fatalf("run 保存失败: %v", err)
 	}

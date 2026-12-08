@@ -104,7 +104,7 @@ const (
 	// EventThreadBound 是执行线程绑定事实（阶段一执行线程契约，docs/
 	// team-overall-design.md §11）：Run 内某成员的首个任务派发前落账，
 	// payload {threadId, memberId, providerSessionId, agentKind, sourceTaskId}。
-	// 成员绑定会话被恢复流程改写（session_recovery.go）后重派按同 threadId
+	// 工作线会话失效换新后重派按同 threadId
 	// 落新绑定，重建取最新。run 级事件不带 taskId 键（provider_throttled
 	// 同款约定），来源任务用 sourceTaskId。
 	EventThreadBound = "thread_bound"
@@ -249,31 +249,42 @@ type Team struct {
 	DefaultForProject bool         `json:"defaultForProject,omitempty"`
 	Members           []TeamMember `json:"members"`
 	LeadID            string       `json:"leadId,omitempty"`
-	ReviewerID        string       `json:"reviewerId,omitempty"`
-	Policy            TeamPolicy   `json:"policy"`
-	CreatedAt         time.Time    `json:"createdAt"`
-	UpdatedAt         time.Time    `json:"updatedAt"`
-	Version           uint64       `json:"version"`
+	// LeadSessionID 是 Lead 控制会话：团队唯一的长期会话，由网关在建团、换
+	// Lead、压缩或 /new 时创建并轮换。成员本身不绑定会话（能力档）。
+	LeadSessionID string     `json:"leadSessionId,omitempty"`
+	ReviewerID    string     `json:"reviewerId,omitempty"`
+	Policy        TeamPolicy `json:"policy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	Version       uint64     `json:"version"`
 
 	extra *jsoncompat.Object
 }
 
-// TeamMember 引用一个既有会话（§4.1）。
+// TeamMember 是能力档（docs/team-member-profiles-design.md §3）：用哪种
+// Agent、哪个模型、哪档推理强度干活。成员不绑定会话；每个任务按工作线由
+// 网关开会话（同一能力档可同时开多个），模型与强度在建会话时应用。
 type TeamMember struct {
-	ID        string   `json:"id"`
-	SessionID string   `json:"sessionId"`
-	AgentKind string   `json:"agentKind"`
-	Name      string   `json:"name"`
-	Role      string   `json:"role"` // lead | member | reviewer
-	Enabled   bool     `json:"enabled"`
-	Tags      []string `json:"tags,omitempty"`
+	ID        string `json:"id"`
+	AgentKind string `json:"agentKind"`
+	// Model 为空表示 Agent 默认模型；Effort 取网关 8 档词表，空=默认。
+	Model  string   `json:"model,omitempty"`
+	Effort string   `json:"effort,omitempty"`
+	Name   string   `json:"name"`
+	Role   string   `json:"role"` // lead | member | reviewer | advisor | scout
+	Tags   []string `json:"tags,omitempty"`
+	// Note 是一句能力说明，写进 Lead 成员表供选档。
+	Note string `json:"note,omitempty"`
+	// MaxSessions 是本档同时在途会话上限；0 只受 Run/供应商/网关上限约束。
+	MaxSessions int  `json:"maxSessions,omitempty"`
+	Enabled     bool `json:"enabled"`
 }
 
-// ExecutionThread 是某个 Run 中成员的一次独立工作上下文（三层分离的中间层：
-// memberId → executionThreadId → providerSessionId）。Lead 控制对话与 Run
-// 执行对话可分别绑定线程；普通成员继续复用其团队专用会话。生命周期随 Run：
+// ExecutionThread 是某个 Run 中成员的一条工作线（三层分离的中间层：
+// memberId → executionThreadId → providerSessionId）。Lead 控制对话绑定
+// Team.LeadSessionID；其余任务各按工作线由网关开会话。生命周期随 Run：
 // 线程关闭态由 Run 终态派生（投影侧计算），不落盘，重建与运行期天然一致。
-// ProviderSessionID 是绑定快照，显式恢复/换绑后重派按新会话重落 thread_bound。
+// ProviderSessionID 是绑定快照，会话失效换新后重派按新会话重落 thread_bound。
 type ExecutionThread struct {
 	ID                string `json:"id"`
 	MemberID          string `json:"memberId"`
@@ -334,12 +345,12 @@ type TeamPolicy struct {
 // DefaultPolicy 返回 §4.2 的默认策略。
 func DefaultPolicy() TeamPolicy {
 	return TeamPolicy{
-		MaxParallelTasks:       3,
+		MaxParallelTasks:       8,
 		MinParallelTasks:       1,
-		MaxProviderConcurrency: 5,
+		MaxProviderConcurrency: 6,
 		MaxTaskRetries:         1, // §6.3：仅限流/瞬态错误的受限重试次数
 		MaxRounds:              3,
-		MaxTasksPerRun:         12,
+		MaxTasksPerRun:         40,
 		MaxContextChars:        12000,
 		MaxResultChars:         12000,
 		TaskTimeoutSecs:        1800,
@@ -400,9 +411,8 @@ type Run struct {
 	//（teamRunDetail 自动携带），绝不进 changes meta（meta 逐键变更触发整页
 	// 重渲染契约，teams.go teamRunMeta）。
 	PendingQuestions []PendingQuestion `json:"pendingQuestions,omitempty"`
-	// Threads 是本 Run 的执行线程投影（阶段一执行线程契约）：每成员至多
-	// 一条，首派时随 thread_bound 事实创建；当前绑定成员会话，专用会话
-	// 分配属后续阶段。快照四处同步纪律同 BudgetCeiling：runKnownFields /
+	// Threads 是本 Run 的工作线投影：每条工作线一个会话（同一能力档可有
+	// 多条），首派时随 thread_bound 事实创建。快照四处同步纪律同 BudgetCeiling：runKnownFields /
 	// jsonObject Set / Clone / applyJournalEventToRun。
 	Threads       []ExecutionThread `json:"threads,omitempty"`
 	VerifyCommand []string          `json:"verifyCommand,omitempty"`
@@ -524,7 +534,7 @@ type Task struct {
 	ExecutionThreadID string `json:"executionThreadId,omitempty"`
 	DispatchSessionID string `json:"dispatchSessionId,omitempty"`
 	// ExecutionContext 明确 Lead 任务属于控制聊天还是 Run 专属执行聊天。
-	// 空值保留旧快照语义：复用成员绑定会话。
+	// 空值=普通执行任务（按工作线开会话）。
 	ExecutionContext string      `json:"executionContext,omitempty"`
 	Result           string      `json:"result,omitempty"`
 	ResultDetail     *TaskResult `json:"resultDetail,omitempty"`
@@ -709,7 +719,7 @@ type Event struct {
 // 多余键存入 extra（保持文档顺序与数字字面量），Marshal 时原样回写。
 
 var teamKnownFields = map[string]bool{
-	"id": true, "name": true, "project": true, "projectCwd": true, "defaultForProject": true, "members": true, "leadId": true, "reviewerId": true,
+	"id": true, "name": true, "project": true, "projectCwd": true, "defaultForProject": true, "members": true, "leadId": true, "leadSessionId": true, "reviewerId": true,
 	"policy": true, "createdAt": true, "updatedAt": true, "version": true,
 }
 
@@ -798,6 +808,9 @@ func (t *Team) jsonObject() *jsoncompat.Object {
 	if t.LeadID != "" {
 		object.Set("leadId", t.LeadID)
 	}
+	if t.LeadSessionID != "" {
+		object.Set("leadSessionId", t.LeadSessionID)
+	}
 	if t.ReviewerID != "" {
 		object.Set("reviewerId", t.ReviewerID)
 	}
@@ -812,8 +825,13 @@ func (t *Team) jsonObject() *jsoncompat.Object {
 func (m *TeamMember) jsonObject() *jsoncompat.Object {
 	object := jsoncompat.NewObject()
 	object.Set("id", m.ID)
-	object.Set("sessionId", m.SessionID)
 	object.Set("agentKind", m.AgentKind)
+	if m.Model != "" {
+		object.Set("model", m.Model)
+	}
+	if m.Effort != "" {
+		object.Set("effort", m.Effort)
+	}
 	object.Set("name", m.Name)
 	object.Set("role", m.Role)
 	object.Set("enabled", m.Enabled)
@@ -823,6 +841,12 @@ func (m *TeamMember) jsonObject() *jsoncompat.Object {
 			tags.Items = append(tags.Items, tag)
 		}
 		object.Set("tags", tags)
+	}
+	if m.Note != "" {
+		object.Set("note", m.Note)
+	}
+	if m.MaxSessions > 0 {
+		object.Set("maxSessions", jsoncompat.Num(m.MaxSessions))
 	}
 	return object
 }

@@ -11,15 +11,17 @@ import (
 
 func testTeam() *Team {
 	team := &Team{
-		ID:     "team-1",
-		Name:   "测试团队",
-		LeadID: "lead",
-		Policy: DefaultPolicy(),
+		ID:            "team-1",
+		Name:          "测试团队",
+		LeadID:        "lead",
+		LeadSessionID: "s-lead",
+		ProjectCwd:    "/tmp/project",
+		Policy:        DefaultPolicy(),
 		Members: []TeamMember{
-			{ID: "lead", SessionID: "s-lead", AgentKind: "kimi", Role: RoleLead, Enabled: true},
-			{ID: "dev", SessionID: "s-dev", AgentKind: "codex", Role: RoleMember, Enabled: true},
-			{ID: "rev", SessionID: "s-rev", AgentKind: "zcode", Role: RoleReviewer, Enabled: true},
-			{ID: "ghost", SessionID: "s-ghost", AgentKind: "codex", Role: RoleMember, Enabled: false},
+			{ID: "lead", AgentKind: "kimi", Role: RoleLead, Enabled: true},
+			{ID: "dev", AgentKind: "codex", Role: RoleMember, Enabled: true},
+			{ID: "rev", AgentKind: "zcode", Role: RoleReviewer, Enabled: true},
+			{ID: "ghost", AgentKind: "codex", Role: RoleMember, Enabled: false},
 		},
 	}
 	return team

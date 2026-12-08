@@ -24,7 +24,7 @@ func TestDiagnoseDispatchBlockExplainsSilentPlannedTasks(t *testing.T) {
 		code     string
 	}{
 		{"并发上限已满", nil, policy.MaxParallelTasks, nil, map[string]string{"impl": "/w"}, false, DispatchBlockCapacity},
-		{"成员被占用", nil, 0, map[string]bool{"dev": true}, map[string]string{"impl": "/w"}, false, DispatchBlockMemberBusy},
+		{"工作线被占用", nil, 0, map[string]bool{taskLeaseKey(run, &run.Tasks[1]): true}, map[string]string{"impl": "/w"}, false, DispatchBlockMemberBusy},
 		{"工作目录解析不到", nil, 0, nil, map[string]string{}, false, DispatchBlockCwdUnresolved},
 		{"写锁被占用", nil, 0, nil, map[string]string{"impl": "/w"}, true, DispatchBlockWriteLock},
 		{"并发配置非法", func(p TeamPolicy) TeamPolicy { p.MaxParallelTasks = 0; return p }, 0, nil, nil, false, DispatchBlockInvalidPolicy},
@@ -59,7 +59,12 @@ func TestDiagnoseDispatchBlockExplainsSilentPlannedTasks(t *testing.T) {
 // 写任务的工作目录解析不到：任务停在 planned，调度循环记下阻塞原因供「下一步」展示。
 func TestDispatchBlockRecordedWhenWriteCwdUnresolved(t *testing.T) {
 	h := newDispatchHarness(t)
-	h.resolver.setCwd("s-dev", "")
+	// 写锁键是团队项目目录：项目目录缺失时写任务无法加锁。
+	h.team.ProjectCwd = ""
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	h.team = h.store.Team(h.team.ID)
 	run := h.createRun(t, ModeSingle, []PlanTaskInput{
 		{ID: "impl", MemberID: "dev", Prompt: "实现", WriteLock: TaskWriteLockExclusive},
 	})
@@ -67,7 +72,7 @@ func TestDispatchBlockRecordedWhenWriteCwdUnresolved(t *testing.T) {
 	if task := h.taskOf(run.ID, "impl"); task.Status != TaskPlanned {
 		t.Fatalf("任务应保持 planned: %s", task.Status)
 	}
-	if reason := h.service.DispatchBlock(run.ID).Reason; !strings.Contains(reason, "工作目录") {
+	if reason := h.service.DispatchBlock(run.ID).Reason; !strings.Contains(reason, "项目目录") {
 		t.Fatalf("原因应说明工作目录解析不到: %q", reason)
 	}
 }

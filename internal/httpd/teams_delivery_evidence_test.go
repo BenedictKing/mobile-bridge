@@ -68,7 +68,7 @@ func TestRunDetailDeliveryEvidenceDimensions(t *testing.T) {
 	teamRow := env.store.Team(teamID)
 	teamRow.ReviewerID = "rev"
 	teamRow.Members = append(teamRow.Members, team.TeamMember{
-		ID: "rev", SessionID: "sess-rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
+		ID: "rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
 	})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestRunDetailMarksSelfReviewAndVerificationEnvironmentFailure(t *testing.T)
 	teamRow := env.store.Team(teamID)
 	teamRow.ReviewerID = "rev"
 	teamRow.Members = append(teamRow.Members, team.TeamMember{
-		ID: "rev", SessionID: "sess-rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
+		ID: "rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
 	})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestRunDetailDeliveryEvidenceFailuresAndAbsence(t *testing.T) {
 	teamRow := env.store.Team(teamID)
 	teamRow.ReviewerID = "rev"
 	teamRow.Members = append(teamRow.Members, team.TeamMember{
-		ID: "rev", SessionID: "sess-rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
+		ID: "rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
 	})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func TestDeliveryEvidenceStaleReview(t *testing.T) {
 	teamRow := env.store.Team(teamID)
 	teamRow.ReviewerID = "rev"
 	teamRow.Members = append(teamRow.Members, team.TeamMember{
-		ID: "rev", SessionID: "sess-rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
+		ID: "rev", AgentKind: "zcode", Role: team.RoleReviewer, Enabled: true,
 	})
 	if err := env.store.SaveTeam(teamRow); err != nil {
 		t.Fatal(err)

@@ -154,7 +154,7 @@ func TestUnknownOutcomeKeepsWriteLockUntilRunFinishes(t *testing.T) {
 		{ID: "w1", MemberID: "lead", Prompt: "独占写入一", WriteLock: TaskWriteLockExclusive},
 	})
 	unknownExclusive(t, h, run1.ID, "s-lead", "w1", "w1 派发")
-	if holder := h.service.locks.Holder("/shared-ws"); holder != "w1" {
+	if holder := h.service.locks.Holder(h.team.ProjectCwd); holder != "w1" {
 		t.Fatalf("结果未知的任务应保留写锁，实际持有者 %q", holder)
 	}
 	h.createRun(t, ModePipeline, []PlanTaskInput{
@@ -170,7 +170,7 @@ func TestUnknownOutcomeKeepsWriteLockUntilRunFinishes(t *testing.T) {
 		t.Fatalf("resume 失败: %v", err)
 	}
 	h.waitForSubmission(t, "s-dev", "run1 终局后 w2 派发")
-	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "w2" })
 }
 
 // 用户核查后继续本 Run：循环重启即释放结果未知任务保留的锁，本 Run 后续的
@@ -191,13 +191,13 @@ func TestResumeReleasesUnknownTaskLockForOwnRun(t *testing.T) {
 		t.Fatalf("resume 失败: %v", err)
 	}
 	h.waitForSubmission(t, "s-dev", "resume 后 w2 派发")
-	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder("/shared-ws") == "w2" })
+	waitFor(t, "w2 持锁", func() bool { return h.service.locks.Holder(h.team.ProjectCwd) == "w2" })
 }
 
 func TestRecoveryRestoresUnknownTaskWorkspaceLock(t *testing.T) {
 	h := newDispatchHarness(t)
-	const cwd = "/shared-ws"
-	h.resolver.setCwd("s-dev", cwd)
+	// 共享写任务的锁键是团队项目目录（能力档成员不绑定会话）。
+	cwd := h.team.ProjectCwd
 	task := Task{
 		ID: "unknown-writer", MemberID: "dev", Status: TaskOutcomeUnknown,
 		SubmissionID: uuid.NewString(), DispatchSessionID: "s-dev", SentText: "still writing",
@@ -241,7 +241,11 @@ func TestUnknownTaskWithoutCwdBlocksTeamWrites(t *testing.T) {
 	if err := h.store.SaveRun(run); err != nil {
 		t.Fatal(err)
 	}
-	h.resolver.setCwd("s-dev", "")
+	// 团队没有项目目录时无法定位共享写任务的工作区。
+	h.team.ProjectCwd = ""
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.service.RecoverAll(); err != nil {
 		t.Fatal(err)
 	}

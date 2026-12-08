@@ -172,6 +172,9 @@ func (m *memStore) SaveRun(run *Run) error {
 	if err != nil {
 		return err
 	}
+	// 生产不变量：带提交 ID 的在途任务一定在某条工作线会话里派发过（成员不
+	// 绑定会话）。手工构造的夹具常漏写派发会话，这里按 "s-<成员>" 补齐。
+	bindDispatchSessions(run.Tasks)
 	stored := run.Clone()
 	stored.Version = next
 	if !exists {
@@ -810,8 +813,8 @@ func sampleTeam(id string) *Team {
 		ID:   id,
 		Name: "应用开发组",
 		Members: []TeamMember{
-			{ID: "lead", SessionID: "codex-1", AgentKind: "codex", Name: "主控", Role: RoleLead, Enabled: true},
-			{ID: "reviewer", SessionID: "kimi-1", AgentKind: "kimi", Name: "审阅", Role: RoleReviewer, Enabled: true},
+			{ID: "lead", AgentKind: "codex", Name: "主控", Role: RoleLead, Enabled: true},
+			{ID: "reviewer", AgentKind: "kimi", Name: "审阅", Role: RoleReviewer, Enabled: true},
 		},
 		LeadID:    "lead",
 		Policy:    DefaultPolicy(),
@@ -1288,12 +1291,12 @@ func TestEventFeedSeedCursorNotify(t *testing.T) {
 func TestDefaultPolicy(t *testing.T) {
 	policy := DefaultPolicy()
 	want := TeamPolicy{
-		MaxParallelTasks:       3,
+		MaxParallelTasks:       8, // 能力档并行（docs/team-member-profiles-design.md §5）
 		MinParallelTasks:       1,
-		MaxProviderConcurrency: 5,
+		MaxProviderConcurrency: 6,
 		MaxTaskRetries:         1, // §6.3：限流/瞬态错误的受限重试（阶段二）
 		MaxRounds:              3,
-		MaxTasksPerRun:         12,
+		MaxTasksPerRun:         40,
 		MaxContextChars:        12000,
 		MaxResultChars:         12000,
 		TaskTimeoutSecs:        1800,

@@ -65,7 +65,8 @@ for line in sys.stdin:
 	return []string{python, "-u", path}
 }
 
-// projectTeamMember 经 HTTP 按项目创建一个单成员团队，返回成员的会话 id。
+// projectTeamMember 经 HTTP 按项目创建一个单成员团队，返回建团时新建的
+// Lead 控制会话 id（成员是能力档，不绑定会话；需要预热的是这条长期会话）。
 func projectTeamMember(t *testing.T, env *teamTestEnv) string {
 	t.Helper()
 	env.server.Creations = mustLoadCreations(t, filepath.Join(env.dataDir, "creations.json"))
@@ -76,17 +77,15 @@ func projectTeamMember(t *testing.T, env *teamTestEnv) string {
 		t.Fatalf("按项目创建团队失败: %d %s", response.Code, response.Body.String())
 	}
 	var created struct {
-		Members []struct {
-			SessionID string `json:"sessionId"`
-		} `json:"members"`
+		LeadSessionID string `json:"leadSessionId"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if len(created.Members) != 1 || created.Members[0].SessionID == "" || created.Members[0].SessionID == env.sessionID {
-		t.Fatalf("成员会话未按项目新建: %+v", created.Members)
+	if created.LeadSessionID == "" || created.LeadSessionID == env.sessionID {
+		t.Fatalf("Lead 控制会话未按项目新建: %q", created.LeadSessionID)
 	}
-	return created.Members[0].SessionID
+	return created.LeadSessionID
 }
 
 func TestProjectTeamWarmsUpLazyMember(t *testing.T) {

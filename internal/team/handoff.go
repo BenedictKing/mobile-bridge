@@ -1,7 +1,7 @@
 package team
 
 // handoff.go 是冷启动会话的交接包（docs/team-context-economy-study.md §5）：
-// 网关新建的执行会话与恢复重建的成员会话没有任何前情，首个任务附带一份由
+// 网关新建或换新的工作线会话没有任何前情，首个任务附带一份由
 // 账本确定性拼装的有界前情，减少新会话重复查找上下文。纯函数、零模型调用；
 // 取材由 Service.handoffSource 锁外读取快照，结果随首次派发冻结进 SentText。
 

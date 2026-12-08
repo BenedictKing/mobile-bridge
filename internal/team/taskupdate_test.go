@@ -18,6 +18,7 @@ func taskUpdateRunFixture(targetStatus string) *Run {
 
 func saveTaskUpdateRun(t *testing.T, h *actionsExecHarness, run *Run) {
 	t.Helper()
+	bindDispatchSessions(run.Tasks)
 	if err := h.store.SaveRun(run); err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +127,13 @@ func TestTaskUpdateInterruptAdapterFailureAndConfirmedStop(t *testing.T) {
 			h := newActionsExecHarness(t)
 			run := taskUpdateRunFixture(TaskRunning)
 			run.Tasks[0].SubmissionID = uuid.NewString()
+			run.Tasks[0].DispatchSessionID = "s-dev"
 			saveTaskUpdateRun(t, h, run)
 			if _, _, err := h.queue.Enqueue("s-dev", run.Tasks[0].SubmissionID, "原任务"); err != nil {
 				t.Fatal(err)
 			}
 			h.queue.setStatus("s-dev", run.Tasks[0].SubmissionID, SubStatusAccepted, "")
+			h.resolver.setSession("s-dev", newFakeSession("s-dev", h.team.ProjectCwd, turnInProgress("原任务")))
 			h.service.interruptAgentTurn = func(session Session, sentText string, _ TeamSubmission) error { return testCase.stopErr }
 			result, err := h.service.UpdateTask(h.team.ID, run.ID, "target", uuid.NewString(), "interrupt", "更新任务", run.Version)
 			if err != nil || result.Status != testCase.wantStatus {
