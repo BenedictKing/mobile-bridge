@@ -250,6 +250,14 @@ func (b *historyBuilder) finish(id, title string) *jsoncompat.Object {
 	return result
 }
 
+// optionalText 与 pyStr 相同，但缺省值返回空串而不是 "None"。
+func optionalText(value any) string {
+	if value == nil {
+		return ""
+	}
+	return pyStr(value)
+}
+
 func pyStr(value any) string {
 	if text, ok := value.(string); ok {
 		return text
@@ -914,8 +922,9 @@ func Flatten(store Store, parentID string) Activity {
 					if !ok {
 						continue
 					}
-					textContent := strings.TrimSpace(pyStr(message.MustGet("text")))
-					output := strings.TrimSpace(pyStr(message.MustGet("output")))
+					// 缺省字段按空串处理：pyStr(nil) 会得到字面量 "None" 混进正文。
+					textContent := strings.TrimSpace(optionalText(message.MustGet("text")))
+					output := strings.TrimSpace(optionalText(message.MustGet("output")))
 					if textContent == "" && output == "" {
 						continue
 					}

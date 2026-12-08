@@ -194,6 +194,24 @@ func TestFlattenerCachesByRevision(t *testing.T) {
 	}
 }
 
+// ZCode 只有 output.txt 时，历史消息不带 output 字段：拼出的正文不能出现 "None"。
+func TestFlattenSkipsMissingOutputField(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "v2", "acp-lazy-sessions.json"),
+		`{"p": {"zcodeSid": "sess-x"}}`)
+	agentDir := filepath.Join(root, "cli", "agents", "sess-x", "agent_a")
+	write(t, filepath.Join(agentDir, "metadata.json"), `{"childSessionId":"c1","description":"d","status":"completed",
+"updatedAt":5,"prompt":"探查目录","outputFile":"`+filepath.Join(agentDir, "output.txt")+`"}`)
+	write(t, filepath.Join(agentDir, "output.txt"), "探查完成")
+	rows := Flatten(NewZcodeStore(root), "p").Rows
+	if len(rows) != 1 {
+		t.Fatalf("rows=%+v", rows)
+	}
+	if want := "[用户]\n探查目录\n\n[Agent]\n探查完成"; rows[0].Text != want {
+		t.Fatalf("text=%q want %q", rows[0].Text, want)
+	}
+}
+
 func contains(haystack, needle string) bool {
 	return len(haystack) >= len(needle) && (haystack == needle || indexOf(haystack, needle) >= 0)
 }

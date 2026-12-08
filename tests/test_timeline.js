@@ -816,25 +816,28 @@ test('open subagents stay grouped at the bottom and closed results keep their cl
 });
 
 test('collapsed subagents shorten only the prompt and keep all other content',()=>{
-  const{timeline}=setup(),prompt='检查目录 '+'很长的提示词'.repeat(30),result='完整执行结果'.repeat(40);
+  const{timeline}=setup({renderText(node,text){node.textContent=text;}}),prompt='检查目录 '+'很长的提示词'.repeat(30),result='完整执行结果'.repeat(40);
   const row={key:'child',role:'activity',kind:'subagent',title:'子 Agent · 复审',status:'closed',subagentPrompt:prompt,text:'[任务]\n'+prompt+'\n\n[Agent]\n'+result,version:'v1'};
   const node=timeline.renderRow(row,false),preview=node.children[1],body=node.children[2];
   assert.equal(node.open,false);assert.equal(preview.className,'subagent-collapsed');
   assert.equal(preview.children[0].className,'subagent-prompt-preview');assert.equal(preview.children[0].hidden,false);
   assert.equal([...preview.children[0].textContent].length,81);assert.match(preview.children[0].textContent,/…$/);
   assert.equal(preview.children[1].className,'subagent-rest');assert.equal(preview.children[1].hidden,false);
-  assert.match(preview.children[1].textContent,/\[Agent\]/);assert.match(preview.children[1].textContent,new RegExp(result+'$'));
-  assert.equal(body.textContent,row.text,'expanded body retains the full prompt and result');
+  assert.equal(preview.children[1].textContent,'**结果**\n\n'+result,'section markers become Markdown labels; the prompt section is not repeated');
+  assert.equal(body.textContent,'**任务**\n\n'+prompt+'\n\n**结果**\n\n'+result,'expanded body retains the full prompt and result');
+  assert.equal(body.className,'activity-body message-body subagent-body');
 
   const fallback=timeline.renderRow({...row,key:'fallback',subagentPrompt:undefined},false);
-  assert.equal(fallback.children[1].children[0].hidden,true);assert.equal(fallback.children[1].children[1].textContent,row.text);
+  assert.equal(fallback.children[1].children[0].hidden,true);assert.equal(fallback.children[1].children[1].textContent,body.textContent);
   const partial=timeline.renderRow({...row,key:'partial',text:'[任务]\n'+prompt.slice(0,40),truncated:true},false);
-  assert.equal(partial.children[1].children[0].hidden,false);assert.equal(partial.children[1].children[1].textContent,'[任务]');
+  assert.equal(partial.children[1].children[0].hidden,false);assert.equal(partial.children[1].children[1].hidden,true,'an empty prompt section leaves no bare marker');
+  const gateway=timeline.renderRow({...row,key:'gateway',text:'[用户]\n'+prompt+'\n\n[Agent]\n# 报告\n\n- 要点'},false);
+  assert.equal(gateway.children[1].children[1].textContent,'**结果**\n\n# 报告\n\n- 要点');
   timeline.dispose();
 });
 
 test('collapsed subagents hide the async launch receipt but keep real results',()=>{
-  const{timeline}=setup();
+  const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',
     "agentId: a0576d1ffb8675a1d (internal ID - do not mention to user.)",
     'The agent is working in the background. You will be notified automatically when it completes.',
@@ -860,7 +863,7 @@ test('collapsed subagents hide the async launch receipt but keep real results',(
 
 test('expanding a subagent group loads complete non-prompt content on demand',async()=>{
   const requests=[],full='[任务]\n提示\n\n[Agent]\n'+'完整结果'.repeat(80);
-  const{timeline}=setup({request:async url=>{requests.push(url);return{version:'v1',offset:0,next:null,text:full};}});timeline.fillRecent=()=>{};
+  const{timeline}=setup({renderText(node,text){node.textContent=text;},request:async url=>{requests.push(url);return{version:'v1',offset:0,next:null,text:full};}});timeline.fillRecent=()=>{};
   const create=document.createElement;document.createElement=tag=>{const node=create(tag);node.isConnected=true;return node;};
   const rows=['a','b'].map((key,index)=>({key,role:'activity',kind:'subagent',title:'子 Agent · '+key,status:'open',subagentPrompt:'提示',text:'[任务]\n提示',truncated:true,version:'v1',turnId:'turn-1',turnStatus:'inProgress',order:index}));
   timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
@@ -869,8 +872,8 @@ test('expanding a subagent group loads complete non-prompt content on demand',as
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2);
   for(const node of batch.items.children){
-    assert.equal(node.children[1].children[1].textContent,'[任务]\n\n[Agent]\n'+'完整结果'.repeat(80));
-    assert.equal(node.children[2].textContent,full);
+    assert.equal(node.children[1].children[1].textContent,'**结果**\n\n'+'完整结果'.repeat(80));
+    assert.equal(node.children[2].textContent,'**任务**\n\n提示\n\n**结果**\n\n'+'完整结果'.repeat(80));
   }
   batch.toggle.onclick();batch.toggle.onclick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2,'loaded details are not fetched again');
@@ -878,7 +881,7 @@ test('expanding a subagent group loads complete non-prompt content on demand',as
 });
 
 test('visible subagents read every detail page and share an in-flight page across redraws',async()=>{
-  const {timeline}=setup();timeline.fillRecent=()=>{};
+  const {timeline}=setup({renderText(node,text){node.textContent=text;}});timeline.fillRecent=()=>{};
   const create=document.createElement;document.createElement=tag=>Object.assign(create(tag),{isConnected:true});
   const prompt='长'.repeat(16800),text=prompt+'\n最终结果',requests=[];
   let release;
