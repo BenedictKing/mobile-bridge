@@ -183,6 +183,25 @@ func inputCard(requestID, message string) func(*acpview.View) {
 	}
 }
 
+// TestQuestionEntryUnsupportedInputGoesToSession 会话侧判定不支持的表单只剩
+// “需要在桌面回答”提示，团队界面无从作答：按 session 登记引导到成员会话。
+func TestQuestionEntryUnsupportedInputGoesToSession(t *testing.T) {
+	snapshot := questionSnapshot(func(view *acpview.View) {
+		params := jsoncompat.NewObject()
+		params.Set("message", "Please answer 3 questions.")
+		params.Set("requestedSchema", jsoncompat.NewObject()) // 无 properties → 不支持
+		view.AddInput("req-x", params)
+	})
+	requests, _ := snapshot.MustGet("requests").(*jsoncompat.Array)
+	if requests == nil || len(requests.Items) != 1 {
+		t.Fatalf("requests=%v", requests)
+	}
+	request := questionEntry(requests.Items[0].(*jsoncompat.Object))
+	if request.kind != QuestionKindSession || request.schema != nil {
+		t.Fatalf("不支持的表单应按 session 登记: %+v", request)
+	}
+}
+
 // plainPermissionCard 构造普通权限卡（title 非 AskUserQuestion）；assessed 为
 // true 时附带 Jev 未放行的评估标注（runtime annotateRequest 的同款形态）。
 func plainPermissionCard(requestID string, assessed bool) func(*acpview.View) {
@@ -314,6 +333,10 @@ func TestObserveQuestionsKinds(t *testing.T) {
 	}
 	if fresh.PendingQuestions[0].Summary != "请提供数据库连接串" {
 		t.Fatalf("输入卡摘要应取 message: %+v", fresh.PendingQuestions[0])
+	}
+	// 问题本体在表单 schema 里：必须随登记带给团队界面，否则只剩一句概述。
+	if schema := string(fresh.PendingQuestions[0].Schema); !strings.Contains(schema, `"dsn"`) {
+		t.Fatalf("输入卡应携带表单 schema: %q", schema)
 	}
 
 	// 宽限期内、无 Jev 结论：不登记；输入卡已消失 → 撤回。

@@ -115,6 +115,34 @@ test('permission requests show what is being approved and answer with the chosen
   assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'answer'}}),'attention');
   assert.equal(teamRunGroup({status:'dispatching',nextAction:{kind:'await'}}),'active');
 });
+test('input questions render every schema question and answer with a field object',()=>{
+  const {renderTeamQuestionCard}=require('../web/team.js');
+  const previousOption=global.Option,previousForm=global.BridgeSchemaForm;
+  global.Option=function(label,value){return Object.assign(new FakeNode('option'),{textContent:label,value});};
+  global.BridgeSchemaForm=require('../web/schema-form.js');
+  try{
+    const sent=[],state={busy:false,error:'',draft:''};
+    const question={questionId:'t1:r2',taskId:'t1',version:5,kind:'input',summary:'Please answer 3 questions.',status:'open',
+      schema:{type:'object',required:['engine'],properties:{
+        engine:{type:'string',title:'用哪个渲染引擎？',description:'影响后续依赖',oneOf:[{const:'forma',title:'Forma'},{const:'blender',title:'Blender'}]},
+        extras:{type:'array',title:'需要哪些附加能力？',items:{anyOf:[{const:'audio',title:'音频'},{const:'mesh',title:'Instant Meshes'}]}},
+        note:{type:'string',title:'其他补充'}}}};
+    const rerender=()=>{};
+    let card=renderTeamQuestionCard(question,{state,decide:response=>sent.push(response),rerender});
+    assert.match(text(card),/用哪个渲染引擎？/);assert.match(text(card),/影响后续依赖/);
+    assert.match(text(card),/需要哪些附加能力？/);assert.match(text(card),/其他补充/);
+    assert.equal(card.querySelectorAll('textarea').length,0,'schema questions replace the free-form textarea');
+    const submit=card.querySelectorAll('button').find(button=>button.textContent==='Submit answers');
+    submit.onclick();
+    assert.equal(sent.length,0,'required questions block submission');assert.ok(state.error);
+    const [select]=card.querySelectorAll('select');select.value='blender';
+    const boxes=card.querySelectorAll('input').filter(input=>input.type==='checkbox');boxes[1].checked=true;
+    submit.onclick();
+    assert.deepEqual(sent,[{action:'accept',content:{engine:'blender',extras:['mesh']}}]);
+    state.values={engine:'forma'};card=renderTeamQuestionCard(question,{state,decide(){},rerender});
+    assert.equal(card.querySelectorAll('select')[0].value,'forma','drafts survive rerenders');
+  }finally{global.Option=previousOption;global.BridgeSchemaForm=previousForm;}
+});
 test('parked inputs let the user pick the target run or cancel',()=>{
   const {renderTeamRouteChoices}=require('../web/team.js');
   const picked=[];let cancelled=0;

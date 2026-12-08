@@ -666,10 +666,14 @@ type PendingQuestion struct {
 	Detail string `json:"detail,omitempty"`
 	// Method 是会话侧请求方法；Codex 审批据此把 {optionId} 回答翻译为
 	// {decision}（codexDecisionResponse）。
-	Method   string           `json:"method,omitempty"`
-	Options  []QuestionOption `json:"options,omitempty"`
-	Status   string           `json:"status"`
-	OpenedAt time.Time        `json:"openedAt"`
+	Method  string           `json:"method,omitempty"`
+	Options []QuestionOption `json:"options,omitempty"`
+	// Schema 是输入卡（acp/requestInput）的表单结构：问题标题、说明与可选项都在
+	// 这里，message 只是概述；回答 content 须按它填成对象。大小由会话侧
+	// FormSupported 限定，不支持的表单按 session 登记、不会带 schema。
+	Schema   json.RawMessage `json:"schema,omitempty"`
+	Status   string          `json:"status"`
+	OpenedAt time.Time       `json:"openedAt"`
 }
 
 // Event 是写入 journal 的运行事实（§4.3）。Sequence 由 Journal.Append

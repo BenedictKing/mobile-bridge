@@ -162,7 +162,14 @@ func questionEntry(entry *jsoncompat.Object) memberRequest {
 		request.summary = firstNonEmpty(text("title"), text("command"), "成员请求权限")
 		request.detail = firstNonEmpty(text("planContent"), text("text"), text("command"))
 	case "acp/requestInput":
-		request.kind, request.summary = QuestionKindInput, text("message")
+		// 会话侧不支持的表单（只给“需要在桌面回答”提示、不带 schema）引导到成员会话。
+		schema, _ := params.MustGet("schema").(*jsoncompat.Object)
+		if supported, _ := entry.MustGet("supported").(bool); !supported || schema == nil {
+			request.kind, request.summary = QuestionKindSession, firstNonEmpty(text("message"), "请在成员会话处理此请求")
+			return request
+		}
+		request.kind, request.summary = QuestionKindInput, firstNonEmpty(text("message"), "成员需要你填写回答")
+		request.schema = json.RawMessage(jsoncompat.EncodeCompact(schema))
 	case codexCommandApproval, codexFileApproval, codexPermissionsApproval:
 		if supported, _ := entry.MustGet("supported").(bool); !supported {
 			request.kind, request.summary = QuestionKindSession, firstNonEmpty(text("message"), "请在成员会话处理此请求")
@@ -210,6 +217,7 @@ func QuestionSession(team *Team, run *Run, taskID string) (agent, sessionID stri
 type memberRequest struct {
 	kind, summary, detail, method string
 	options                       []QuestionOption
+	schema                        json.RawMessage
 }
 
 // Codex 审批请求方法：回答报文是 {decision}，不是 ACP 的 {optionId}。
@@ -418,6 +426,7 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID st
 			Detail:     truncateRunes(strings.TrimSpace(detail), questionDetailRunes),
 			Method:     request.method,
 			Options:    options,
+			Schema:     request.schema,
 			Status:     QuestionStatusOpen,
 			OpenedAt:   time.Now(),
 		}
