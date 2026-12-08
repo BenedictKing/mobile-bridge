@@ -236,7 +236,7 @@ main{background:var(--page);overflow:hidden}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
 .subagent-prompt-preview{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .subagent-prompt-preview[hidden],.subagent-rest[hidden]{display:none}
-.subagent-rest{overflow-wrap:anywhere}
+.subagent-rest{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .subagent-prompt-preview:not([hidden])+.subagent-rest:not([hidden]){margin-top:4px}
 .activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
 .activity[data-command][data-command-status=failed]>summary{color:var(--error)}
