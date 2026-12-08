@@ -42,7 +42,7 @@ const (
 	// continuityMaxUsageRatio 以上的会话不续用：剩余窗口小，很快会触发压缩。
 	continuityMaxUsageRatio = 0.6
 	// continuityColdResumeTokens 以内的历史即使缓存已冷也值得续用。
-	continuityColdResumeTokens = 20000
+	continuityColdResumeTokens = 50000
 	// continuityTranscriptRunes 是迁移注入的旧会话转录上限（保留尾部）。
 	continuityTranscriptRunes = 12000
 )

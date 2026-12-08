@@ -136,7 +136,7 @@ func TestContinuityMigratesLongIdleLargeSession(t *testing.T) {
 }
 
 func TestContinuityResumesLongIdleShortSession(t *testing.T) {
-	h, prior := continuityFixture(t, 3*time.Hour, 8000, 200000, false)
+	h, prior := continuityFixture(t, 3*time.Hour, 40000, 200000, false)
 	if _, _, sessionID := runContinuation(t, h, prior); sessionID != continuityOldSession {
 		t.Fatalf("历史很短时即使缓存已冷也应续用，实际 %s", sessionID)
 	}
