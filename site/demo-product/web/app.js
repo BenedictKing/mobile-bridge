@@ -123,6 +123,8 @@ let catalogData={models:null,skills:null};let catalogResults={models:null,skills
 let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='';
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
 function toast(text){text=t(text);$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4200);}
+// 页面过期时重试同一地址无济于事，直接提示刷新，不附带「重新打开重试」的引导。
+function lazyFailed(prefix,error){toast(error?.outdated?error.message:t(prefix)+error.message);}
 async function api(path,body,signal){const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}const response=await BridgeConnection.request(hostUrl(path),options);const data=await response.json().catch(()=>({}));if(!response.ok){if(response.status===401)showLogin();throw Object.assign(Error(data.error||t('请求失败')),{loginStatus:data.loginStatus,code:data.code,status:response.status,body:data});}if((data.status==='accepted'||data.status==='queued')&&data.inputId&&data.teamId&&data.associationStatus)globalThis.BridgeTeamCanvas?.accepted(data);return data;}
 async function uploadAttachment(key,id,file){const separator=key.indexOf('|'),host=key.slice(0,separator),thread=key.slice(separator+1);const response=await BridgeConnection.request(sessionUrl(thread,'uploads',host)+'&id='+encodeURIComponent(id)+'&name='+encodeURIComponent(file.name),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream','X-CSRF-Token':csrf},body:file});const result=await response.json();if(!response.ok){if(response.status===401)showLogin();const error=Error(result.error||t('附件上传失败，请重试'));error.retryable=response.status>=500||response.status===429;throw error;}return result;}
 async function uploadAttachmentWithRetry(key,id,file){let last;for(let attempt=0;attempt<3;attempt++){try{return await uploadAttachment(key,id,file);}catch(error){last=error;if(error.name==='AbortError'||error.retryable===false||attempt===2)throw error;await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));}}if(last instanceof TypeError)last.message=t('附件上传中断，请重试');throw last;}
@@ -757,10 +759,10 @@ async function openChat(id,host="local",teamId="",refresh=false){
     syncChatStatus(state);syncDocumentTitle();return chatOpenPending?.reading?.then(()=>true)||true;
   }
   try{await BridgeLazy.load('markdown');}
-  catch(error){if(request===openChatRequest)toast(t('消息渲染组件加载失败，请重新打开聊天重试：')+error.message);return false;}
+  catch(error){if(request===openChatRequest)lazyFailed('消息渲染组件加载失败，请重新打开聊天重试：',error);return false;}
   if(request!==openChatRequest)return false;
   if(nextTeam)try{await ensureTeamCanvas();}
-  catch(error){if(request===openChatRequest)toast(t('团队画布加载失败，请重新打开团队聊天重试：')+error.message);return false;}
+  catch(error){if(request===openChatRequest)lazyFailed('团队画布加载失败，请重新打开团队聊天重试：',error);return false;}
   if(request!==openChatRequest)return false;
   if(teamDashboardPage&&!teamDashboardPage.hidden)hideTeamDashboard({fromRoute:true});
   currentTeam=nextTeam;
@@ -1359,7 +1361,8 @@ const migrationText=migrationNotice(view.migration);$('notice').hidden=view.conn
   // 运行中统一排队；需要立即执行时在排队消息中操作。
   renderExecutionState(view);
   const sendMode=view.status==='active'?'queue':'send';$('send-mode').value=sendMode;syncTeamQueueMode($('send-mode').value);
-  syncSendButton();$('skills-button').hidden=!caps.has('skills')||readOnly;renderPermissionState();syncSendButton();$('rename-chat').hidden=!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
+  // Skill 能力常在接入后才出现（历史视图首次发送），此时重新拉取打开聊天时缓存的空目录。
+  syncSendButton();const skillsHidden=!caps.has('skills')||readOnly;if(!skillsHidden&&$('skills-button').hidden&&!catalogData.skills?.length&&!catalogTasks.skills){resetSkillCatalog();loadSkills().catch(()=>{});}$('skills-button').hidden=skillsHidden;renderPermissionState();syncSendButton();$('rename-chat').hidden=!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
 function syncTeamQueueMode(mode){
   if(currentTeam&&(mode==='send'||mode==='queue'))teamChat?.setQueueMode(mode==='queue');
 }
@@ -2561,7 +2564,7 @@ async function openAccounts(){
     await BridgeLazy.load('accounts');
     if(!accountsPanel)initializeAccounts();
     $('accounts-dialog').showModal();poolTabSections[activePool]?.refresh();
-  }catch(error){toast(t('账号面板加载失败，请再次点击重试：')+error.message);}
+  }catch(error){lazyFailed('账号面板加载失败，请再次点击重试：',error);}
   finally{accountsLoading=false;$('accounts-button').disabled=false;}
 }
 $('accounts-button').onclick=()=>openAccounts();
@@ -2601,11 +2604,11 @@ async function ensureTeamCanvas(){
 }
 function loadSwarmPanel(){
   if(typeof TeamSwarmPanel!=='undefined')return;
-  BridgeLazy.load('swarm').then(()=>teamRunScreen?.render()).catch(error=>toast(t('Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：')+error.message));
+  BridgeLazy.load('swarm').then(()=>teamRunScreen?.render()).catch(error=>lazyFailed('Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：',error));
 }
 function loadGraphLayout(){
   if(globalThis.dagre)return;
-  BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>toast(t('图布局加载失败，已使用列表；下次进入团队视图时重试：')+error.message));
+  BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>lazyFailed('图布局加载失败，已使用列表；下次进入团队视图时重试：',error));
 }
 async function openTeamChat(team){
   const lead=(team.members||[]).find(member=>member.id===team.leadId)||team.members?.[0];

@@ -12,7 +12,8 @@ const BridgeLazy=(()=>{
     teamCanvas:{scripts:['/vendor/dagre.min.js','/team-canvas.js']},
     swarm:{scripts:['/team-swarm.js']},
   };
-  function createLazyLoader(doc){
+  const manifestPattern=/<script id="bridge-assets" type="application\/json">([^<]*)<\/script>/;
+  function createLazyLoader(doc,fetchImpl=globalThis.fetch?.bind(globalThis)){
     const resources=new Map(),loading=new Map();
     let assets=null;
     function asset(path){
@@ -21,6 +22,17 @@ const BridgeLazy=(()=>{
         assets=manifest?JSON.parse(manifest.textContent||'{}'):{};
       }
       return assets[path]||path;
+    }
+    // 哈希地址只在构建内有效：网关升级重启后，旧页面清单里的地址不再存在，重试同一地址永远失败。
+    // 失败时拉取最新首页比对清单，地址变了就说明页面过期，需要整页刷新。
+    async function outdated(path,url){
+      if(url===path||typeof fetchImpl!=='function')return false;
+      try{
+        const response=await fetchImpl('/',{cache:'no-store',credentials:'same-origin'});
+        if(!response.ok)return false;
+        const match=manifestPattern.exec(await response.text());
+        return !!match&&JSON.parse(match[1])[path]!==url;
+      }catch{return false;}
     }
     function loadElement(path,kind){
       const url=asset(path),key=kind+':'+url;
@@ -31,7 +43,11 @@ const BridgeLazy=(()=>{
         else{node.rel='stylesheet';node.href=url;}
         node.dataset.bridgeLazy=path;
         node.onload=()=>resolve();
-        node.onerror=()=>{node.remove();reject(Error('资源加载失败：'+path));};
+        node.onerror=async()=>{
+          node.remove();
+          if(!await outdated(path,url))return reject(Error('资源加载失败：'+path));
+          reject(Object.assign(Error('网关已更新，请刷新页面后重试'),{outdated:true}));
+        };
         doc.head.append(node);
       });
       resources.set(key,promise);
