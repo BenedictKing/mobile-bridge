@@ -268,7 +268,7 @@ func TestRunSessionsCountsWorkLinesAndInFlight(t *testing.T) {
 			{ID: "th_a_1", ProviderSessionID: "s1"},
 			{ID: "th_a_2", ProviderSessionID: "s2"},
 			{ID: "th_a_3", ProviderSessionID: "s2"}, // 续用同一会话
-			{ID: "th_b_1"},                         // 尚未绑定会话
+			{ID: "th_b_1"},                          // 尚未绑定会话
 		},
 		Tasks: []Task{{ID: "a", Status: TaskRunning}, {ID: "b", Status: TaskDispatching}, {ID: "c", Status: TaskCompleted}, {ID: "d", Status: TaskPlanned}},
 	}
@@ -298,5 +298,85 @@ func TestStoreLiveTaskCountSkipsTerminalRuns(t *testing.T) {
 	}
 	if got := store.LiveTaskCount(); got != 2 {
 		t.Fatalf("在途应只计非终态 Run 的 dispatching/running: %d", got)
+	}
+}
+
+// TestBuildCapacityBriefingShowsFreeSlots：名额快照逐档列出在途 / 上限 / 空位，
+// 满额档标注已满，未设上限的档写「不限」，侦察与停用成员不列；没有任何档设上限时不输出。
+func TestBuildCapacityBriefingShowsFreeSlots(t *testing.T) {
+	team := testTeam()
+	team.Members = append(team.Members, TeamMember{ID: "scout", AgentKind: "codex", Role: RoleScout, Enabled: true, MaxSessions: 2})
+	if got := BuildCapacityBriefing(team, map[string]int{"dev": 3}, 3, 24); got != "" {
+		t.Fatalf("没有设上限的档时不应输出名额快照:\n%s", got)
+	}
+	for i := range team.Members {
+		switch team.Members[i].ID {
+		case "dev":
+			team.Members[i].MaxSessions = 4
+		case "rev":
+			team.Members[i].MaxSessions = 2
+		}
+	}
+	got := BuildCapacityBriefing(team, map[string]int{"dev": 1, "rev": 3, "lead": 1}, 5, 24)
+	for _, want := range []string{
+		"[Capacity snapshot]",
+		"- id=dev：在途 1 / 上限 4，空位 3\n",
+		"- id=rev：在途 3 / 上限 2，空位 0（已满）\n",
+		"- id=lead：在途 1，不限\n",
+		"网关所有团队在途 5 / 上限 24。",
+		"超出部分要排队",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("名额快照缺少 %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "id=scout") || strings.Contains(got, "id=ghost") {
+		t.Fatalf("侦察与停用成员不应列出:\n%s", got)
+	}
+	if strings.Contains(BuildCapacityBriefing(team, nil, 0, 0), "网关所有团队") {
+		t.Fatal("网关不限上限时不应显示网关在途行")
+	}
+}
+
+// TestCapacityBriefingCountsTeamInFlightExcludingSelf：服务侧计数与派发名额同
+// 口径——团队所有非终态 Run 的在途任务加派发窗口，并扣掉 Lead 本回合自己。
+func TestCapacityBriefingCountsTeamInFlightExcludingSelf(t *testing.T) {
+	dir := t.TempDir()
+	store := LoadStore(filepath.Join(dir, "teams.json"), filepath.Join(dir, "runs.json"))
+	team := testTeam()
+	for i := range team.Members {
+		if team.Members[i].ID == "dev" {
+			team.Members[i].MaxSessions = 4
+		}
+	}
+	if err := store.SaveTeam(team); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []*Run{
+		{ID: "a", TeamID: team.ID, Status: RunDispatching, Tasks: []Task{{ID: "t1", MemberID: "dev", Status: TaskRunning}, {ID: "t2", MemberID: "dev", Status: TaskCompleted}}},
+		{ID: "b", TeamID: team.ID, Status: RunDispatching, Tasks: []Task{{ID: "t1", MemberID: "dev", Status: TaskDispatching}}},
+		{ID: "c", TeamID: team.ID, Status: RunFailed, Tasks: []Task{{ID: "t1", MemberID: "dev", Status: TaskRunning}}},
+	} {
+		if err := store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewService(store, nil, nil, nil)
+	service.MaxLiveSessions = 24
+	// 派发窗口：dev 还有 1 个在路上，Lead 本回合自己也登记在窗口里。
+	service.teamMemberPending[team.ID] = map[string]int{
+		pendingLeaseKey("dev", "dev"):   1,
+		pendingLeaseKey("lead", "lead"): 1,
+	}
+	service.teamPending[team.ID] = 2
+	got := service.capacityBriefing(team, &Task{ID: "lead-1", MemberID: "lead"})
+	for _, want := range []string{
+		"- id=dev：在途 3 / 上限 4，空位 1\n",
+		"- id=lead：在途 0，不限\n",
+		"网关所有团队在途 3 / 上限 24。",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("名额快照缺少 %q:\n%s", want, got)
+		}
 	}
 }

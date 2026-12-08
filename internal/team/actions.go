@@ -1119,6 +1119,47 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	return builder.String()
 }
 
+// BuildCapacityBriefing 渲染 Lead 控制回合派发时刻的能力档名额快照：inFlight
+// 为各能力档的团队级在途数（口径同 sessionQuotaGate），live/liveLimit 为网关
+// 所有团队的在途数与上限（liveLimit 0 = 不限）。没有任何列出的档设置上限时
+// 返回空串。快照随首派冻结进 SentText，不进入 BuildLeadBriefing 的确定性重算。
+func BuildCapacityBriefing(team *Team, inFlight map[string]int, live, liveLimit int) string {
+	if team == nil {
+		return ""
+	}
+	var lines strings.Builder
+	capped := false
+	for i := range team.Members {
+		member := &team.Members[i]
+		if !member.Enabled || member.Role == RoleScout && member.ID != team.LeadID {
+			continue // 与成员目录同口径：侦察成员不列给 Lead
+		}
+		used := inFlight[member.ID]
+		if member.MaxSessions <= 0 {
+			fmt.Fprintf(&lines, "- id=%s：在途 %d，不限\n", member.ID, used)
+			continue
+		}
+		capped = true
+		free := max(member.MaxSessions-used, 0)
+		fmt.Fprintf(&lines, "- id=%s：在途 %d / 上限 %d，空位 %d", member.ID, used, member.MaxSessions, free)
+		if free == 0 {
+			lines.WriteString("（已满）")
+		}
+		lines.WriteString("\n")
+	}
+	if !capped {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString("[Capacity snapshot]\n派发本回合时各能力档的名额（团队所有 Run 合计，不含本回合；你的动作执行时可能已有变化）：\n")
+	builder.WriteString(lines.String())
+	if liveLimit > 0 {
+		fmt.Fprintf(&builder, "网关所有团队在途 %d / 上限 %d。\n", live, liveLimit)
+	}
+	builder.WriteString("按空位分配本批任务：派给某档的条数超过它的空位时，超出部分要排队等前面的任务结束；能力说明同样合适、还有空位的档里优先选便宜快速的接走超出部分。\n")
+	return builder.String()
+}
+
 // RepairPrompt 拼装修复回送提示词（§5.1 规则 3：violation 列表回送 Lead
 // 当前会话定向修复）。逐条 violation 先截断（truncateRunes）、条数超限附
 // 省略说明——绝不整包拼接后才检查；文本不含任何易变字段（time.Now 等），

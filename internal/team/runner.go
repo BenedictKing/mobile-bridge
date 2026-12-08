@@ -1304,6 +1304,37 @@ func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (
 	}, block
 }
 
+// capacityBriefing 为 Lead 控制回合生成能力档名额快照（BuildCapacityBriefing）。
+// 计数口径与派发选择一致：团队非终态 Run 的 dispatching/running 加派发窗口；
+// 本回合自己已登记在派发窗口里，从 Lead 档扣除。调用方不得持有 s.mu。
+func (s *Service) capacityBriefing(team *Team, task *Task) string {
+	s.mu.Lock()
+	inFlight := map[string]int{}
+	for _, run := range s.store.RunsByTeam(team.ID) {
+		if terminalRun(run.Status) {
+			continue
+		}
+		for i := range run.Tasks {
+			if run.Tasks[i].Status == TaskDispatching || run.Tasks[i].Status == TaskRunning {
+				inFlight[run.Tasks[i].MemberID]++
+			}
+		}
+	}
+	for key, pending := range s.teamMemberPending[team.ID] {
+		if pending > 0 {
+			member, _ := splitPendingLeaseKey(key)
+			inFlight[member] += pending
+		}
+	}
+	live := s.liveTaskCountLocked()
+	s.mu.Unlock()
+	if inFlight[task.MemberID] > 0 {
+		inFlight[task.MemberID]--
+		live = max(live-1, 0)
+	}
+	return BuildCapacityBriefing(team, inFlight, live, s.MaxLiveSessions)
+}
+
 // liveTaskCountLocked 统计网关所有团队的在途任务数（快照 dispatching/running
 // + 各团队派发窗口）。调用方持有 s.mu。
 func (s *Service) liveTaskCountLocked() int {
@@ -1953,6 +1984,10 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			leadBriefing = s.LeadBriefing(team)
 		}
 		if !task.IssueClassificationOnly {
+			// 只有会委派的控制回合需要名额快照：执行回合与汇总不派任务。
+			if task.ExecutionContext != ExecutionContextLeadRun && !task.Reduction {
+				leadBriefing += s.capacityBriefing(team, task)
+			}
 			leadBriefing += s.continuationBriefing(run, task, policy)
 			leadBriefing += s.backgroundTaskBriefing(run, task.ID)
 		}

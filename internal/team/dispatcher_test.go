@@ -4068,3 +4068,30 @@ func TestIssueClassificationRunUsesOnlyHistoricalIssueBriefing(t *testing.T) {
 		t.Fatal("ordinary Lead task should remain a visible conversation Run")
 	}
 }
+
+// TestAutoPlanLeadDispatchCarriesCapacitySnapshot：Lead 控制回合首派附带能力档
+// 名额快照（冻结进 SentText），本回合自身不计入 Lead 的在途数。
+func TestAutoPlanLeadDispatchCarriesCapacitySnapshot(t *testing.T) {
+	h := newDispatchHarness(t)
+	for i := range h.team.Members {
+		if h.team.Members[i].ID == "dev" {
+			h.team.Members[i].MaxSessions = 4
+		}
+	}
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	run := h.createAutoPlanRun(t)
+	_, sentText := h.waitForSubmission(t, "s-lead", "autoPlan Lead 名额快照")
+	for _, want := range []string{"[Capacity snapshot]", "- id=dev：在途 0 / 上限 4，空位 4\n", "- id=lead：在途 0，不限\n"} {
+		if !strings.Contains(sentText, want) {
+			t.Fatalf("Lead 首派缺少名额快照 %q:\n%s", want, sentText)
+		}
+	}
+	if strings.Index(sentText, "[Capacity snapshot]") < strings.Index(sentText, "[Team delegation]") {
+		t.Fatalf("名额快照应位于成员目录之后:\n%s", sentText)
+	}
+	if h.taskOf(run.ID, "lead").SentText != sentText {
+		t.Fatal("名额快照应随派发文本落盘")
+	}
+}
