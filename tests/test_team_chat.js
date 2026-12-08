@@ -144,28 +144,19 @@ test('team settings lists enabled agents without project history and adds with o
   assert.equal(changed.members.length,3);
 });
 
-test('team settings exposes ACP session rebinding and sends the selected session',async()=>{
+test('team settings leaves member sessions to the gateway: no rebind controls',async()=>{
   const team={...teams[0],project:'acp:project',version:2};
-  let patch=null;
+  const paths=[];
   const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    paths.push(path);
     if(path==='/api/teams/team-1'&&!options.method)return team;
     if(path==='/api/projects')return{agents:[]};
-    if(path==='/api/projects/acp%3Aproject/agents')return{agents:[
-      {sessionId:'sess-lead',title:'负责人会话',available:true},
-      {sessionId:'sess-alt',title:'备用会话',available:true},
-    ]};
-    if(path==='/api/teams/team-1/members/dev'&&options.method==='PATCH'){
-      patch=options.body;
-      return{...team,version:3,members:team.members.map(member=>member.id==='dev'?{...member,sessionId:patch.sessionId}:member)};
-    }
     throw new Error('unexpected request '+path);
   }});
   await settings.open(team);
-  const select=find(settings.body,'team-member-session')[1];
-  assert.deepEqual(select.children.map(option=>option.value),['','sess-alt']);
-  select.value='sess-alt';find(settings.body,'team-member-rebind')[1].onclick();await flush();
-  assert.deepEqual(patch,{sessionId:'sess-alt',version:2});
-  assert.equal(settings.team.members[1].sessionId,'sess-alt');
+  assert.equal(find(settings.body,'team-member-session').length,0);
+  assert.equal(find(settings.body,'team-member-rebind').length,0);
+  assert.ok(!paths.some(path=>path.endsWith('/agents')),'不再拉取候选会话');
 });
 
 test('team settings toggles automatic worktree provisioning through policy',async()=>{
