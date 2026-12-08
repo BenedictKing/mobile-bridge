@@ -245,6 +245,7 @@ func TestLeadBriefingListsCapabilityProfiles(t *testing.T) {
 		"同时最多 8 个任务在途（超出的排队）", "单个动作块最多 24 条动作", "整个 Run 最多 40 条任务",
 		// 线上验证：只说「超限排队」时主控把 12 个任务全堆在一个上限为 4 的档上。
 		"把多出的任务分给能力说明同样合适的其它档",
+		"合适的档有多个时优先选便宜快速的",
 	} {
 		if !strings.Contains(briefing, want) {
 			t.Fatalf("Lead 简报缺少 %q:\n%s", want, briefing)

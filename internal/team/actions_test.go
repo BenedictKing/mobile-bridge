@@ -1411,6 +1411,7 @@ func TestBuildLeadBriefing(t *testing.T) {
 		"id=dev", "tags=Claude Sonnet | 代码评审", "用户维护的能力提示", "同一能力档可同时承担多个任务", "相互独立的子任务应在同一动作块里并行派出",
 		"role=reviewer", "team-actions", `"sourceTaskId":"lead"`, "autoDispatch=true",
 		"给 Lead 自己一条 delegate 作为后续任务", "不要在该批动作中直接混用 summarize",
+		"只是汇总或整理结果（例如汇成一张表）不需要另派任务", "网关会自动让你在本会话汇总最终交付",
 		"本回合只负责澄清、归类、规划、派发或汇总", "不要在这里编辑文件、执行命令或启动子 Agent",
 		"由网关在独立执行会话中处理", "续做优先交给掌握上下文的原执行成员",
 		"一件可独立验收的交付交给一个成员", "不要按产品、架构、前端、后端、测试等工序横切接力",

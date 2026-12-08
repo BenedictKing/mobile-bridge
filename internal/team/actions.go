@@ -1073,7 +1073,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 		builder.WriteString("\n")
 	}
 	builder.WriteString(leadControlInstruction)
-	builder.WriteString("tags、能力说明、model 与 effort 是用户维护的能力提示；按它们选档——查找、批量机械改动交给便宜快速的档，架构判断、疑难调试交给强档——但不要臆测未标注的能力。相互独立的子任务应在同一动作块里并行派出，同一能力档也可以派多条。某个档的任务数超过它的「同时最多 N 个任务」时，把多出的任务分给能力说明同样合适的其它档，让它们同时执行；只有没有合适的其它档时才让任务排队（网关自动排队，不必等前一条结束再派）。\n")
+	builder.WriteString("tags、能力说明、model 与 effort 是用户维护的能力提示；按它们选档——查找、批量机械改动交给便宜快速的档，架构判断、疑难调试交给强档——但不要臆测未标注的能力。相互独立的子任务应在同一动作块里并行派出，同一能力档也可以派多条。某个档的任务数超过它的「同时最多 N 个任务」时，把多出的任务分给能力说明同样合适的其它档，让它们同时执行——合适的档有多个时优先选便宜快速的（低 effort、快速版模型、能力说明写明便宜的），不要因为同一种 Agent 就换到更贵的强档；只有没有合适的其它档时才让任务排队（网关自动排队，不必等前一条结束再派）。\n")
 	if team.HasAdvisor() {
 		builder.WriteString("role=advisor 的成员是只读方案顾问：需要独立方案、方案比较或文案意见时委派给它，不要让它实现；网关会自动附上用户原话，task 里只写要它回答的问题，不要夹带你自己的草稿结论。拿到顾问意见后按「一致点 / 采纳 / 不采纳及理由 / 需用户拍板」汇总。\n")
 	}
@@ -1098,7 +1098,9 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	} else {
 		builder.WriteString("当前 autoDispatch=false：delegate 与 request_context 只生成待确认预览，用户逐条批准后才执行；summarize 仍可执行。\n")
 	}
-	if run.Planning == nil {
+	if run.Planning == nil && run.AutoPlan {
+		builder.WriteString("如果需要等成员结果后再继续规划（根据结果决定下一批任务），请在首批动作中同时给 Lead 自己一条 delegate 作为后续任务；不要在该批动作中直接混用 summarize。只是汇总或整理结果（例如汇成一张表）不需要另派任务：全部任务结束后，网关会自动让你在本会话汇总最终交付，为此再派 Lead 或成员任务会把同一批结果汇总两遍。\n")
+	} else if run.Planning == nil {
 		builder.WriteString("如果需要等成员结果后由 Lead 汇总或继续规划，请在首批动作中同时给 Lead 自己一条 delegate 作为后续任务；不要在该批动作中直接混用 summarize。后续 Lead 任务取得结果后，再输出 summarize。\n")
 	} else {
 		builder.WriteString("网关会在本批任务结束后自动派发目标评估，无需创建仅为汇总的 Lead delegate。评估未完成时必须继续补缺口；round 是动作标签，不是目标完成结论。\n")
