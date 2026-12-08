@@ -190,7 +190,7 @@ func handoffFiles(runs []*Run) []string {
 				continue
 			}
 			for _, path := range task.ResultDetail.TouchedPaths {
-				if path = strings.TrimSpace(path); path != "" {
+				if path = strings.TrimSpace(path); path != "" && !looksLikeShellCommand(path) {
 					sequence++
 					count[path]++
 					last[path] = sequence
@@ -219,6 +219,13 @@ func handoffFiles(runs []*Run) []string {
 		}
 	}
 	return paths
+}
+
+// looksLikeShellCommand 识别旧账本里被误记为改动路径的命令原文（标题探针
+// 曾把含 apply/write 字样的命令当作编辑工具，见 reducer.toolCategory）。
+func looksLikeShellCommand(path string) bool {
+	return strings.HasPrefix(path, "cd ") || strings.ContainsAny(path, "\n|;<>&$`") ||
+		strings.Contains(path, " -")
 }
 
 // handoffCommands 取最近执行过的命令（去重，最新在前）。

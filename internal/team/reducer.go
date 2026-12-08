@@ -7,6 +7,7 @@ package team
 // journal 与账本（§3.1 原则 3）。
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -80,6 +81,13 @@ func AssistantFullText(turn *jsoncompat.Object) string {
 // apply 等）抽目标路径，命令类（bash/shell）抽命令首行；上限与截断标记见
 // mineActivitySummaries。
 func ExtractResult(sessionID string, turn *jsoncompat.Object, maxChars int) TaskResult {
+	return ExtractResultInCwd(sessionID, "", turn, maxChars)
+}
+
+// ExtractResultInCwd 同 ExtractResult，并把 cwd 内的绝对路径（Claude 等 Agent
+// 的编辑工具一律传绝对路径）折算为仓库相对路径记入 TouchedPaths；cwd 为空或
+// 路径在 cwd 之外时按原规则丢弃（TouchedPaths 要作 git pathspec）。
+func ExtractResultInCwd(sessionID, cwd string, turn *jsoncompat.Object, maxChars int) TaskResult {
 	if maxChars <= 0 {
 		maxChars = DefaultPolicy().MaxResultChars
 	}
@@ -101,7 +109,7 @@ func ExtractResult(sessionID string, turn *jsoncompat.Object, maxChars int) Task
 	} else {
 		result.Result = full
 	}
-	result.FileSummary, result.CommandSummary, result.TouchedPaths = mineActivitySummaries(turn)
+	result.FileSummary, result.CommandSummary, result.TouchedPaths = mineActivitySummaries(turn, cwd)
 	result.ExplorationCalls = mineExplorationCalls(turn)
 	if verdict := ExtractReviewVerdict(full); verdict != ReviewVerdictUnknown {
 		result.ReviewVerdict = verdict
@@ -134,7 +142,7 @@ var (
 // CommandSummary 的产物，changes 数组携带 {path,oldText,newText} 的结构化
 // 文件变更（changes.go appendContentChanges）。返回两份单行摘要（空串表示
 // 该类无内容），上限由 joinBoundedItems 保证。
-func mineActivitySummaries(turn *jsoncompat.Object) (fileSummary, commandSummary string, touchedPaths []string) {
+func mineActivitySummaries(turn *jsoncompat.Object, cwd string) (fileSummary, commandSummary string, touchedPaths []string) {
 	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
 	if messages == nil {
 		return "", "", nil
@@ -148,7 +156,7 @@ func mineActivitySummaries(turn *jsoncompat.Object) (fileSummary, commandSummary
 		}
 		seenPath[path] = true
 		paths = append(paths, path)
-		touchedPaths = append(touchedPaths, path)
+		touchedPaths = append(touchedPaths, relativeToCwd(path, cwd))
 	}
 	addCommand := func(command string) {
 		command = strings.TrimSpace(command)
@@ -171,6 +179,7 @@ func mineActivitySummaries(turn *jsoncompat.Object) (fileSummary, commandSummary
 		}
 		title, _ := message.MustGet("title").(string)
 		folded := strings.ToLower(strings.TrimSpace(title))
+		category := toolCategory(message, folded)
 		text, _ := message.MustGet("text").(string)
 		firstLine := text
 		if index := strings.IndexByte(text, '\n'); index >= 0 {
@@ -178,9 +187,9 @@ func mineActivitySummaries(turn *jsoncompat.Object) (fileSummary, commandSummary
 		}
 		firstLine = strings.TrimSpace(firstLine)
 		switch {
-		case containsAny(folded, commandToolProbes):
+		case category == toolCategoryCommand:
 			addCommand(firstLine)
-		case containsAny(folded, editToolProbes) && !strings.Contains(folded, "todo"):
+		case category == toolCategoryEdit:
 			// 结构化变更优先（acpview 已按 path 去重合并）；无 changes 时退回
 			// text——edit 类 rawInput 的 CommandSummary 就是目标路径
 			// （commandPreferred 含 file_path）。JSON 兜底串与 diff 首行
@@ -234,16 +243,45 @@ func mineExplorationCalls(turn *jsoncompat.Object) int {
 			continue
 		}
 		title, _ := message.MustGet("title").(string)
-		folded := strings.ToLower(strings.TrimSpace(title))
-		if strings.Contains(folded, "todo") {
+		switch toolCategory(message, strings.ToLower(strings.TrimSpace(title))) {
+		case toolCategoryTodo:
 			continue
-		}
-		if containsAny(folded, editToolProbes) {
-			break
+		case toolCategoryEdit:
+			return calls
 		}
 		calls++
 	}
 	return calls
+}
+
+const (
+	toolCategoryOther = iota
+	toolCategoryCommand
+	toolCategoryEdit
+	toolCategoryTodo
+)
+
+// toolCategory 归类一条工具调用。ACP 的结构化 kind（acpview 存为 toolKind）
+// 优先：Claude 等 Agent 的命令类 title 就是命令原文，命令里出现 apply/write/
+// patch 等字样（如 apply-decisions.ts）会被标题探针误判为编辑、把整条命令当
+// 路径。没有 toolKind 的 Agent 才退回标题子串探针。
+func toolCategory(message *jsoncompat.Object, foldedTitle string) int {
+	toolKind, _ := message.MustGet("toolKind").(string)
+	switch {
+	case toolKind == "execute":
+		return toolCategoryCommand
+	case toolKind == "edit" || toolKind == "delete" || toolKind == "move":
+		return toolCategoryEdit
+	case strings.Contains(foldedTitle, "todo") && (toolKind == "" || toolKind == "think" || toolKind == "other"):
+		return toolCategoryTodo
+	case toolKind != "":
+		return toolCategoryOther
+	case containsAny(foldedTitle, commandToolProbes):
+		return toolCategoryCommand
+	case containsAny(foldedTitle, editToolProbes):
+		return toolCategoryEdit
+	}
+	return toolCategoryOther
 }
 
 // containsAny 报告 text 是否包含 probes 里的任一子串。
@@ -254,6 +292,18 @@ func containsAny(text string, probes []string) bool {
 		}
 	}
 	return false
+}
+
+// relativeToCwd 把 cwd 内的绝对路径折算为相对路径；其余原样返回。
+func relativeToCwd(path, cwd string) string {
+	if cwd == "" || !filepath.IsAbs(path) {
+		return path
+	}
+	relative, err := filepath.Rel(filepath.Clean(cwd), filepath.Clean(path))
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return relative
 }
 
 // looksLikePath 是 text 兜底当作文件路径的启发式：单行、非 JSON 兜底串

@@ -2497,7 +2497,7 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 				s.observeQuestions(state, dispatch, snapshot)
 				return false, session, observed
 			case "completed":
-				result := ExtractResult(dispatch.sessionID, turn, policy.MaxResultChars)
+				result := ExtractResultInCwd(dispatch.sessionID, s.resolver.Cwd(dispatch.sessionID), turn, policy.MaxResultChars)
 				if run := s.store.Run(state.runID); run != nil && run.AutoPlan {
 					if task := findTaskIn(run, dispatch.taskID); task != nil &&
 						task.ExecutionContext == ExecutionContextLeadRun &&

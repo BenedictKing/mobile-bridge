@@ -267,3 +267,69 @@ func TestComposeShrinksOversizedHandoffAndSkipsReduction(t *testing.T) {
 		t.Fatalf("汇总任务不接收交接包: %q chars=%d", composed.text, composed.handoffChars)
 	}
 }
+
+// Claude 的命令类工具 title 就是命令原文；带 toolKind 时必须按结构化类型
+// 归类，命令里的 apply/write 字样不能把整条命令误记为改动路径。
+func TestToolKindOverridesTitleProbes(t *testing.T) {
+	turn := jsoncompat.NewObject()
+	messages := &jsoncompat.Array{}
+	add := func(title, toolKind, text string) {
+		message := jsoncompat.NewObject()
+		message.Set("kind", "toolCall")
+		message.Set("role", "activity")
+		message.Set("title", title)
+		if toolKind != "" {
+			message.Set("toolKind", toolKind)
+		}
+		message.Set("text", text)
+		messages.Items = append(messages.Items, message)
+	}
+	command := "cd services/api && cat src/lib/apply-decisions.ts"
+	add(command, "execute", command)
+	add("grep TODO src", "search", "")
+	add("Edit src/a.ts", "edit", "src/a.ts")
+	turn.Set("messages", messages)
+	result := ExtractResult("s", turn, 1000)
+	if len(result.TouchedPaths) != 1 || result.TouchedPaths[0] != "src/a.ts" {
+		t.Fatalf("命令不应被记为改动路径: %+v", result.TouchedPaths)
+	}
+	if !strings.Contains(result.CommandSummary, "apply-decisions.ts") {
+		t.Fatalf("toolKind=execute 应记入命令摘要: %q", result.CommandSummary)
+	}
+	if result.ExplorationCalls != 2 {
+		t.Fatalf("含 apply 的命令与 grep TODO 都是编辑前的探索: %d", result.ExplorationCalls)
+	}
+}
+
+func TestHandoffFilesDropLegacyCommandPaths(t *testing.T) {
+	run := &Run{ID: "r", Tasks: []Task{
+		completedTask("done", "dev", "完成", "cd services/api && read -r -d '' SCRIPT <<'EOF' || true", "src/lib/backfill-diff.ts"),
+		{ID: "next"},
+	}}
+	pack := BuildHandoffPack(run, &run.Tasks[1], HandoffSource{})
+	if !strings.Contains(pack, "src/lib/backfill-diff.ts") || strings.Contains(pack, "read -r") {
+		t.Fatalf("旧账本里误记的命令串不应进入关键文件: %s", pack)
+	}
+}
+
+func TestExtractResultRelativizesAbsoluteEditPathsInsideCwd(t *testing.T) {
+	turn := jsoncompat.NewObject()
+	messages := &jsoncompat.Array{}
+	for _, path := range []string{"/repo/app/src/a.ts", "/elsewhere/b.ts", "/repo/app/../escape.ts"} {
+		message := jsoncompat.NewObject()
+		message.Set("kind", "toolCall")
+		message.Set("role", "activity")
+		message.Set("title", "Edit")
+		message.Set("toolKind", "edit")
+		message.Set("text", path)
+		messages.Items = append(messages.Items, message)
+	}
+	turn.Set("messages", messages)
+	result := ExtractResultInCwd("s", "/repo/app", turn, 1000)
+	if len(result.TouchedPaths) != 1 || result.TouchedPaths[0] != "src/a.ts" {
+		t.Fatalf("只有 cwd 内的绝对路径折算为相对路径: %+v", result.TouchedPaths)
+	}
+	if !strings.Contains(result.FileSummary, "/repo/app/src/a.ts") {
+		t.Fatalf("展示用文件摘要保持原样: %q", result.FileSummary)
+	}
+}

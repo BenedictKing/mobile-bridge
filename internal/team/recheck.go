@@ -55,7 +55,7 @@ func (s *Service) RecheckRun(runID string) (*Run, error) {
 		if run.AutoPlan && task.MemberID == team.LeadID && task.ExecutionContext != ExecutionContextLeadRun {
 			continue
 		}
-		result := ExtractResult(sessionID, turn, policyOf(team).MaxResultChars)
+		result := ExtractResultInCwd(sessionID, s.resolver.Cwd(sessionID), turn, policyOf(team).MaxResultChars)
 		recovered = append(recovered, Transition{TaskID: task.ID, Result: &result})
 	}
 	return s.commitRecheckedResults(run, recovered)
