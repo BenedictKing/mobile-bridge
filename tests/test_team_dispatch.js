@@ -112,3 +112,20 @@ test('opening a team conversation keeps the chat tab while dashboard and Run pag
   context.teamDashboardPage.hidden=true;context.openRunRoute='run-1';$('team-run').hidden=false;
   context.syncWorkspaceNavigation();assert.equal($('teams-button').classList.active,true);
 });
+test('teams entry jumps to the current project team and falls back to the dashboard',()=>{
+  const start=source.indexOf('function openTeamsEntry(){'),end=source.indexOf('/* 团队工作台独立使用 #teams 深链',start);
+  assert.ok(start>=0&&end>start);
+  const run=({currentTeam=null,state={host:'local',project:'kimi:work',cwd:'/work'},chatHidden=false}={})=>{
+    const teamChat=new TeamChatController({root:{}});teamChat.setTeams(teams);
+    const opened=[];
+    const context={$:()=>({hidden:chatHidden}),currentTeam,state,teamChat,toast(){},
+      openTeamChat:async team=>{opened.push(team.id);},openTeamDashboard:()=>opened.push('dashboard')};
+    vm.runInNewContext(source.slice(start,end),context);context.openTeamsEntry();
+    return opened;
+  };
+  assert.deepEqual(run(),['project-team']);
+  assert.deepEqual(run({currentTeam:teams[1]}),['dashboard']);
+  assert.deepEqual(run({state:{host:'local',project:'kimi:none',cwd:'/none'}}),['dashboard']);
+  assert.deepEqual(run({state:{host:'ssh-box',project:'kimi:work',cwd:'/work'}}),['dashboard']);
+  assert.deepEqual(run({chatHidden:true}),['dashboard']);
+});
