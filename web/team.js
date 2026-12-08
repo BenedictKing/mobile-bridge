@@ -151,6 +151,23 @@ function teamTaskSessionId(task,detail){
   return task.result?.sessionId||task.dispatchSessionId||thread?.providerSessionId||'';
 }
 
+// Run 的会话用量标签：运行中显示「会话 在途 M / 上限 L · 已开 N」，结束后只显示
+// 已开会话数；悬停说明上限含义与网关全部团队的在途总数。没有会话时不显示。
+function teamRunSessionsLabel(sessions,running){
+  const t=BridgeI18n.t;
+  if(!sessions)return null;
+  const opened=Number(sessions.opened)||0,inFlight=Number(sessions.inFlight)||0,limit=Number(sessions.limit)||0;
+  if(!opened&&!inFlight)return null;
+  const text=running?t('会话 在途 ')+inFlight+(limit?' / '+limit:'')+t(' · 已开 ')+opened:t('已开 ')+opened+t(' 个会话');
+  const title=[t('每个任务一个会话；同一能力档可同时开多个。')];
+  if(limit)title.push(t('本 Run 同时在途上限 ')+limit);
+  if(sessions.gatewayLive!=null){
+    const gatewayLimit=Number(sessions.gatewayLimit)||0;
+    title.push(t('网关所有团队在途 ')+sessions.gatewayLive+(gatewayLimit?' / '+gatewayLimit:t('（不限）')));
+  }
+  return {text,title:title.join('\n')};
+}
+
 // Run 与事项共用的结果投影。传入 submit 时提供「确认符合要求」入口（走
 // goal-review assess，全部条件记为满足）；补充需求仍统一由聊天入口归集，
 // feedback 回调负责把用户带到团队聊天。
@@ -2238,6 +2255,8 @@ class TeamRunScreen{
     const verifyBadge=this.renderVerifyBadge();
     if(verifyBadge)statusLine.append(verifyBadge);
     if(detail.round)statusLine.append(this.node('span',t('第 ')+detail.round+t(' 轮'),'muted'));
+    const sessionsLabel=teamRunSessionsLabel(detail.sessions,!TEAM_TERMINAL_RUN_STATUSES.has(detail.status));
+    if(sessionsLabel){const chip=this.node('span',sessionsLabel.text,'muted team-run-sessions');chip.title=sessionsLabel.title;statusLine.append(chip);}
     info.append(statusLine);
     head.append(back,info,this.renderActions());
     root.append(head);
@@ -3057,4 +3076,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamTaskSessionId};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamTaskSessionId,teamRunSessionsLabel};

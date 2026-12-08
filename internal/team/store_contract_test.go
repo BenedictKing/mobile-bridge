@@ -151,6 +151,12 @@ func (m *memStore) RunsByTeam(teamID string) []*Run {
 	return runs
 }
 
+func (m *memStore) LiveTaskCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return liveTaskCount(m.runs)
+}
+
 func (m *memStore) SaveRun(run *Run) error {
 	if run == nil {
 		return errors.New("run 不能为 nil")

@@ -2783,6 +2783,23 @@ func deliveryPlainText(text string) string {
 // （§12 工作项 5）+ 每任务 result:{sessionId,turnId,result,resultChars,
 // truncated}|null（§6.5，由 TaskResult 组装；无结果为 null）+ delivery
 // 交付证据块（§8 阶段三，按 Run 所属团队解析评审维度）。
+// runSessionsProjection 是运行详情的会话用量：本 Run 开过的执行会话数、在途
+// 数与 Run 并行上限；gatewayLive/gatewayLimit 是网关所有团队的在途总数与上限
+// （0 = 不限），派发被网关总上限挡住时界面据此说明原因。
+func (h *handler) runSessionsProjection(run *team.Run, teamRow *team.Team) *jsoncompat.Object {
+	usage := team.RunSessions(run, team.PolicyOf(teamRow))
+	sessions := jsoncompat.NewObject()
+	sessions.Set("opened", jsoncompat.Num(usage.Opened))
+	sessions.Set("inFlight", jsoncompat.Num(usage.InFlight))
+	sessions.Set("limit", jsoncompat.Num(usage.Limit))
+	if h.server.Teams != nil {
+		live, limit := h.server.Teams.LiveSessionUsage()
+		sessions.Set("gatewayLive", jsoncompat.Num(live))
+		sessions.Set("gatewayLimit", jsoncompat.Num(limit))
+	}
+	return sessions
+}
+
 func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 	raw, err := run.MarshalJSON()
 	if err != nil {
@@ -2804,6 +2821,7 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 	if run.Swarm != nil {
 		detail.Set("swarm", h.swarmProject(run))
 	}
+	detail.Set("sessions", h.runSessionsProjection(run, teamRow))
 	if tasks, ok := detail.MustGet("tasks").(*jsoncompat.Array); ok {
 		var sourceSessions map[string]string
 		tasksByID := make(map[string]*team.Task, len(run.Tasks))

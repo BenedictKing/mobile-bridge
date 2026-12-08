@@ -173,6 +173,22 @@ test('task session resolution uses result, dispatch and work-line thread; member
   assert.equal(teamTaskSessionId(null,detail),'');
 });
 
+test('run sessions label shows in-flight usage while running and opened count after',()=>{
+  const saved=global.BridgeI18n;global.BridgeI18n={t:value=>value};
+  try{
+    const {teamRunSessionsLabel}=require('../web/team.js');
+    const sessions={opened:12,inFlight:10,limit:12,gatewayLive:10,gatewayLimit:24};
+    const running=teamRunSessionsLabel(sessions,true);
+    assert.equal(running.text,'会话 在途 10 / 12 · 已开 12');
+    assert.match(running.title,/本 Run 同时在途上限 12/);
+    assert.match(running.title,/网关所有团队在途 10 \/ 24/);
+    assert.equal(teamRunSessionsLabel(sessions,false).text,'已开 12 个会话');
+    assert.match(teamRunSessionsLabel({...sessions,gatewayLimit:0},true).title,/网关所有团队在途 10（不限）/);
+    assert.equal(teamRunSessionsLabel({opened:0,inFlight:0,limit:12},true),null,'还没开会话时不显示');
+    assert.equal(teamRunSessionsLabel(undefined,true),null,'旧响应没有 sessions 字段时不显示');
+  }finally{global.BridgeI18n=saved;}
+});
+
 test('focus and pointer previews preserve task buttons and terminate during refresh',t=>{
   const{root,doc}=installDOM(t),controller=new TeamLivePanelController({root});
   controller.team={id:'team',members:[]};controller.run=controller.detail={id:'run',tasks:[{id:'a',status:'running'},{id:'b',status:'planned',dependsOn:['a']}]};

@@ -2,6 +2,7 @@ package team
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -253,5 +254,49 @@ func TestLeadBriefingListsCapabilityProfiles(t *testing.T) {
 	}
 	if strings.Contains(briefing, "id=rev · name=rev · agent=zcode · model=kimi-k2.5 · effort=high · role=reviewer · 同时最多") {
 		t.Fatal("未设置并发上限的能力档不应显示上限")
+	}
+}
+
+// TestRunSessionsCountsWorkLinesAndInFlight：已开会话按工作线去重、不含 Lead
+// 控制会话；在途只在非终态 Run 中计数；上限取 maxParallelTasks。
+func TestRunSessionsCountsWorkLinesAndInFlight(t *testing.T) {
+	policy := DefaultPolicy()
+	policy.MaxParallelTasks = 12
+	run := &Run{ID: "r", Status: RunDispatching,
+		Threads: []ExecutionThread{
+			{ID: "th_lead_control", ExecutionContext: ExecutionContextLeadControl, ProviderSessionID: "control"},
+			{ID: "th_a_1", ProviderSessionID: "s1"},
+			{ID: "th_a_2", ProviderSessionID: "s2"},
+			{ID: "th_a_3", ProviderSessionID: "s2"}, // 续用同一会话
+			{ID: "th_b_1"},                         // 尚未绑定会话
+		},
+		Tasks: []Task{{ID: "a", Status: TaskRunning}, {ID: "b", Status: TaskDispatching}, {ID: "c", Status: TaskCompleted}, {ID: "d", Status: TaskPlanned}},
+	}
+	if got := RunSessions(run, policy); got != (RunSessionUsage{Opened: 2, InFlight: 2, Limit: 12}) {
+		t.Fatalf("运行中用量不对: %+v", got)
+	}
+	run.Status = RunFailed
+	if got := RunSessions(run, policy); got.InFlight != 0 || got.Opened != 2 {
+		t.Fatalf("终态 Run 不应再计在途: %+v", got)
+	}
+}
+
+func TestStoreLiveTaskCountSkipsTerminalRuns(t *testing.T) {
+	dir := t.TempDir()
+	store := LoadStore(filepath.Join(dir, "teams.json"), filepath.Join(dir, "runs.json"))
+	team := &Team{ID: "team", Name: "t", LeadID: "lead", Members: []TeamMember{{ID: "lead", AgentKind: "kimi", Role: RoleLead, Enabled: true}}}
+	if err := store.SaveTeam(team); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []*Run{
+		{ID: "live", TeamID: "team", Status: RunDispatching, Tasks: []Task{{ID: "a", Status: TaskRunning}, {ID: "b", Status: TaskDispatching}, {ID: "c", Status: TaskCompleted}}},
+		{ID: "done", TeamID: "team", Status: RunFailed, Tasks: []Task{{ID: "a", Status: TaskRunning}}},
+	} {
+		if err := store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := store.LiveTaskCount(); got != 2 {
+		t.Fatalf("在途应只计非终态 Run 的 dispatching/running: %d", got)
 	}
 }

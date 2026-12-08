@@ -1307,21 +1307,51 @@ func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (
 // liveTaskCountLocked 统计网关所有团队的在途任务数（快照 dispatching/running
 // + 各团队派发窗口）。调用方持有 s.mu。
 func (s *Service) liveTaskCountLocked() int {
-	count := 0
-	for _, run := range s.store.Runs() {
-		if terminalRun(run.Status) {
-			continue
-		}
-		for i := range run.Tasks {
-			if run.Tasks[i].Status == TaskDispatching || run.Tasks[i].Status == TaskRunning {
-				count++
-			}
-		}
-	}
+	count := s.store.LiveTaskCount()
 	for _, pending := range s.teamPending {
 		count += pending
 	}
 	return count
+}
+
+// LiveSessionUsage 返回网关所有团队的在途任务数（≈在用会话）与上限
+// MaxLiveSessions（0 = 不限），供运行详情展示资源占用。
+func (s *Service) LiveSessionUsage() (live, limit int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.liveTaskCountLocked(), s.MaxLiveSessions
+}
+
+// RunSessionUsage 是单个 Run 的会话用量：Opened 为本 Run 工作线绑定过的执行
+// 会话数（去重，不含 Lead 控制会话），InFlight 为在途任务数，Limit 为 Run 的
+// 并行上限 maxParallelTasks。
+type RunSessionUsage struct {
+	Opened   int `json:"opened"`
+	InFlight int `json:"inFlight"`
+	Limit    int `json:"limit"`
+}
+
+// RunSessions 统计 run 的会话用量。
+func RunSessions(run *Run, policy TeamPolicy) RunSessionUsage {
+	usage := RunSessionUsage{Limit: policy.MaxParallelTasks}
+	if run == nil {
+		return usage
+	}
+	seen := map[string]bool{}
+	for _, thread := range run.Threads {
+		if thread.ExecutionContext != ExecutionContextLeadControl && thread.ProviderSessionID != "" && !seen[thread.ProviderSessionID] {
+			seen[thread.ProviderSessionID] = true
+			usage.Opened++
+		}
+	}
+	if !terminalRun(run.Status) {
+		for i := range run.Tasks {
+			if run.Tasks[i].Status == TaskDispatching || run.Tasks[i].Status == TaskRunning {
+				usage.InFlight++
+			}
+		}
+	}
+	return usage
 }
 
 // teamMemberPendingDelta 对称调整团队派发窗口的工作线占用计数（s.mu 保护）；

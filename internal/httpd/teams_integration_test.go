@@ -1924,6 +1924,12 @@ func TestTeamIntegration2BroadcastParallel(t *testing.T) {
 	if devSession == leadExecutionSession || devSession == leadControl {
 		t.Fatalf("dev 分支应在自己的工作线会话: %s", devSession)
 	}
+	// 运行详情的会话用量：两条工作线各一个会话（不含 Lead 控制会话），终态不计在途。
+	sessions, _ := detail["sessions"].(map[string]any)
+	if sessions == nil || sessions["opened"] != float64(2) || sessions["inFlight"] != float64(0) ||
+		sessions["limit"] == nil || sessions["gatewayLimit"] == nil {
+		t.Fatalf("运行详情应带会话用量: %v", detail["sessions"])
+	}
 	branches := []struct{ id, session string }{{"grp-lead", leadExecutionSession}, {"grp-dev", devSession}}
 	for _, branch := range branches {
 		card := teamTaskOf(t, detail, branch.id)

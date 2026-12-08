@@ -243,6 +243,7 @@
 .team-run-info{flex:1;min-width:180px}
 .team-run-info h1{font-size:17px;margin:0 0 4px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter:-.2px}
 .team-run-status{display:flex;align-items:center;gap:8px;margin:0;font-size:11px;flex-wrap:wrap}
+.team-run-sessions{white-space:nowrap;cursor:help}
 .team-stop-reason{color:var(--warning-text)}
 .team-run-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .team-run-actions button,.team-toolbar button,.team-actions button:not(.primary),.team-card-head button,.task-actions button,.team-schedule>button:not(.task-dep-chip){border:1px solid var(--line);background:var(--surface);border-radius:var(--r-sm);padding:9px 14px;font-size:12px;color:var(--muted)}

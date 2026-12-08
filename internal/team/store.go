@@ -52,6 +52,7 @@ type TeamStore interface {
 	Runs() []*Run
 	RunsWithPendingRequests() []*Run
 	RunsByTeam(teamID string) []*Run
+	LiveTaskCount() int
 	SaveRun(run *Run) error
 	DeleteRun(id string, version uint64) error
 }
@@ -473,6 +474,30 @@ func (s *Store) Runs() []*Run {
 		}
 	}
 	return runs
+}
+
+// LiveTaskCount 统计非终态 Run 中 dispatching/running 的任务数。只读计数，
+// 不克隆 Run：派发选择与运行详情都会频繁调用。
+func (s *Store) LiveTaskCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return liveTaskCount(s.runs)
+}
+
+// liveTaskCount 是 TeamStore 实现共用的在途计数（调用方持有存储锁）。
+func liveTaskCount(runs map[string]*Run) int {
+	count := 0
+	for _, run := range runs {
+		if run == nil || terminalRun(run.Status) {
+			continue
+		}
+		for i := range run.Tasks {
+			if run.Tasks[i].Status == TaskDispatching || run.Tasks[i].Status == TaskRunning {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func (s *Store) RunsWithPendingRequests() []*Run {
