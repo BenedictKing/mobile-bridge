@@ -1171,3 +1171,15 @@ test('native shell result messages render as command cards and load truncated ou
   assert.match(node.children[1].textContent,/\[output truncated\]$/);
   timeline.dispose();
 });
+
+test('completed plans collapse to their title while running plans keep their entries',()=>{
+  const{timeline}=setup();
+  const entries=[{content:'入队',status:'completed'},{content:'核对',status:'completed'}];
+  const done=timeline.renderRow({key:'plan-done',role:'activity',kind:'plan',entries,text:'',version:'v1'},false);
+  assert.equal(done.dataset.planDone,'');
+  const running=timeline.renderRow({key:'plan-run',role:'activity',kind:'plan',entries:[entries[0],{content:'核对',status:'in_progress'}],text:'',version:'v1'},false);
+  assert.equal(running.dataset.planDone,undefined);
+  const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
+  assert.match(css,/\.activity\[data-plan-done\]:not\(\[open\]\) \.activity-body,/);
+  timeline.dispose();
+});
