@@ -232,6 +232,7 @@ func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team,
 type dispatchExtras struct {
 	handoff    string
 	continuity sessionContinuity
+	scout      scoutBriefing
 }
 
 func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string, extras dispatchExtras, providerSessionID string) (*taskDispatch, error) {
@@ -401,6 +402,10 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		}
 		if composed.handoffChars > 0 {
 			event.Payload["handoffChars"] = jsoncompat.Num(composed.handoffChars)
+		}
+		if extras.scout.text != "" {
+			event.Payload["scoutFiles"] = extras.scout.files
+			event.Payload["scoutDropped"] = jsoncompat.Num(extras.scout.dropped)
 		}
 		if continuity := extras.continuity; continuity.Mode != "" {
 			event.Payload["sessionContinuity"] = continuity.Mode

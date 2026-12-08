@@ -158,7 +158,7 @@ func handoffRunTasks(run *Run, skip map[string]bool) []*Task {
 	for i := range run.Tasks {
 		task := &run.Tasks[i]
 		// Lead 控制回复多为沟通与派发，不含可交接的工作事实，不计入。
-		if skip[task.ID] || task.Status != TaskCompleted || task.IssueClassificationOnly ||
+		if skip[task.ID] || task.Status != TaskCompleted || task.IssueClassificationOnly || IsScoutTask(task) ||
 			(task.ExecutionContext == ExecutionContextLeadControl && !task.Reduction) || handoffResult(task) == "" {
 			continue
 		}

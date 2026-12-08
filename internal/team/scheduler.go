@@ -252,6 +252,10 @@ func ReadyTasks(run *Run, policy TeamPolicy, inFlight int, memberBusy map[string
 		if blocked || !released || busy[taskLeaseKey(&task)] {
 			continue
 		}
+		// 侦察软依赖（scout.go）：等侦察到达终态再派发，成败都不阻塞。
+		if task.ScoutTaskID != "" && !terminalTask(statuses[task.ScoutTaskID]) && statuses[task.ScoutTaskID] != "" {
+			continue
+		}
 		if TakesWriteLock(&task) {
 			// exclusive（含历史数据里的空值，默认写策略为独占）。
 			cwd, resolved := cwdByTask[task.ID]

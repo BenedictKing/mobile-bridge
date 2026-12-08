@@ -274,6 +274,10 @@ test('team settings offers capability presets and toggles read-only advisor',asy
   const checkbox=toggles[0].children[0];checkbox.checked=true;checkbox.onchange();await flush();
   assert.deepEqual(patches,[{role:'advisor',version:2}]);
   assert.match(find(settings.body,'team-member-role')[1].textContent,/只读顾问/);
+  const scouts=find(settings.body,'team-member-scout');
+  assert.equal(scouts.length,1,'主控不提供侦察开关');
+  scouts[0].children[0].checked=true;scouts[0].children[0].onchange();await flush();
+  assert.deepEqual(patches[1],{role:'scout',version:3});
 });
 
 test('team settings enables save only when typed or committed tags change the member',async()=>{

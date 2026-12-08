@@ -504,6 +504,11 @@ type Task struct {
 	OwnedPaths     []string `json:"ownedPaths,omitempty"`
 	ForbiddenPaths []string `json:"forbiddenPaths,omitempty"`
 	DoneWhen       string   `json:"doneWhen,omitempty"`
+	// ScoutFor 非空表示这是网关插入的侦察任务（scout.go），值为它服务的主任务；
+	// ScoutTaskID 是主任务的软依赖：等侦察到达终态（成败均可）再派发，侦察
+	// 失败不级联终止主任务。
+	ScoutFor    string `json:"scoutFor,omitempty"`
+	ScoutTaskID string `json:"scoutTaskId,omitempty"`
 	// HeadRevision/DiffHash 是审查任务派发时记录的工作区版本绑定（共享 cwd
 	// 的 HEAD 与内容哈希）：被审路径的后续写入使裁决过期（ReviewVerdictStale），
 	// 旧 passed 不能充当新内容的交付证据。空=未绑定（未声明 reviewOf 的审查保持旧行为）。
@@ -741,7 +746,7 @@ var taskKnownFields = map[string]bool{
 	"cachedFrom": true,
 	"error":      true, "outcome": true, "stopReason": true, "instructionsHead": true,
 	"sentText": true, "reduction": true, "triageFor": true,
-	"reviewOf": true, "reviewPaths": true, "ownedPaths": true, "forbiddenPaths": true, "doneWhen": true, "headRevision": true, "diffHash": true, "reviewVerdictStale": true,
+	"reviewOf": true, "reviewPaths": true, "ownedPaths": true, "forbiddenPaths": true, "doneWhen": true, "scoutFor": true, "scoutTaskId": true, "headRevision": true, "diffHash": true, "reviewVerdictStale": true,
 }
 
 var taskResultKnownFields = map[string]bool{
@@ -1263,6 +1268,12 @@ func (t *Task) jsonObject() *jsoncompat.Object {
 	}
 	if t.DoneWhen != "" {
 		object.Set("doneWhen", t.DoneWhen)
+	}
+	if t.ScoutFor != "" {
+		object.Set("scoutFor", t.ScoutFor)
+	}
+	if t.ScoutTaskID != "" {
+		object.Set("scoutTaskId", t.ScoutTaskID)
 	}
 	if t.HeadRevision != "" {
 		object.Set("headRevision", t.HeadRevision)

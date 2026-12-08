@@ -15,7 +15,8 @@ func taskLeaseKey(task *Task) string {
 	if task == nil {
 		return ""
 	}
-	if task.WorkflowID != "" {
+	// 侦察任务各用独立会话，多个主任务的侦察可并行。
+	if task.WorkflowID != "" || IsScoutTask(task) {
 		return task.MemberID + ":" + executionThreadIDForTask(task)
 	}
 	return task.MemberID

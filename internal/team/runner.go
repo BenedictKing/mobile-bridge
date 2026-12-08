@@ -1745,7 +1745,7 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 		cwd = ""
 	}
-	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "") && s.ExecutionSessions != nil
+	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "" || IsScoutTask(task)) && s.ExecutionSessions != nil
 	continuity := sessionContinuity{}
 	if autoWorkspace {
 		independentExecution = true
@@ -1778,6 +1778,9 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			}
 			executionCwd = path
 		}
+		if executionCwd == "" && IsScoutTask(task) {
+			executionCwd = s.scoutCwd(team, run, task) // 侦察在主任务的项目目录里进行
+		}
 		if executionCwd == "" {
 			executionCwd = s.resolver.Cwd(member.SessionID)
 		}
@@ -1791,13 +1794,17 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			providerSessionID = bound.ProviderSessionID
 		} else if bound == nil {
 			continuity = s.planSessionContinuity(team, run, task, member, executionCwd, time.Now())
+			// 新建会话去做写任务时先侦察（scout.go）：主任务本轮不派发，等侦察结束。
+			if scout := s.scoutCandidate(team, run, task, continuity); scout != nil && s.insertScoutTask(state, run, task, scout) {
+				return
+			}
 		}
 		var createErr error
 		provisionRunID := run.ID
 		if task.WorkflowID != "" {
 			provisionRunID += "-workflow-" + task.WorkflowID
 		}
-		if run.Swarm != nil && swarmWorker(team, task) {
+		if run.Swarm != nil && swarmWorker(team, task) || IsScoutTask(task) {
 			provisionRunID += "-" + task.ID
 		}
 		if autoWorkspace {
@@ -1958,9 +1965,15 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	case coldSession && !IsReviewTask(team, task) && !IsAdvisorTask(team, task):
 		handoff = BuildHandoffPack(run, task, s.handoffSource(run)) + buildMigratedContext(continuity)
 	}
+	// 侦察结果（已校验）随主任务首派冻结；重派时会话已收到过，不再附带。
+	scoutBrief := scoutBriefing{}
+	if task.ScoutTaskID != "" && task.DispatchSessionID == "" {
+		scoutBrief = renderScoutPack(findTaskIn(run, task.ScoutTaskID), cwd)
+		handoff += scoutBrief.text
+	}
 	state.mu.Lock()
 	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff,
-		dispatchExtras{handoff: handoff, continuity: continuity}, providerSessionID)
+		dispatchExtras{handoff: handoff, continuity: continuity, scout: scoutBrief}, providerSessionID)
 	if err == nil && dispatch != nil {
 		s.teamPendingDelta(teamID, -1)
 		s.teamMemberPendingDelta(teamID, dispatchMember, -1)

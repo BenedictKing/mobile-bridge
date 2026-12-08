@@ -473,7 +473,7 @@ func runHasUnfinishedExecution(team *Team, run *Run) bool {
 	}
 	for i := range run.Tasks {
 		task := &run.Tasks[i]
-		if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID {
+		if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID || IsScoutTask(task) {
 			continue
 		}
 		switch task.Status {
@@ -531,7 +531,7 @@ func validateActionReviewOrder(team *Team, run *Run, actions []Action, byKey map
 	if run != nil {
 		for i := range run.Tasks {
 			task := &run.Tasks[i]
-			if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID {
+			if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID || IsScoutTask(task) {
 				continue
 			}
 			switch task.Status {
@@ -653,6 +653,8 @@ func validateActionEntry(entry *jsoncompat.Object, team *Team, run *Run, policy 
 			violations = append(violations, fmt.Sprintf("第 %d 条动作引用了不存在的成员：%q", ordinal, member))
 		} else if !target.Enabled {
 			violations = append(violations, fmt.Sprintf("第 %d 条动作引用了已停用的成员：%q", ordinal, member))
+		} else if target.Role == RoleScout && target.ID != team.LeadID {
+			violations = append(violations, fmt.Sprintf("第 %d 条动作引用了侦察成员 %q：侦察由网关在写任务前自动安排，不能直接委派", ordinal, member))
 		}
 	}
 	if raw, has := entry.Get("review"); has {
@@ -1030,7 +1032,8 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 	builder.WriteString("你是本次自动规划的 Lead。以下是启用成员；委派时 member 必须使用这里的真实 ID：\n")
 	for i := range team.Members {
 		member := &team.Members[i]
-		if !member.Enabled {
+		// 侦察成员由网关自动调度，不列给 Lead，避免被委派。
+		if !member.Enabled || member.Role == RoleScout && member.ID != team.LeadID {
 			continue
 		}
 		name := strings.Join(strings.Fields(member.Name), " ")
@@ -1498,7 +1501,7 @@ func ValidateExecutableWithDeps(run *Run, team *Team, policy TeamPolicy, action 
 		var uncovered []string
 		for i := range run.Tasks {
 			task := &run.Tasks[i]
-			if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID {
+			if IsReviewTask(team, task) || task.Reduction || task.MemberID == team.LeadID || IsScoutTask(task) {
 				continue
 			}
 			switch task.Status {

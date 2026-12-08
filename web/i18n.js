@@ -1089,6 +1089,8 @@ const en={
   "会话尚未加载完成，暂时无法迁移或压缩": "The chat has not finished loading yet, so it cannot be migrated or compacted.",
   "只读顾问": "Read-only advisor",
   "只读顾问（只出方案，不改文件）": "Read-only advisor (proposals only, no file edits)",
+  "侦察": "Scout",
+  "侦察（写任务前自动摸清相关代码，建议用便宜模型）": "Scout (maps the relevant code before write tasks; a cheap model is recommended)",
   "保存标签": "Save tags",
   "保存": "Save",
   "权限": "Permissions",

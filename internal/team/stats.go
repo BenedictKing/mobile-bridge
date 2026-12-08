@@ -55,6 +55,10 @@ type ContextStat struct {
 	Continuity       string `json:"continuity,omitempty"`
 	Resumed          int    `json:"resumed"`
 	Migrated         int    `json:"migrated"`
+	// ScoutFiles 是主任务收到的已校验侦察文件数，ScoutHits 是主任务实际改动
+	// 的文件中出现在侦察结果里的个数（scout.go 命中率的分子）。
+	ScoutFiles int `json:"scoutFiles"`
+	ScoutHits  int `json:"scoutHits"`
 }
 
 type TaskStat struct {
@@ -281,6 +285,7 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		termEvent bool
 		context   ContextStat
 		recorded  bool // task_completed 是否携带 explorationCalls 字段
+		scout     []string
 	}
 	pairs := map[[2]any]*timingPair{}
 	order := []string{} // 任务首次派发序（快照缺任务时的兜底序）
@@ -319,6 +324,10 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 			entry.dispatch = event.CreatedAt // 同键重复事件（commitRun 重试）last-wins
 			entry.context.ContextChars = payloadInt(event.Payload, "contextChars")
 			entry.context.HandoffChars = payloadInt(event.Payload, "handoffChars")
+			if files := payloadStrings(event.Payload, "scoutFiles"); len(files) > 0 {
+				entry.scout = files
+				entry.context.ScoutFiles = len(files)
+			}
 			if continuity := payloadString(event.Payload, "sessionContinuity"); continuity != "" {
 				entry.context.Continuity = continuity
 				entry.context.Resumed = boolInt(continuity == ContinuityResume)
@@ -343,6 +352,9 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 				entry.terminal = event.CreatedAt
 			}
 			// 新账本的 task_completed 总带 explorationCalls（含 0）；缺字段即旧账本无记录。
+			if touched := payloadStrings(event.Payload, "touchedPaths"); len(entry.scout) > 0 && event.Type == EventTaskCompleted {
+				entry.context.ScoutHits = int(scoutHits(entry.scout, touched)*float64(len(touched)) + 0.5)
+			}
 			if _, present := event.Payload["explorationCalls"]; present && event.Type == EventTaskCompleted {
 				entry.context.ExplorationCalls = payloadInt(event.Payload, "explorationCalls")
 				entry.recorded = true
@@ -417,6 +429,8 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		stats.Context.HandoffChars += stat.Context.HandoffChars
 		stats.Context.Resumed += stat.Context.Resumed
 		stats.Context.Migrated += stat.Context.Migrated
+		stats.Context.ScoutFiles += stat.Context.ScoutFiles
+		stats.Context.ScoutHits += stat.Context.ScoutHits
 		if entry.recorded {
 			stats.Context.ExplorationCalls += stat.Context.ExplorationCalls
 		}

@@ -744,6 +744,7 @@ class TeamSettingsDialog{
       const roleLabels=[member.id===team.leadId?t_safe('主控'):t_safe('成员')];
       if(member.id===reviewerID)roleLabels.push(t_safe('评审'));
       if(member.role==='advisor')roleLabels.push(t_safe('只读顾问'));
+      if(member.role==='scout')roleLabels.push(t_safe('侦察'));
       info.append(this.node('span',roleLabels.join(' · ')+(member.available===false?' · '+t_safe('不可用'):'')+(member.enabled===false?' · '+t_safe('已下线'):''),'team-member-role'));
       // 能力标签：胶囊内 × 只改草稿，「保存标签」统一落库，
       // 避免误触立即改写主控看到的成员目录。
@@ -815,6 +816,13 @@ class TeamSettingsDialog{
         advisor.disabled=this.busy||member.id===reviewerID;
         advisor.onchange=()=>this.changeRole(member.id,advisor.checked?'advisor':'member');
         advisorLabel.append(advisor,this.node('span',t_safe('只读顾问（只出方案，不改文件）')));info.append(advisorLabel);
+        // 侦察：网关在写任务前自动派它摸清相关代码，主控看不到也不能委派；
+        // 建议给它的会话选便宜、快速的模型。
+        const scoutLabel=this.node('label',undefined,'team-member-scout');
+        const scout=document.createElement('input');scout.type='checkbox';scout.checked=member.role==='scout';
+        scout.disabled=this.busy||member.id===reviewerID;
+        scout.onchange=()=>this.changeRole(member.id,scout.checked?'scout':'member');
+        scoutLabel.append(scout,this.node('span',t_safe('侦察（写任务前自动摸清相关代码，建议用便宜模型）')));info.append(scoutLabel);
       }
       // 操作区独立成行：换绑下拉若与信息列并排，会把标签区挤成窄条。
       const ops=this.node('div',undefined,'team-member-actions');
@@ -845,7 +853,7 @@ class TeamSettingsDialog{
     const candidates=this.agents;
     const select=document.createElement('select');select.className='team-add-agent';select.disabled=this.busy;
     for(const agent of candidates)select.append(new Option(agent.label||agent.kind,agent.kind));
-    const role=document.createElement('select');role.className='team-add-role';role.disabled=this.busy;role.append(new Option(t_safe('成员'),'member'),new Option(t_safe('评审'),'reviewer'),new Option(t_safe('只读顾问'),'advisor'));
+    const role=document.createElement('select');role.className='team-add-role';role.disabled=this.busy;role.append(new Option(t_safe('成员'),'member'),new Option(t_safe('评审'),'reviewer'),new Option(t_safe('只读顾问'),'advisor'),new Option(t_safe('侦察'),'scout'));
     const syncRole=()=>{
       const memberOnly=select.value==='codex';
       if(memberOnly)role.value='member';

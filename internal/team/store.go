@@ -1036,6 +1036,18 @@ func applyJournalEventToRun(run *Run, event *Event) {
 				break
 			}
 		}
+		// 侦察任务（scout.go）随完整任务重建，并恢复主任务的软依赖。
+		if raw, exists := event.Payload["scoutTask"]; exists {
+			data, _ := json.Marshal(treeToGo(raw))
+			var saved Task
+			if json.Unmarshal(data, &saved) == nil && saved.ID == task.ID {
+				*task = saved
+				if main := findTaskIn(run, saved.ScoutFor); main != nil {
+					main.ScoutTaskID = saved.ID
+				}
+				break
+			}
+		}
 		task.Status = TaskPlanned
 		task.MemberID = payloadString(event.Payload, "memberId")
 		task.Phase = payloadString(event.Payload, "phase")

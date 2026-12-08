@@ -401,7 +401,15 @@ func truncateRunes(text string, limit int) string {
 // （见 team-dispatch），不会带未决 unknown 来 fold；该分支仅服务恢复期对账
 // 发现的异常终局。
 func FoldRunStatus(tasks []Task, mode, collect string) (status string, stopReason string) {
-	ordered := sortTasksByOrdinal(tasks)
+	// 已结束的侦察任务是网关的辅助步骤，成败都不影响 Run 终局；未结束的侦察
+	// 仍按在途任务阻止 fold。
+	kept := make([]Task, 0, len(tasks))
+	for i := range tasks {
+		if !IsScoutTask(&tasks[i]) || !terminalTask(tasks[i].Status) {
+			kept = append(kept, tasks[i])
+		}
+	}
+	ordered := sortTasksByOrdinal(kept)
 	if collect == RunCollectFirstSuccess {
 		return foldFirstSuccess(ordered)
 	}
