@@ -235,6 +235,11 @@ const subagentMarkdown=text=>{
     return body?'**'+timelineText(SUBAGENT_SECTION_TITLES[match[1]]||match[1])+'**\n\n'+body:'';
   }).filter(Boolean).join('\n\n');
 };
+// 折叠预览只给两行纯文本摘要：去掉分段小标题与 Markdown 记号，换行折成空格，
+// 完整排版留给展开后的正文，避免一张卡占满一屏。
+const subagentSummary=text=>subagentMarkdown(text)
+  .replace(/^\*\*[^*\n]+\*\*$/gm,'').replace(/^\s*#{1,6}\s+/gm,'').replace(/^\s*(?:[-*+]|\d+\.)\s+/gm,'· ')
+  .replace(/\*\*|__|`/g,'').replace(/\s*\n+\s*/g,' ').trim();
 
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
@@ -682,10 +687,10 @@ class ChatTimeline {
           heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
           body.textContent=content.text;
         }else if(subagent){
-          const preview=subagentPreview(row,text),rest=subagentMarkdown(preview.rest),full=subagentMarkdown(text),files=[...this.files.values()];
+          const preview=subagentPreview(row,text),rest=subagentSummary(preview.rest),full=subagentMarkdown(text);
           promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
-          restPreview.replaceChildren();restPreview.hidden=!rest;if(rest)this.renderText(restPreview,rest,files,()=>rest);
-          this.renderText(body,full,files,()=>full);
+          restPreview.textContent=rest;restPreview.hidden=!rest;
+          this.renderText(body,full,[...this.files.values()],()=>full);
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;
