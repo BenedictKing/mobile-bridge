@@ -355,3 +355,33 @@ func TestHandoffPackStartsWithBlankLineToLeaveMarkdownList(t *testing.T) {
 		t.Fatalf("交接包必须以空行开头，避免接在额度列表后被渲染成列表延续: %q", pack[:40])
 	}
 }
+
+// TestHandoffPackSkipsSameBatchPeers：同一 Lead 动作块派出的并行任务互不为
+// 前情。排队较晚的任务不应带上兄弟任务的结果，更早批次的工作照常交接。
+func TestHandoffPackSkipsSameBatchPeers(t *testing.T) {
+	key := func(round, index int) string {
+		return "team:t:run:run-1:action:lead:" + string(rune('0'+round)) + ":" + string(rune('0'+index))
+	}
+	run := &Run{ID: "run-1", TeamID: "t", Goal: "并行阅读三个文件",
+		Tasks: []Task{
+			completedTask("lead-d1-0", "dev", "早一批的调研结论", "notes.md"),
+			completedTask("lead-d2-0", "dev", "兄弟一的摘要"),
+			completedTask("lead-d2-1", "dev", "兄弟二的摘要"),
+			{ID: "lead-d2-2", MemberID: "dev"},
+		},
+		PendingActions: []Action{
+			{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 1, ActionKey: key(1, 0), Status: ActionStatusExecuted},
+			{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 2, ActionKey: key(2, 0), Status: ActionStatusExecuted},
+			{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 2, ActionKey: key(2, 1), Status: ActionStatusExecuted},
+			{Type: ActionTypeDelegate, SourceTaskID: "lead", Round: 2, ActionKey: key(2, 2), Status: ActionStatusExecuted},
+		}}
+	pack := BuildHandoffPack(run, &run.Tasks[3], HandoffSource{})
+	if !strings.Contains(pack, "早一批的调研结论") {
+		t.Fatalf("更早批次的结果应进入交接包:\n%s", pack)
+	}
+	for _, peer := range []string{"兄弟一的摘要", "兄弟二的摘要"} {
+		if strings.Contains(pack, peer) {
+			t.Fatalf("同批并行任务的结果不应进入交接包（%s）:\n%s", peer, pack)
+		}
+	}
+}

@@ -95,6 +95,9 @@ func buildContextPack(run *Run, task *Task, prior []*Run, header, intro, goal st
 	for _, id := range task.DependsOn {
 		skip[id] = true // 依赖结果已由 BuildTaskContext 注入
 	}
+	for _, id := range handoffBatchPeers(run, task) {
+		skip[id] = true
+	}
 	current := handoffRunTasks(run, skip)
 	allRuns := append(append([]*Run{}, prior...), run)
 	files := handoffFiles(allRuns)
@@ -166,6 +169,34 @@ func handoffRunTasks(run *Run, skip map[string]bool) []*Task {
 	}
 	sort.SliceStable(picked, func(a, b int) bool { return picked[a].Ordinal < picked[b].Ordinal })
 	return picked
+}
+
+// handoffBatchPeers 返回与 task 出自同一 Lead 动作块（同源任务、同轮）的其它
+// 派生任务。Lead 把它们作为并行同批派出，彼此结果不是对方的前情——需要时
+// Lead 会声明依赖；否则排队较晚的任务会带上无关的兄弟结果，白白多耗 token。
+func handoffBatchPeers(run *Run, task *Task) []string {
+	type batch struct {
+		source string
+		round  int
+	}
+	derived := map[string]batch{}
+	for i := range run.PendingActions {
+		action := &run.PendingActions[i]
+		if id := ActionDerivedTaskID(action); id != "" {
+			derived[id] = batch{source: action.SourceTaskID, round: action.Round}
+		}
+	}
+	own, ok := derived[task.ID]
+	if !ok {
+		return nil
+	}
+	var peers []string
+	for id, other := range derived {
+		if id != task.ID && other == own {
+			peers = append(peers, id)
+		}
+	}
+	return peers
 }
 
 func handoffResult(task *Task) string {
