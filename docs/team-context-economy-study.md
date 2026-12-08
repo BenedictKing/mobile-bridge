@@ -1,0 +1,200 @@
+# 团队功能的上下文节约研究：会话续用与交接包
+
+> 状态：研究 · 2026-12-08 · 未实现
+
+## 1. 结论摘要
+
+普通聊天的迁移/网关压缩之所以省 token，是因为它把"长历史"换成"有界转录 + 新会话"。团队功能目前在两个相反方向上浪费：
+
+1. **太长**：成员会话与 Lead 控制会话跨 Run 无限复用，只有用户手动压缩 Lead 才会轮换；成员根本没有压缩入口。
+2. **太冷**：Lead 执行会话、workflow/worktree/Swarm 会话每个 Run 新建，只拿到一行协议、任务正文和 ≤12000 字的依赖结果；会话恢复（`Recreate`）新建的会话什么都不带。新会话因此反复读代码、重新定位文件。
+
+推荐四个互补机制，按投入产出排序：
+
+| 序 | 机制 | 解决 | 额外 token | 风险 |
+| --- | --- | --- | --- | --- |
+| A | 交接包：新建会话首条注入网关确定性组装的结构化上下文 | 太冷 | 0（纯拼装） | 低 |
+| B | 会话亲和：新 Run 按 Issue/workflow/成员自动续用上一个执行会话 | 太冷 | 负 | 中（并发/cwd） |
+| C | Run 边界自动轮换：上下文占用超阈值时复用迁移管线压缩并换绑 | 太长 | 一次转录 | 中 |
+| D | 简报去重：同一会话已收过同版本协议时只发短指纹 | 太长 | 负 | 低-中 |
+
+决策规则一句话：**能续用就续用（B），不能续用就带交接包新建（A），续用对象太满就在 Run 边界轮换（C）。**
+
+## 2. 现状：团队里的会话从哪来、带什么上下文
+
+派发入口在 [runner.go](../internal/team/runner.go)（约 1680–1830 行）。会话选择分四类：
+
+| 任务类型 | Provider 会话来源 | 生命周期 | 派发时注入 |
+| --- | --- | --- | --- |
+| 普通成员任务 | `TeamMember.SessionID` | 跨 Run 永久 | 任务正文 + 依赖结果（`BuildTaskContext`，默认 `MaxContextChars=12000`） |
+| Lead 控制回合（`lead_control`） | Lead 的 `SessionID` | 跨 Run 永久，仅手动压缩/`/new` 换绑 | 完整 `BuildLeadBriefing`（成员表 + 动作协议）+ `continuationBriefing`（≤6000）+ Issue 归类简报 |
+| Lead 执行 / workflow / Swarm / auto worktree | `EnsureExecutionSession`，键为 `team:run[-workflow/-task/-owner]:member` | 每个 Run（或更细）新建 | `[Lead execution]` 一行 + 任务正文 + 依赖结果；**显式排除** continuation |
+| 会话丢失恢复 | `SessionRecreator.Recreate`，标题"团队会话恢复" | 替换成员绑定 | 无任何上下文 |
+
+相关代码：
+
+- 线程 ID 派生：`ExecutionThreadIDForContext`（[model.go](../internal/team/model.go)）、`executionThreadIDForTask`（[dispatcher.go](../internal/team/dispatcher.go)）。
+- 执行会话供给：`teamExecutionSessionProvisioner.EnsureExecutionSession`（[teams_adapter.go](../internal/httpd/teams_adapter.go)），会继承成员模型设置（`inheritSessionSettings`），但不继承任何对话内容。
+- 续轮血缘：`continuationBriefing`（[continuation.go](../internal/team/continuation.go)）只给 Lead 控制回合，内容为前轮目标/状态/最近结果各数百字。
+- 主控压缩：前端 `leadContextAction('rebind')`（[app.js](../web/app.js)）+ 后端 `leadContextGuard`（[migrate.go](../internal/httpd/migrate.go)），要求无活跃 Run、无待处理输入。
+
+## 3. Token 浪费点诊断
+
+| 编号 | 浪费点 | 机理 | 证据 |
+| --- | --- | --- | --- |
+| W1 | 冷启动重复探索 | 同一 Issue 第 2、3 轮的 Lead 执行会话都是新会话，只知道任务正文，必须重新读目录、搜索、读文件才能动手 | `EnsureExecutionSession` 按 run 派生 requestID；`continuationBriefing` 对 `lead_execution` 直接返回空 |
+| W2 | 长寿控制会话 | Lead 控制会话每回合重放全部历史；团队任务间隔常超过 provider 提示缓存 TTL（Anthropic 默认 5 分钟），长历史按全价重计 | 只有手动压缩/`/new` 会轮换 |
+| W3 | 协议重复注入 | 每次 Lead 控制派发都注入完整成员表 + 动作协议；协议主串单行即约 1.5k 字（`actions.go` 动作格式说明），整段估计数千字，在长寿会话历史里堆叠 N 份 | `BuildLeadBriefing` 无"已注入"判定 |
+| W4 | 成员会话无压缩入口 | 普通成员跨 Run 复用同一会话，只能依赖 Agent 原生自动压缩（不可控、可能丢细节、部分 ACP Agent 不支持） | `leadContextGuard` 只覆盖 Lead |
+| W5 | 恢复会话零上下文 | 会话被后端清理后重建的替代会话等同于新人入职 | `Recreate` 只传 cwd 与标题 |
+| W6 | 依赖结果只截前不分层 | `BuildTaskContext` 按字符预算保最新，没有"文件清单/决策/失败尝试"这类高密度结构，新会话仍需自己翻代码确认 | `appendSourceSummaries` 只附两行各 400 字 |
+
+W1/W5/W6 对应用户说的"新对话重复查找上下文"，W2/W3/W4 对应"长对话越来越贵"。
+
+## 4. 可复用的既有资产
+
+方案不需要新的 Agent runtime，现有部件已基本齐备：
+
+| 资产 | 位置 | 可用于 |
+| --- | --- | --- |
+| Issue 账本（Issue → 输入原文区间 → Run） | [issueproposal.go](../internal/team/issueproposal.go) | 判定"同一主题"，作为会话亲和的主键（B）与交接包的目标段（A） |
+| `Run.Threads`（thread → providerSessionId 快照，含 `thread_bound` journal 事实） | [model.go](../internal/team/model.go) | 回溯"上一次谁在哪个会话做了这件事"（B） |
+| `TaskResult`：`Result` / `FileSummary` / `CommandSummary` / `SessionID` | [model.go](../internal/team/model.go) | 交接包的已完成工作、关键文件、已执行命令（A） |
+| 上下文占用账本 `UsageStore`（used/size，按 agent+session） | [usage.go](../internal/acpruntime/usage.go) | 续用前判断"是否太满"、轮换阈值（B/C） |
+| Codex rollout `token_count` / `compacted` | [token_usage.go](../internal/store/token_usage.go) | Codex 会话的同等判断（B/C） |
+| 有界转录 `TranscriptSource.BoundedTranscript(main/full/latest)` | [teams_adapter.go](../internal/httpd/teams_adapter.go) | 交接包的可选"近期对话"段；`request_context` 已在用 |
+| 迁移/网关压缩管线（创建账本、幂等、结果不明保护） | [migrate.go](../internal/httpd/migrate.go)、[creations.go](../internal/httpd/creations.go) | 自动轮换（C），无需另写可靠投递 |
+| 执行会话设置继承 `inheritSessionSettings` | [teams_adapter.go](../internal/httpd/teams_adapter.go) | 新会话沿用模型/思考强度 |
+
+缺口：团队统计明确不做 token 成本归因（[stats.go](../internal/team/stats.go) 文件头：各 Agent 无可审计的 per-task 用量）。因此本方案的阈值只用**上下文占用率**，不用成本；收益评估用代理指标（第 10 节）。
+
+## 5. 方案 A：交接包（冷启动会话的充足上下文）
+
+**触发**：任何新建的团队会话的首个任务——Lead 执行会话、workflow/worktree/Swarm 会话、`Recreate` 替代会话、方案 C 轮换出的新会话。已续用（方案 B）的会话不注入。
+
+**组装方式**：网关从账本**确定性拼装**，纯函数、零模型调用，与 `BuildTaskContext` 同层（新增 `BuildHandoffPack`，放在 `internal/team/handoff.go`）。版式：
+
+```text
+[Team handoff]
+目标：<Issue 标题>；用户原话（截头尾）：<IssueInputLink.SourceText…>
+完成条件：<doneWhen / 前轮验收结论>
+已完成：
+- run=<id> task=<id> 成员=<m>：<Result 摘要 ≤600 字>
+关键文件：<聚合 FileSummary + ownedPaths，去重，按出现次数排序，≤40 条>
+已执行命令：<聚合 CommandSummary，≤10 条>
+失败与否决：<StopReason / 审查 verdict 拒绝理由 / 被拒动作原因>
+未完成：<前轮未完成任务的 InstructionsHead>
+原始记录：会话 <sessionId…>；需要细节时用 request_context 续读，不要凭摘要补写。
+```
+
+**预算**：独立于 `MaxContextChars`，建议默认 8000 字、上限 16000，并与依赖上下文共享 `promptHardLimit` 字节兜底。截断优先级：保留目标与关键文件 > 失败与否决 > 已完成摘要（旧的先丢）> 命令。
+
+**范围选择**（谁的历史算"前情"）：
+
+1. 有 Issue：该 Issue 关联的全部 Run（按时间，最多 8 个，复用 `continuationBriefing` 的环检测）。
+2. 无 Issue：`ParentRunID` 血缘链。
+3. 都没有（首轮）：不注入，保持现状。
+
+**为什么不默认让旧会话写摘要**：让旧会话产出"交接说明"质量更高，但要额外一次输出回合、旧会话可能已被清理、结果不可确定性重放。可作为方案 C 的可选"退休回合"，交接包本身保持确定性，保证 `SentText`/`InputHash` 冻结语义不变。
+
+**收益**：直接消除 W1/W5/W6 的大部分重复探索——关键文件清单通常就是新会话前 10 次工具调用要找的东西。
+
+## 6. 方案 B：会话亲和续用（自动找到该继续的对话）
+
+**目标**：新 Run 的执行任务不再无条件新建会话，而是先找"上次做这件事的会话"继续。原生会话里已有读过的文件、试过的命令和模型自己的推理，这些都不必重付。
+
+**候选查找**（在 `EnsureExecutionSession` 之前，新增 `AffinityResolver`）：
+
+1. 亲和键按优先级：`Issue ID` → `WorkflowID`（跨 Run 的同一 workflow 分支）→ `ParentRunID` 链 → 无。
+2. 沿键找到最近的 Run，在其 `Threads` 里取同 `memberId` + 同 `executionContext` 的 `ProviderSessionID`。
+3. 逐项校验，任一不满足即放弃续用、转方案 A：
+   - 同 `agentKind`，会话可 `Resolve` 且不是 `sessionRecreationNeeded`；
+   - cwd 一致（worktree 已被清理时必然不一致 → 放弃）；
+   - 无在途回合，且未被其他未终态 Run 的线程持有（需要租约，见下）；
+   - 上下文占用 `used/size < 0.6`（无用量数据时按"距上次活动 < 24h 且该会话回合数 < N"兜底）；
+   - 用户策略允许（新增 `TeamPolicy.SessionAffinity`：`off` / `issue` / `lineage`，默认 `issue`）。
+
+**租约**：续用即把会话从旧 Run 的线程"移交"给新 Run——落 `thread_bound` 事件并带 `reusedFrom: {runId, threadId}`。同一 providerSession 同时只能被一个未终态 Run 绑定；判定在 `commitRun` 内完成，保证并发 Run 不会把同一会话派两次。
+
+**续用时注入**：不发交接包，只发增量简报：`[Team resume] 本会话上次参与 run=<id>，之后新增：<父 Run 之后的新结果/用户新指令摘要>`，通常几百字。
+
+**与现有设计的关系**：总体设计（[team-overall-design.md](team-overall-design.md) §1）要求 ExecutionThread 随 Run 结束、避免污染成员私人上下文。续用只发生在团队自己创建的执行会话之间（`project=team-execution:<teamId>`），不动成员的私人会话，线程关闭语义仍由 Run 终态派生，只是 provider 会话可被下一个线程认领。
+
+## 7. 方案 C：长寿会话的 Run 边界自动轮换
+
+**对象**：Lead 控制会话、普通成员绑定会话，以及被方案 B 反复续用的执行会话。
+
+**触发**（全部满足）：
+
+1. 上下文占用 `used/size ≥ 0.7`（`TeamPolicy.RotateAtContextRatio`，0 表示关闭）；无用量数据的 Agent 不自动轮换，只在 UI 提示。
+2. 处于安全边界：该会话无在途回合；Lead 控制会话还要满足现有 `leadContextGuard`（无未结束 Run、无待处理 TeamInput）。成员会话的条件放宽为"该成员在所有未终态 Run 中都没有 ready/dispatching/running 任务"。
+3. 冷却：同一会话 30 分钟内最多一次，失败不循环（沿用网关压缩"每回合最多一次自动恢复"的思路）。
+
+**执行**：直接复用迁移管线的 `compact` 操作，`scope=main`，后续指示固定为"你是团队成员 <id>，此会话由网关轮换承接，继续等待团队派发"。成功（`sent`）后：
+
+- Lead：走现有 `rebind` 逻辑，从前端搬到后端（当前换绑在 [app.js](../web/app.js) 的 `onMigrated` 里，必须移到网关侧才能无人值守）。
+- 成员：新增对称的 member rebind，带 `expectedSessionId` 乐观锁；失败只报告，源会话保持绑定不变。
+- 源会话照常获得"网关压缩已完成"提示，与普通聊天行为一致。
+
+**可选退休回合**：轮换前向旧会话发一条"写交接说明"任务（输出上限约 2k 字），结果作为后续指示附在转录末尾。质量更高但多一次输出回合，建议默认关闭、按团队开启。
+
+**与 Agent 原生压缩的关系**：Claude/Codex 自带自动压缩，但时机在回合中途、内容不受控。网关轮换发生在 Run 边界、转录可审计，且对没有原生压缩的 ACP Agent 同样有效。两者可以共存：只要网关阈值低于各 Agent 原生压缩的触发点，就能在 Run 边界抢先完成轮换（各 Agent 原生阈值需逐个核实）。
+
+## 8. 方案 D：重复简报去重
+
+**问题**：Lead 控制会话每回合都收到完整的 `[Team delegation]`（成员表 + 动作协议 + 评审规则 + 自动派发说明）。会话越长，同一协议在历史里的副本越多，每回合都要重放。
+
+**做法**：
+
+1. 把简报拆成"静态协议"（成员表、动作格式、规则）和"动态部分"（continuation、Issue 归类、后台任务、本轮任务）。
+2. 对静态协议算 `briefingDigest = sha256(协议文本)`，按 `providerSessionId` 记录"最后一次完整注入的 digest"（存在 Team store 侧，随 journal 事件 `briefing_injected` 重建）。
+3. 派发时 digest 相同 → 只发 `[Team delegation v=<digest 前 8 位>] 协议与成员表未变，沿用本会话此前的完整说明。`；不同或无记录 → 完整注入并更新记录。
+4. **失效条件**：会话发生原生压缩（acpview 的 `contextCompaction` 完成、Codex rollout 出现 `compacted`）、会话轮换或恢复、成员表或策略变化 → 清除记录，下次完整注入。
+5. 每隔 K 次（如 20 次）强制完整注入一次，防止模型在长历史中"遗忘"。
+
+**冻结语义**：去重决策必须在首次派发前做出并写入 `Task.SentText`；重派和 journal 重放沿用已冻结文本，不重新判定，与 [continuation.go](../internal/team/continuation.go) 注释中"由 `Task.SentText` 固定首次派发内容"的约定一致。
+
+**收益估计**：单回合可省去数千字的协议副本；长寿 Lead 会话越长省得越多。风险在于检测不到压缩事件时，协议可能已经被压缩掉，靠第 5 条的周期性完整注入兜底。
+
+## 9. 隐藏约束与反例
+
+| 约束 / 反例 | 影响 | 处理 |
+| --- | --- | --- |
+| 派发文本必须确定（`InputHash`、`SentText` 冻结、journal 重放） | A/B/D 的注入内容不能在重派时漂移 | 所有判定在首次派发前完成并冻结；交接包只读快照，不读实时会话 |
+| 续用的会话被两个并发 Run 同时认领 | 同一会话收到交错任务，结果归属错乱 | 租约在 `commitRun` 内判定，`thread_bound.reusedFrom` 落 journal |
+| auto worktree 在 Run 结束后清理并反注册 | 续用会话的 cwd 已不存在 | cwd 校验失败即转方案 A；worktree 会话默认不参与亲和 |
+| Swarm 写任务要求隔离执行 | 续用会破坏"独立执行"的证据前提 | Swarm worker 与独立审查会话排除在 B 之外 |
+| 独立审查需要"未参与实现"的上下文 | 审查会话续用实现会话 = 自审 | 审查任务（`IsReviewTask`）永不续用、交接包不带实现者推理，只带 diff/文件清单 |
+| 续用会话里可能有过时结论 | 旧会话按旧代码状态推理 | 增量简报写明"代码可能已被其他成员修改，以工作区为准"，并附自上次以来的 `FileSummary` 变更 |
+| 有用量数据的 Agent 只有部分 | 只有在回合内上报 `usage_update` 的 ACP Agent 和 Codex rollout 有占用数据，其余 Agent 需逐个核实 | 无数据 → B 用时间/回合数兜底，C 只提示不自动执行 |
+| 提示缓存 TTL | 续用长会话不一定便宜：缓存过期后整段历史按全价计 | B 的占用阈值 0.6 本身就限制了续用会话的规模；超阈值时交接包更划算 |
+| 原生压缩后续用 | 会话还在，但细节已经丢了 | 检测到 `compacted` 后续用仍可进行，同时附交接包的"关键文件/失败与否决"两段 |
+| 结果未知（`dispatching`）的会话 | 续用可能叠加到未确认回合上 | 存在结果未知任务的会话不参与 B/C |
+| 成员私人会话 | 用户手工绑定的会话里可能有私人内容 | B 只在 `team-execution:*` 会话间续用；C 对成员会话的轮换需要团队级开关，默认关闭 |
+
+## 10. 度量与分阶段落地
+
+### 10.1 代理指标（不依赖 token 成本归因）
+
+1. **冷启动探索回合数**：新执行会话首个任务里第一次写文件/给出结论之前的只读工具调用次数（读文件、搜索、列目录），从 acpview 活动轮统计。这是"重复查找"的直接度量。
+2. **派发注入字符数**：`task_dispatching` 已记录 `InjectedChars`，增加交接包与简报（完整/去重）两项。
+3. **会话占用曲线**：按 Run 结束时采样 `UsageStore` 的 used/size，观察长寿会话是否被控制在阈值以下。
+4. **续用命中率**：带亲和键的任务中实际续用的比例，以及各放弃原因的分布。
+
+### 10.2 分阶段
+
+| 阶段 | 内容 | 改动面 | 验收 |
+| --- | --- | --- | --- |
+| 0 | 指标 1、2 先落地，拿到基线 | `stats.go` 增字段、dispatch 事件 payload | 现有 Run 可回看冷启动探索回合数 |
+| 1 | 方案 A：`BuildHandoffPack` + 在 `EnsureExecutionSession`/`Recreate` 新建分支注入 | `internal/team` 纯函数 + runner 一处接线 | 冷启动探索回合数显著下降；派发文本确定性测试通过 |
+| 2 | 方案 D：简报拆分 + digest 去重 + 压缩事件失效 | `actions.go`、新 journal 事件 | Lead 控制回合注入字符数下降；原生压缩后首回合必完整注入 |
+| 3 | 方案 B：`AffinityResolver` + 租约 + `SessionAffinity` 策略 | runner 会话选择、`thread_bound` 事件扩展、teams_adapter | 并发 Run 不共享会话；worktree/审查/Swarm 永不续用 |
+| 4 | 方案 C：后端 rebind（Lead 从前端下沉 + 成员对称）+ 阈值轮换 | migrate 管线调用方、lead-context 端点 | 无人值守轮换成功；结果不明不重发、不循环 |
+
+建议先做阶段 0+1：风险最低，不改变会话拓扑，直接解决"新对话重复找上下文"这个最主要的痛点。B 和 C 改变的是会话归属，做之前应在阶段 0 的数据上确认收益。
+
+### 10.3 待决策
+
+1. `SessionAffinity` 默认值取 `issue` 还是 `off`（保守上线）？
+2. 成员绑定会话是否允许网关自动轮换（涉及用户手工绑定的会话）？
+3. 交接包是否需要在 UI 上可见/可编辑（透明度）还是只存在于派发文本里？
