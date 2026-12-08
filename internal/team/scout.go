@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -186,7 +187,10 @@ func renderScoutPack(scout *Task, cwd string) scoutBriefing {
 			line += " — " + truncateRunes(why, scoutItemRunes)
 		}
 		files = append(files, line)
-		out.files = append(out.files, rel)
+		// 同一文件的多段行范围在简报里分条列出；文件清单（统计用）按路径去重。
+		if !slices.Contains(out.files, rel) {
+			out.files = append(out.files, rel)
+		}
 	}
 	for _, symbol := range pack.Symbols {
 		name := strings.TrimSpace(symbol.Name)

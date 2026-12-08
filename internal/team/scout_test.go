@@ -98,7 +98,7 @@ func TestScoutRunsBeforeColdWriteTaskAndFeedsValidatedPack(t *testing.T) {
 	}
 	fresh := h.store.Run(run.ID)
 	stats := ComputeRunStats(events, fresh, h.team.Policy, time.Now())
-	if stats.Context.ScoutFiles != 2 {
+	if stats.Context.ScoutFiles != 1 {
 		t.Fatalf("统计应记录主任务收到的侦察文件数: %+v", stats.Context)
 	}
 	dir := t.TempDir()
@@ -162,8 +162,8 @@ func TestRenderScoutPackValidatesPaths(t *testing.T) {
 	scout := &Task{ID: "scout-x", MemberID: "scout", Status: TaskCompleted, Result: `<team-context-pack>{"files":[` +
 		`{"path":"a.go","lines":"2-3"},{"path":"a.go","lines":"2-9"},{"path":"cd x && cat a.go"},{"path":"/etc/hosts"}]}</team-context-pack>`}
 	brief := renderScoutPack(scout, project)
-	if !strings.Contains(brief.text, "- a.go:2-3") || strings.Contains(brief.text, "2-9") || brief.dropped != 2 || len(brief.files) != 2 {
-		t.Fatalf("行号越界只保留路径，命令串与 cwd 外路径丢弃: dropped=%d files=%v\n%s", brief.dropped, brief.files, brief.text)
+	if !strings.Contains(brief.text, "- a.go:2-3") || strings.Contains(brief.text, "2-9") || brief.dropped != 2 || len(brief.files) != 1 {
+		t.Fatalf("行号越界只保留路径，命令串与 cwd 外路径丢弃，文件清单按路径去重: dropped=%d files=%v\n%s", brief.dropped, brief.files, brief.text)
 	}
 	if empty := renderScoutPack(&Task{Status: TaskCompleted, Result: "没有机器块"}, project); empty.text != "" {
 		t.Fatal("没有机器块时不注入任何内容")
