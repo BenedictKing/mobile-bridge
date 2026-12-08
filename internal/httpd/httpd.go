@@ -892,8 +892,15 @@ func (h *handler) handleMethod(write bool) {
 					row.Set("agent", kind)
 					row.Set("connected", false)
 					row.Set("status", "unknown")
-					if session := manager.Get(id); session != nil {
+					// Status dots cover every listed row, so reading them is not
+					// interest: Peek leaves idle handles to the sweeper. A running
+					// turn stays touched — the sweeper cancels running turns, and a
+					// long silent tool call must not die while a client is open.
+					if session := manager.Peek(id); session != nil {
 						activity := session.Activity()
+						if activity.Connected && activity.Status == "active" {
+							session.Touch()
+						}
 						row.Set("connected", activity.Connected)
 						if activity.Connected {
 							row.Set("status", activity.Status)
@@ -1419,7 +1426,7 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 					// protocol text; clean before search filtering and the 未命名聊天 fallback.
 					title = textutil.CleanTitle(title)
 					cwd, _ := row.MustGet("cwd").(string)
-					if id == "" || h.server.hiddenSession(id) || teamWork[id] || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
+					if id == "" || h.server.hiddenSession(id) || teamWorkRow(teamWork, manager, id) || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
 						continue
 					}
 					if title == "" {

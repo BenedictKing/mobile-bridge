@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acp"
+	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 )
 
 // creationEntry is one idempotent create request (Python service.Bridge's
@@ -110,6 +111,23 @@ func (c *creations) teamWorkSessionIDs() map[string]bool {
 		}
 	}
 	return ids
+}
+
+// teamWorkRow 判断列表行是否团队工作线会话（按别名匹配）：创建记录登记的是
+// Agent 返回的会话 id，列表行可能用网关占位 id（zcode 的 sess_ 占位）。
+func teamWorkRow(teamWork map[string]bool, manager *acpruntime.Manager, id string) bool {
+	if teamWork[id] {
+		return true
+	}
+	if len(teamWork) == 0 || manager == nil {
+		return false
+	}
+	for _, alias := range manager.Aliases(id) {
+		if teamWork[alias] {
+			return true
+		}
+	}
+	return false
 }
 
 // begin atomically claims a request id or returns its existing entry.

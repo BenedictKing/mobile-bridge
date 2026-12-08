@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 )
 
 func mustLoadCreations(t *testing.T, path string) *creations {
@@ -165,5 +167,30 @@ func TestCloseUncertainMigrationAllowsHandoffWithoutMarkingSent(t *testing.T) {
 	reloaded := mustLoadCreations(t, path)
 	if _, entry := reloaded.migrationTarget("target-1", true); entry == nil || entry.State != "tracking_closed" || entry.Sent {
 		t.Fatalf("closed tracking state was not persisted: %+v", entry)
+	}
+}
+
+// TestTeamWorkRowMatchesAliases：创建记录登记的是 session/new 返回的占位 id，
+// 侧栏列表行可能用物化后的后端 id（zcode），过滤必须按别名命中。
+func TestTeamWorkRowMatchesAliases(t *testing.T) {
+	manager := acpruntime.NewCommand([]string{"/usr/bin/false"})
+	manager.Kind = "zcode"
+	manager.Created = acpruntime.LoadCreated(filepath.Join(t.TempDir(), "created-sessions.json"))
+	manager.Created.Remember("zcode", "placeholder-1", "/tmp", "工作线", 1)
+	manager.Canonical = func(id string) string {
+		if id == "placeholder-1" {
+			return "sess_backend-1"
+		}
+		return ""
+	}
+	teamWork := map[string]bool{"placeholder-1": true}
+	if !teamWorkRow(teamWork, manager, "placeholder-1") {
+		t.Fatal("记录里的 id 应直接命中")
+	}
+	if !teamWorkRow(teamWork, manager, "sess_backend-1") {
+		t.Fatal("物化后的后端 id 应按别名命中团队工作线会话")
+	}
+	if teamWorkRow(teamWork, manager, "sess_other") {
+		t.Fatal("无关会话不应被过滤")
 	}
 }

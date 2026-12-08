@@ -211,3 +211,48 @@ func TestACPActivityPreservesReadStateAcrossRestartAndNativeReplay(t *testing.T)
 	}
 	t.Fatal("a native turn that finished after history loaded did not become unread")
 }
+
+// TestACPActivityPollDoesNotKeepIdleSessionsAlive：状态点轮询覆盖侧栏每一行，
+// 不能刷新空闲会话的空闲计时，否则只要有客户端开着，清扫器就永远回收不了。
+func TestACPActivityPollDoesNotKeepIdleSessionsAlive(t *testing.T) {
+	dir := t.TempDir()
+	manager := acpruntime.NewCommand(featureAgent(t, dir))
+	defer manager.Close()
+	authenticator := auth.NewAuth(auth.Config{Mode: "none"})
+	token, session, err := authenticator.NewSession("127.0.0.1", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrf, _ := session.MustGet("csrf").(string)
+	server := New(authenticator, fsys{}, 8790, "instance")
+	server.ACPAgents = map[string]*acpruntime.Manager{"kimi": manager}
+	server.NotificationDir = t.TempDir()
+	request := func(target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8790"+target, strings.NewReader(body))
+		req.Host = "127.0.0.1:8790"
+		req.Header.Set("Origin", "http://127.0.0.1:8790")
+		req.Header.Set("X-CSRF-Token", csrf)
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, req)
+		return response
+	}
+	if created := request("/api/sessions", `{"agent":"kimi","cwd":`+jsonText(dir)+`,"title":"空闲回收","id":"7aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`); created.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	live := manager.Peek("km-feature")
+	if live == nil {
+		t.Fatal("missing live ACP session")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if response := request("/api/activity", `{"hosts":{"local":["km-feature"]}}`); !strings.Contains(response.Body.String(), `"connected": true`) {
+		t.Fatalf("activity should report the live handle: %s", response.Body.String())
+	}
+	if idle := live.IdleFor(); idle < 150*time.Millisecond {
+		t.Fatalf("activity poll restamped the idle clock: idle=%v", idle)
+	}
+	if closed := manager.SweepIdle(100 * time.Millisecond); closed != 1 {
+		t.Fatalf("idle session should be swept after an activity poll: closed=%d", closed)
+	}
+}
