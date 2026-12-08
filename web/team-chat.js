@@ -816,6 +816,8 @@ class TeamSettingsDialog{
         advisor.onchange=()=>this.changeRole(member.id,advisor.checked?'advisor':'member');
         advisorLabel.append(advisor,this.node('span',t_safe('只读顾问（只出方案，不改文件）')));info.append(advisorLabel);
       }
+      // 操作区独立成行：换绑下拉若与信息列并排，会把标签区挤成窄条。
+      const ops=this.node('div',undefined,'team-member-actions');
       row.append(info);
       // ACP 成员提供会话换绑入口；Codex 会话不能被 PATCH 换绑，后端会拒绝。
       if(member.agentKind!=='codex'&&this.sessionCandidates.length){
@@ -829,11 +831,13 @@ class TeamSettingsDialog{
         bindSelect.value='';
         const bind=this.button(t_safe('换绑会话'),()=>{if(bindSelect.value)this.changeSession(member.id,bindSelect.value);});
         bind.disabled=this.busy;bind.className='team-member-rebind';
-        row.append(bindSelect,bind);
+        bindSelect.setAttribute('aria-label',teamSettingsMemberLabel(member)+t_safe(' 的会话'));
+        ops.append(bindSelect,bind);
       }
       // 下线成员的任务会停靠等待处理：给出重新上线入口。
-      if(member.enabled===false){const online=this.button(t_safe('重新上线'),()=>this.setMemberEnabled(member.id,true));online.disabled=this.busy;row.append(online);}
-      if(member.id!==team.leadId){const remove=this.button(t_safe('移除'),()=>this.removeMember(member.id));remove.disabled=this.busy;remove.className='team-member-remove';row.append(remove);}
+      if(member.enabled===false){const online=this.button(t_safe('重新上线'),()=>this.setMemberEnabled(member.id,true));online.disabled=this.busy;online.className='team-member-online';ops.append(online);}
+      if(member.id!==team.leadId){const remove=this.button(t_safe('移除'),()=>this.removeMember(member.id));remove.disabled=this.busy;remove.className='team-member-remove';ops.append(remove);}
+      if(ops.children.length)row.append(ops);
       memberSection.append(row);
     }
     // 同一 Agent 允许出现多名成员（主控兼任兜底成员）：只按成员 id/会话去重，

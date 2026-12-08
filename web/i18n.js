@@ -1082,6 +1082,7 @@ const en={
   "空格、逗号或回车生成胶囊；多词标签用双引号。点 × 移除，保存后生效；主控制定工作流时会参考。": "Press Space, comma, or Enter to add a tag. Use quotes for multiword tags. Remove with ×; save to apply. The lead uses tags when planning workflows.",
   "如：前端 React \"Claude Sonnet\"": "e.g. Frontend React \"Claude Sonnet\"",
   " 的能力标签": " capability tags",
+  " 的会话": " session",
   "移除标签": "Remove tag",
   "用当前配置新建对话并切换过去；可写 /new <agent> 指定 Agent": "Start a new chat with the current settings; use /new <agent> to pick another agent",
   "已有迁移或压缩正在进行，请稍候": "A migration or compaction is already in progress. Please wait.",
