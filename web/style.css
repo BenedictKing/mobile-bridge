@@ -446,9 +446,15 @@
 .team-tag-chip-remove{flex:none;width:28px;min-width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);display:grid;place-items:center}
 .team-tag-chip-remove:hover{background:color-mix(in srgb,var(--error) 14%,transparent);color:var(--error)}
 .team-tag-chip-remove:focus-visible{outline-offset:1px;border-radius:50%}
-.team-member-save-tags{margin-left:auto;border:1px solid var(--line);background:var(--soft);border-radius:var(--r-sm);padding:5px 9px;min-height:32px;font-size:12px;color:var(--green);white-space:nowrap}
-.team-member-save-tags:disabled{opacity:1;border-color:transparent;background:transparent;color:var(--muted)}
-.picker .team-member-save-tags:disabled{cursor:default;opacity:1}
+.team-member-save-tags,.team-member-save-profile{margin-left:auto;border:1px solid var(--line);background:var(--soft);border-radius:var(--r-sm);padding:5px 9px;min-height:32px;font-size:12px;color:var(--green);white-space:nowrap}
+.team-member-save-tags:disabled,.team-member-save-profile:disabled{opacity:1;border-color:transparent;background:transparent;color:var(--muted)}
+.picker .team-member-save-tags:disabled,.picker .team-member-save-profile:disabled{cursor:default;opacity:1}
+/* 能力档：模型 / 强度 / 能力说明 / 并发上限 / 保存，一行排开。 */
+.team-member-profile{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,2fr) auto auto;align-items:center;gap:6px;margin-top:6px}
+.picker .team-member-profile select,.picker .team-member-profile input:not([type=checkbox]):not([type=range]){width:100%;min-width:0;min-height:32px;margin:0;padding:6px 8px;font-size:12px}
+.team-member-cap{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.picker .team-member-cap input:not([type=checkbox]):not([type=range]){width:7ch}
+.team-member-catalog-error{grid-column:1/-1;font-size:12px}
 .team-settings-member .team-member-remove{margin-left:auto;color:var(--muted)}
 .team-settings-add{display:grid;grid-template-columns:minmax(0,1fr) 92px auto;gap:8px;border-top:1px solid var(--line);padding-top:12px;margin-top:4px}
 .team-settings-add select{min-width:0;font-size:12px;padding:8px}
@@ -472,6 +478,9 @@
   .team-member-tags{min-width:0}
   .picker .team-member-tags input:not([type=checkbox]):not([type=range]){flex-basis:80px;min-height:44px;font-size:16px}
   .team-member-save-tags{min-height:44px}
+  .team-member-profile{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .team-member-note{grid-column:1/-1}
+  .picker .team-member-profile select,.picker .team-member-profile input:not([type=checkbox]):not([type=range]),.team-member-save-profile{min-height:44px;font-size:16px}
   .picker .team-member-actions select,.team-member-actions button{min-height:44px}
   .picker .team-member-actions select{flex-basis:100%;font-size:16px}
   .team-role-grid{grid-template-columns:1fr}.team-settings-add{grid-template-columns:minmax(0,1fr) 88px}.team-settings-add button{grid-column:1/-1;padding:10px}

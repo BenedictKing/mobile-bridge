@@ -162,15 +162,15 @@ test('an active current run only opens explicitly or when restoring an existing 
   }finally{global.document=previousDocument;}
 });
 
-test('task session resolution shares result, dispatch, thread and member priority',()=>{
+test('task session resolution uses result, dispatch and work-line thread; members bind no session',()=>{
   const {teamTaskSessionId}=require('../web/team.js');
-  const member={sessionId:'member'},detail={threads:[{id:'thread',providerSessionId:'provider'}]};
+  const detail={threads:[{id:'thread',providerSessionId:'provider'}]};
   const task={executionThreadId:'thread',dispatchSessionId:'dispatch',result:{sessionId:'result'}};
-  assert.equal(teamTaskSessionId(task,detail,member),'result');
-  delete task.result;assert.equal(teamTaskSessionId(task,detail,member),'dispatch');
-  delete task.dispatchSessionId;assert.equal(teamTaskSessionId(task,detail,member),'provider');
-  delete task.executionThreadId;assert.equal(teamTaskSessionId(task,detail,member),'member');
-  assert.equal(teamTaskSessionId(null,detail,member),'member');
+  assert.equal(teamTaskSessionId(task,detail),'result');
+  delete task.result;assert.equal(teamTaskSessionId(task,detail),'dispatch');
+  delete task.dispatchSessionId;assert.equal(teamTaskSessionId(task,detail),'provider');
+  delete task.executionThreadId;assert.equal(teamTaskSessionId(task,detail),'');
+  assert.equal(teamTaskSessionId(null,detail),'');
 });
 
 test('focus and pointer previews preserve task buttons and terminate during refresh',t=>{
@@ -234,8 +234,8 @@ test('a wide task graph fits the available width and releases its observer on cl
 test('broadcast and repair stages expose their actual execution sessions and anchors',t=>{
   const{root}=installDOM(t),opened=[],located=[];
   const controller=new TeamLivePanelController({root,openSession:(...args)=>opened.push(args),openRun:(...args)=>located.push(args)});
-  controller.team={id:'team',members:[{id:'dev',sessionId:'dev-session'},{id:'lead',sessionId:'lead-session'}]};
-  controller.run=controller.detail={id:'run',tasks:[{id:'scan-dev',memberId:'dev',status:'running',prompt:'Code'},{id:'scan-lead',memberId:'lead',status:'completed',prompt:'Plan'}]};
+  controller.team={id:'team',members:[{id:'dev'},{id:'lead'}]};
+  controller.run=controller.detail={id:'run',tasks:[{id:'scan-dev',memberId:'dev',status:'running',prompt:'Code',dispatchSessionId:'dev-session'},{id:'scan-lead',memberId:'lead',status:'completed',prompt:'Plan',dispatchSessionId:'lead-session'}]};
   controller.graph={nodes:[{id:'scan',label:'Scan',status:'running',memberIds:['dev','lead'],taskIds:['scan-dev','scan-lead'],runCount:1}]};
   controller.render();controller.select('task','scan');
   let buttons=root.querySelector('.team-live-selection').querySelectorAll('button');assert.equal(buttons.length,4);

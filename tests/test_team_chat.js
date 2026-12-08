@@ -48,9 +48,10 @@ test('new issue is team-scoped, replaces the reference, and resets on acknowledg
   assert.equal(teamSubmissionFields('new-issue-team').teamNewIssue,undefined);
 });
 
-const teams=[{id:'team-1',name:'食材团队',leadId:'lead',members:[
-  {id:'lead',sessionId:'sess-lead',agentKind:'kimi',name:'负责人'},
-  {id:'dev',sessionId:'sess-dev',agentKind:'zcode',name:'前端'},
+// 成员是能力档（不绑定会话）；团队聊天入口是 Lead 控制会话 leadSessionId。
+const teams=[{id:'team-1',name:'食材团队',leadId:'lead',leadSessionId:'sess-lead',members:[
+  {id:'lead',agentKind:'kimi',name:'负责人'},
+  {id:'dev',agentKind:'zcode',name:'前端'},
 ]}];
 
 function setup(runDetail){
@@ -127,7 +128,7 @@ test('team settings lists enabled agents without project history and adds with o
     ]};
     if(path==='/api/teams/team-1/members'){
       added=options.body;
-      return{...team,members:[...team.members,{id:added.id,sessionId:'sess-new',agentKind:'claude',name:'claude',role:added.role}]};
+      return{...team,members:[...team.members,{id:added.id,agentKind:'claude',name:'claude',role:added.role}]};
     }
     throw new Error('unexpected request '+path);
   },onChange:updated=>{changed=updated;}});
@@ -157,6 +158,60 @@ test('team settings leaves member sessions to the gateway: no rebind controls',a
   assert.equal(find(settings.body,'team-member-session').length,0);
   assert.equal(find(settings.body,'team-member-rebind').length,0);
   assert.ok(!paths.some(path=>path.endsWith('/agents')),'不再拉取候选会话');
+});
+
+test('team settings edits capability profiles with per-agent model catalogs and saves only changes',async()=>{
+  const team={...teams[0],project:'acp:project',version:2,members:[
+    {id:'lead',agentKind:'kimi',name:'负责人',model:'k2'},
+    {id:'dev',agentKind:'zcode',name:'前端',model:'glm-legacy',effort:'low',note:'便宜',maxSessions:3},
+  ]};
+  const paths=[],patches=[];
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    paths.push(path);
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[]};
+    if(path==='/api/agents/kimi/models?project=acp%3Aproject')return{models:[{id:'k2',name:'K2',efforts:['low','high']},{id:'k3',name:'K3'}]};
+    if(path==='/api/agents/zcode/models?project=acp%3Aproject')throw new Error('探测失败');
+    if(path==='/api/teams/team-1/members/lead'&&options.method==='PATCH'){
+      patches.push(options.body);
+      return{...team,version:3,members:team.members.map(member=>member.id==='lead'?{...member,...options.body}:member)};
+    }
+    throw new Error('unexpected request '+path);
+  },onChange(){}});
+  await settings.open(team);
+  assert.equal(paths.filter(path=>path.startsWith('/api/agents/')).length,2,'每种 Agent 只拉一次目录');
+  const [leadModel,devModel]=find(settings.body,'team-member-model');
+  assert.deepEqual(leadModel.children.map(option=>option.value),['','k2','k3']);
+  assert.equal(leadModel.value,'k2');
+  // 目录不可用：只剩默认与当前值，当前值不被清掉，并提示原因。
+  assert.deepEqual(devModel.children.map(option=>option.value),['','glm-legacy']);
+  assert.equal(devModel.value,'glm-legacy');
+  assert.match(text(find(settings.body,'team-member-catalog-error')[0]),/探测失败/);
+  const [leadEffort]=find(settings.body,'team-member-effort');
+  assert.deepEqual(leadEffort.children.map(option=>option.value),['','low','high'],'强度取所选模型声明的档位');
+  const [leadSave]=find(settings.body,'team-member-save-profile');
+  assert.equal(leadSave.disabled,true);
+  leadModel.value='k3';leadModel.onchange();
+  const [leadNote]=find(settings.body,'team-member-note');leadNote.value='  难题调试 ';leadNote.oninput();
+  const [leadCap]=find(settings.body,'team-member-max-sessions');leadCap.value='4';leadCap.oninput();
+  assert.equal(leadSave.disabled,false);
+  leadSave.onclick();await flush();
+  assert.deepEqual(patches,[{version:2,model:'k3',note:'难题调试',maxSessions:4}]);
+  assert.equal(settings.team.members[0].model,'k3');
+  assert.equal(find(settings.body,'team-member-save-profile')[0].disabled,true,'保存后回到服务端真值');
+});
+
+test('team settings rejects an out-of-range concurrency limit before sending',async()=>{
+  const team={...teams[0],version:2};
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(options.method)throw new Error('should not send');
+    return{models:[]};
+  }});
+  await settings.open(team);
+  const [cap]=find(settings.body,'team-member-max-sessions');cap.value='65';cap.oninput();
+  await settings.saveProfile('lead');
+  assert.match(settings.error,/0–64/);
 });
 
 test('team settings toggles automatic worktree provisioning through policy',async()=>{
@@ -408,9 +463,9 @@ test('team settings keeps member identity when selecting the default reviewer',a
 
 test('team settings preserves member roles through repeated lead and reviewer switches',async()=>{
   const members=[
-    {id:'lead',sessionId:'sess-lead',agentKind:'kimi',name:'kimi',role:'lead'},
-    {id:'dev',sessionId:'sess-dev',agentKind:'zcode',name:'zcode',role:'member'},
-    {id:'rev',sessionId:'sess-rev',agentKind:'mcode',name:'mcode',role:'member'},
+    {id:'lead',agentKind:'kimi',name:'kimi',role:'lead'},
+    {id:'dev',agentKind:'zcode',name:'zcode',role:'member'},
+    {id:'rev',agentKind:'mcode',name:'mcode',role:'member'},
   ];
   let current={id:'team-1',project:'acp:project',version:2,leadId:'lead',reviewerId:'',members};
   const patches=[];
@@ -448,10 +503,10 @@ test('team settings preserves member roles through repeated lead and reviewer sw
 
 test('team settings shows one effective reviewer and distinguishes same-kind members',async()=>{
   const members=[
-    {id:'member-kimi',sessionId:'sess-lead',agentKind:'kimi',name:'kimi',role:'lead',enabled:true},
-    {id:'member-zcode',sessionId:'sess-zcode',agentKind:'zcode',name:'zcode',role:'member',enabled:true},
-    {id:'member-mcode',sessionId:'sess-mcode',agentKind:'mcode',name:'mcode',role:'reviewer',enabled:true},
-    {id:'member-kimi-2',sessionId:'sess-kimi-2',agentKind:'kimi',name:'kimi-2',role:'member',enabled:true},
+    {id:'member-kimi',agentKind:'kimi',name:'kimi',role:'lead',enabled:true},
+    {id:'member-zcode',agentKind:'zcode',name:'zcode',role:'member',enabled:true},
+    {id:'member-mcode',agentKind:'mcode',name:'mcode',role:'reviewer',enabled:true},
+    {id:'member-kimi-2',agentKind:'kimi',name:'kimi-2',role:'member',enabled:true},
   ];
   let current={id:'team-1',project:'acp:project',version:12,leadId:'member-kimi',reviewerId:'member-zcode',members};
   const patches=[];

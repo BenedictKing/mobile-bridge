@@ -30,7 +30,7 @@ const {TeamRunScreen,teamMemberAgentLabel}=require('../web/team.js');
 global.teamMemberAgentLabel=teamMemberAgentLabel;
 const {TeamSettingsDialog}=require('../web/team-chat.js');
 
-const team={id:'team-1',name:'Team',version:4,leadId:'lead',policy:{swarmEnabled:false},members:[{id:'lead',sessionId:'session-1',name:'Lead',agentKind:'kimi',role:'lead',enabled:true}]};
+const team={id:'team-1',name:'Team',version:4,leadId:'lead',policy:{swarmEnabled:false},members:[{id:'lead',name:'Lead',agentKind:'kimi',role:'lead',enabled:true}]};
 function setupScreen(detail,request=async()=>({})){
   const root=new FakeNode('div'),screen=new TeamRunScreen({root,request});
   Object.assign(screen,{teamId:team.id,runId:detail.id,team,detail});screen.render();

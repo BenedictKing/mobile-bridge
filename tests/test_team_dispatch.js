@@ -6,8 +6,8 @@ const vm=require('node:vm');
 const {TeamChatController}=require('../web/team-chat.js');
 const source=readFileSync(require.resolve('../web/app.js'),'utf8');
 const teams=[
-  {id:'other',name:'其他团队',projectCwd:'/other',leadId:'lead',members:[{id:'lead',sessionId:'other-lead'}]},
-  {id:'project-team',name:'项目团队',projectCwd:'/work',defaultForProject:true,leadId:'lead',members:[{id:'lead',sessionId:'project-lead'}]},
+  {id:'other',name:'其他团队',projectCwd:'/other',leadId:'lead',leadSessionId:'other-lead',members:[{id:'lead'}]},
+  {id:'project-team',name:'项目团队',projectCwd:'/work',defaultForProject:true,leadId:'lead',leadSessionId:'project-lead',members:[{id:'lead'}]},
 ];
 class FakeNode{
   constructor(){this.value='';this.children=[];this.listeners={};this.disabled=false;this.hidden=false;this.open=false;this.dataset={};}

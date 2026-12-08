@@ -181,7 +181,7 @@ class TeamLivePanelController{
   }
   openTaskSession(task){
     if(!task)return;
-    const member=this.member(task.memberId),sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(task,this.detail,member):(task.result?.sessionId||task.dispatchSessionId||member?.sessionId||'');
+    const sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(task,this.detail):(task.result?.sessionId||task.dispatchSessionId||'');
     if(sessionId)this.openSession?.(sessionId,{teamId:this.team.id,runId:this.run.id,taskId:task.id,...(task.result?.turnId?{turnId:task.result.turnId}:{})});
   }
   captureFocus(){
@@ -250,7 +250,7 @@ class TeamLivePanelController{
       select.append(name);
       const taskTitle=state.task?teamLiveTaskTitle(state.task):this.t('当前 Run 没有活动任务');
       select.append(this.node('span',taskTitle+(state.state==='attention'&&state.runningCount?' · '+this.t('另有 ')+state.runningCount+' '+this.t('项运行中'):''),'team-live-member-task'));
-      const sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(state.task,this.detail,member):member.sessionId;
+      const sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(state.task,this.detail):'';
       const open=this.button(this.t('打开会话'),'plain team-live-member-open',()=>this.openTaskSession(state.task||{memberId:member.id}));
       open.disabled=!sessionId;if(!sessionId)open.title=this.t('该任务尚未绑定执行会话');
       row.append(select,open);section.append(row);
@@ -359,7 +359,7 @@ class TeamLivePanelController{
     box.append(downstreamBox);
     const actions=this.node('div',undefined,'team-live-actions');
     for(const task of tasks){
-      const member=this.member(task.memberId),sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(task,this.detail,member):member?.sessionId;
+      const sessionId=typeof teamTaskSessionId==='function'?teamTaskSessionId(task,this.detail):(task.result?.sessionId||task.dispatchSessionId||'');
       const suffix=tasks.length>1?' · '+this.memberLabel(task.memberId)+' · '+teamLiveTaskTitle(task):'';
       const open=this.button(this.t('打开会话')+suffix,'plain',()=>this.openTaskSession(task));open.disabled=!sessionId;actions.append(open);
       actions.append(this.button(this.t('定位任务')+suffix,'plain',()=>this.openRun?.(this.team.id,this.run.id,{taskId:task.id})));

@@ -2561,11 +2561,10 @@ const teamChat=typeof TeamChatController==='undefined'?null:new TeamChatControll
     closeSettings?.();$('chat-details-dialog').showModal();
   }catch(error){toast(error.message);}
 },onResetLead:async(team,closeSettings)=>{
-  const lead=(team.members||[]).find(member=>member.id===team.leadId);
-  if(!lead?.sessionId){toast('团队缺少负责人会话');return;}
+  if(!team.leadSessionId){toast('团队缺少主控会话');return;}
   closeSettings?.();
   try{
-    const result=await newTeamLeadContext(team,lead.sessionId);
+    const result=await newTeamLeadContext(team,team.leadSessionId);
     if(result&&currentTeam?.id===team.id&&currentId!==result.sessionId)await openChat(result.sessionId,'local',team.id);
   }catch(error){toast(error.message);}
 }});
@@ -2588,12 +2587,12 @@ function loadGraphLayout(){
   BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>lazyFailed('图布局加载失败，已使用列表；下次进入团队视图时重试：',error));
 }
 async function openTeamChat(team){
-  const lead=(team.members||[]).find(member=>member.id===team.leadId)||team.members?.[0];
-  if(!lead?.sessionId){toast('团队缺少负责人会话');return;}
+  // 团队聊天就是 Lead 控制会话（团队唯一的长期会话，成员不绑定会话）。
+  if(!team.leadSessionId){toast('团队缺少主控会话');return;}
   const fromDashboard=!!teamDashboardPage&&!teamDashboardPage.hidden;
   if(fromDashboard){hideTeamDashboard({fromRoute:true});teamDashboardNavigation=true;teamRunReturnsToDashboard=false;}
   $('teams-dialog').close();
-  if((await openChat(lead.sessionId,'local',team.id))===false)return;
+  if((await openChat(team.leadSessionId,'local',team.id))===false)return;
   // 团队会话复用 Lead 会话：openChat 已按列表→详情压过栈，这里只把 hash 换成
   // #team=，转发/通知落 URL 时能还原成团队视图。
   showDetailRoute('#team='+encodeURIComponent(team.id));
@@ -2639,7 +2638,7 @@ async function openTeamDispatch(){
   try{
     const value=await teamRequest('/api/teams');
     if(request!==teamDispatchRequest)return;
-    teamDispatchTeams=(value.teams||[]).filter(team=>(team.members||[]).some(member=>member.id===team.leadId&&member.sessionId));
+    teamDispatchTeams=(value.teams||[]).filter(team=>team.leadSessionId);
     teamChat?.setTeams(value.teams||[]);renderList();renderTeamSidebarTeams();
     $('team-dispatch-team').replaceChildren(...teamDispatchTeams.map(team=>new Option(team.name,team.id)));
     const preferred=teamChat?.teamById(draft?.teamId)||teamChat?.teamForProject(project);

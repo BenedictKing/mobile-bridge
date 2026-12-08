@@ -143,10 +143,12 @@ const TEAM_EVENT_TASK_STATUS={task_dispatching:'dispatching',task_running:'runni
 
 function teamRunStatusLabel(status){return TEAM_RUN_STATUS_LABELS[status]||status;}
 function teamTaskStatusLabel(status){return TEAM_TASK_STATUS_LABELS[status]||status;}
-function teamTaskSessionId(task,detail,member){
-  if(!task)return member?.sessionId||'';
+// 任务所在会话：结果归属 → 派发会话 → 工作线会话。成员是能力档、不绑定
+// 会话，没有成员级兜底；尚未派发的任务没有会话。
+function teamTaskSessionId(task,detail){
+  if(!task)return '';
   const thread=(detail?.threads||[]).find(row=>row.id===task.executionThreadId);
-  return task.result?.sessionId||task.dispatchSessionId||thread?.providerSessionId||member?.sessionId||'';
+  return task.result?.sessionId||task.dispatchSessionId||thread?.providerSessionId||'';
 }
 
 // Run 与事项共用的结果投影。传入 submit 时提供「确认符合要求」入口（走
@@ -1251,7 +1253,7 @@ class TeamsPanel{
       const role=t(TEAM_ROLE_LABELS[m.role||'member']||m.role);
       chip.textContent=(m.id===team.leadId?'★ ':'')+role+' · '+teamMemberAgentLabel(m)
         +(m.available===false?' · '+t('不可用'):'')+(m.enabled===false?' · '+t('已停用'):'');
-      chip.title=t('会话：')+(m.sessionId||'');
+      chip.title=[m.model||t('默认模型'),m.effort,m.note].filter(Boolean).join(' · ');
       chips.append(chip);
     }
     if(members.length)card.append(chips);
