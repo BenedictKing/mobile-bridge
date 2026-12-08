@@ -224,6 +224,18 @@ const subagentPreview=(row,text)=>{
   return{prompt:chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:subagentRest(before+(before&&after?'\n\n':'')+after)};
 };
 
+// 网关把子 Agent 转录拼成「[标题]\n内容」分段（subagents.Flatten）：转成加粗小标题的
+// Markdown，空分段（提示词已在首行预览里）直接省略，不再露出方括号标记。
+const SUBAGENT_SECTION=/(?:^|\n\n)\[([^\]\n]{1,80})\](?:$|\n(?!\n)|(?=\n\n))/g,SUBAGENT_SECTION_TITLES={'用户':'任务','Agent':'结果'};
+const subagentMarkdown=text=>{
+  const source=String(text||''),matches=[...source.matchAll(SUBAGENT_SECTION)];
+  if(!matches.length||matches[0].index!==0)return source.trim();
+  return matches.map((match,index)=>{
+    const body=source.slice(match.index+match[0].length,index+1<matches.length?matches[index+1].index:source.length).trim();
+    return body?'**'+timelineText(SUBAGENT_SECTION_TITLES[match[1]]||match[1])+'**\n\n'+body:'';
+  }).filter(Boolean).join('\n\n');
+};
+
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
   const notice=taskNotice(row,text),shell=shellResult(row,text);
@@ -623,8 +635,8 @@ class ChatTimeline {
     }
     if(steered||maintenance)return node;
     const reasoning=reasoningRow(row);
-    const body=document.createElement(activity&&!planEntries&&!reasoning?'pre':'div');
-    body.className=activity?(planEntries?'activity-body plan-body':reasoning?'activity-body message-body reasoning-body':'activity-body'):'message-body';
+    const subagentBody=subagentRow(row),body=document.createElement(activity&&!planEntries&&!reasoning&&!subagentBody?'pre':'div');
+    body.className=activity?(planEntries?'activity-body plan-body':reasoning?'activity-body message-body reasoning-body':subagentBody?'activity-body message-body subagent-body':'activity-body'):'message-body';
     const subagent=subagentRow(row),collapsed=subagent?document.createElement('div'):null,
           promptPreview=subagent?document.createElement('div'):null,restPreview=subagent?document.createElement('div'):null;
     if(subagent){collapsed.className='subagent-collapsed';promptPreview.className='subagent-prompt-preview';restPreview.className='subagent-rest';collapsed.append(promptPreview,restPreview);}
@@ -670,8 +682,10 @@ class ChatTimeline {
           heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
           body.textContent=content.text;
         }else if(subagent){
-          const preview=subagentPreview(row,text);promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
-          restPreview.textContent=preview.rest;restPreview.hidden=!preview.rest;body.textContent=text;
+          const preview=subagentPreview(row,text),rest=subagentMarkdown(preview.rest),full=subagentMarkdown(text),files=[...this.files.values()];
+          promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
+          restPreview.replaceChildren();restPreview.hidden=!rest;if(rest)this.renderText(restPreview,rest,files,()=>rest);
+          this.renderText(body,full,files,()=>full);
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;
