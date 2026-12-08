@@ -333,3 +333,25 @@ func TestExtractResultRelativizesAbsoluteEditPathsInsideCwd(t *testing.T) {
 		t.Fatalf("展示用文件摘要保持原样: %q", result.FileSummary)
 	}
 }
+
+func TestHandoffGoalDedupesRunInputAndKeepsResultConclusion(t *testing.T) {
+	long := "我会先核实仓库。" + strings.Repeat("过程叙述", 200) + "结论：两个项目都需要适配。"
+	run := &Run{ID: "r", Goal: "继续核对入口", Tasks: []Task{completedTask("done", "dev", long), {ID: "next"}}}
+	pack := BuildHandoffPack(run, &run.Tasks[1], HandoffSource{Issues: []HandoffIssue{
+		{Title: "集成评估", SourceText: "这几个能否用上"},
+		{Title: "集成评估", SourceText: "继续核对入口"},
+	}})
+	if strings.Count(pack, "继续核对入口") != 1 || strings.Count(pack, "事项「集成评估」") != 1 || !strings.Contains(pack, "这几个能否用上") {
+		t.Fatalf("本 Run 输入不应在事项原话与目标里重复，同一事项合并一行:\n%s", pack)
+	}
+	if !strings.Contains(pack, "结论：两个项目都需要适配。") || !strings.Contains(pack, "我会先核实仓库") {
+		t.Fatalf("长结果应保留首尾，结论在尾部:\n%s", pack)
+	}
+}
+
+func TestHandoffPackStartsWithBlankLineToLeaveMarkdownList(t *testing.T) {
+	run := &Run{ID: "r", Tasks: []Task{completedTask("done", "dev", "完成", "a.go"), {ID: "next"}}}
+	if pack := BuildHandoffPack(run, &run.Tasks[1], HandoffSource{}); !strings.HasPrefix(pack, "\n"+teamHandoffHeader) {
+		t.Fatalf("交接包必须以空行开头，避免接在额度列表后被渲染成列表延续: %q", pack[:40])
+	}
+}

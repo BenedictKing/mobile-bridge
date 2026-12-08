@@ -7,7 +7,7 @@ package team
 import "sort"
 
 // handoffSource 汇总当前 Run 的前情：与 Run 关联的事项（含用户原话），以及
-// 事项链接到的其它 Run；没有事项关联时退回 ParentRunID 修订链。返回的前情
+// 事项链接到的其它 Run，并上 ParentRunID 修订链。返回的前情
 // Run 按创建时间旧→新排序，环与跨团队引用一律丢弃。
 func (s *Service) handoffSource(run *Run) HandoffSource {
 	if run == nil || run.ID == "" || s == nil || s.store == nil {
@@ -37,18 +37,17 @@ func (s *Service) handoffSource(run *Run) HandoffSource {
 			}
 		}
 	}
-	// 无 Issue 关联时退回 ParentRunID 修订链（最多 8 代，检测环）。
-	if len(runIDs) == 0 {
-		seen := map[string]bool{run.ID: true}
-		for id := run.ParentRunID; id != "" && len(runIDs) < handoffMaxPriorRuns && !seen[id]; {
-			seen[id] = true
-			runIDs[id] = true
-			parent := s.store.Run(id)
-			if parent == nil || parent.TeamID != run.TeamID {
-				break
-			}
-			id = parent.ParentRunID
+	// ParentRunID 修订链与事项关联互补（续轮常同时有两者，早先轮次可能只在
+	// 修订链上）：最多 8 代，检测环。
+	seen := map[string]bool{run.ID: true}
+	for id, depth := run.ParentRunID, 0; id != "" && depth < handoffMaxPriorRuns && !seen[id]; depth++ {
+		seen[id] = true
+		runIDs[id] = true
+		parent := s.store.Run(id)
+		if parent == nil || parent.TeamID != run.TeamID {
+			break
 		}
+		id = parent.ParentRunID
 	}
 	ids := make([]string, 0, len(runIDs))
 	for id := range runIDs {

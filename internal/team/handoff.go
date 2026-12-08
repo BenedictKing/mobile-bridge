@@ -68,7 +68,8 @@ func BuildHandoffPack(run *Run, task *Task, source HandoffSource) string {
 	}
 
 	var builder strings.Builder
-	builder.WriteString(teamHandoffHeader + "\n" + handoffIntro + "\n")
+	// 前导空行：前一段简报常以 Markdown 列表结尾，紧贴会被渲染成列表项的延续。
+	builder.WriteString("\n" + teamHandoffHeader + "\n" + handoffIntro + "\n")
 	writeSection := func(title, body string, limit int) {
 		if body = strings.TrimSpace(body); body != "" {
 			builder.WriteString("\n" + title + "\n" + truncateRunes(body, limit) + "\n")
@@ -83,16 +84,33 @@ func BuildHandoffPack(run *Run, task *Task, source HandoffSource) string {
 	return builder.String()
 }
 
+// handoffGoal 列出关联事项与本 Run 目标。本 Run 的输入同时是事项链接原话与
+// Run 目标，原话与目标相同的链接不重复列出；同一事项的多条原话合并为一行。
 func handoffGoal(run *Run, issues []HandoffIssue) string {
+	goal := strings.TrimSpace(RunGoalScopeText(run))
 	var lines []string
+	lineOf := map[string]int{}
 	for _, issue := range issues {
-		line := "事项「" + truncateRunes(strings.TrimSpace(issue.Title), 120) + "」"
-		if text := strings.TrimSpace(issue.SourceText); text != "" {
-			line += "：" + boundedContinuationText(text, 300)
+		title := truncateRunes(strings.TrimSpace(issue.Title), 120)
+		text := strings.TrimSpace(issue.SourceText)
+		if text == goal {
+			text = ""
 		}
-		lines = append(lines, line)
+		index, seen := lineOf[title]
+		if !seen {
+			lineOf[title] = len(lines)
+			lines = append(lines, "事项「"+title+"」")
+			index = len(lines) - 1
+		}
+		if text != "" {
+			separator := "："
+			if strings.Contains(lines[index], "：") {
+				separator = "；"
+			}
+			lines[index] += separator + boundedContinuationText(text, 300)
+		}
 	}
-	if goal := strings.TrimSpace(RunGoalScopeText(run)); goal != "" {
+	if goal != "" {
 		lines = append(lines, "本 Run 用户目标："+boundedContinuationText(goal, 600))
 	}
 	return strings.Join(lines, "\n")
@@ -123,9 +141,15 @@ func handoffResult(task *Task) string {
 	return stripTeamEnvelope(ResultDisplayText(text))
 }
 
+// handoffTaskLine 取结果的首尾：Agent 的结果正文常以过程叙述开头、以结论
+// 收尾（回合内多段 assistant 文本拼接），只取开头会丢掉结论。
 func handoffTaskLine(task *Task) string {
 	text := strings.Join(strings.Fields(handoffResult(task)), " ")
-	return fmt.Sprintf("- task=%s 成员=%s：%s", task.ID, task.MemberID, truncateRunes(text, handoffResultRunes))
+	if runes := []rune(text); len(runes) > handoffResultRunes {
+		head := handoffResultRunes / 3
+		text = string(runes[:head]) + " … " + string(runes[len(runes)-(handoffResultRunes-head):])
+	}
+	return fmt.Sprintf("- task=%s 成员=%s：%s", task.ID, task.MemberID, text)
 }
 
 // handoffTaskLines 从最新往前收行直到预算用完，再按原顺序输出。
