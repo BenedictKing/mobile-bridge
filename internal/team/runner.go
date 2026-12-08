@@ -1803,12 +1803,14 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 	}
 	_, session, resolveErr := s.resolver.Resolve(providerSessionID)
+	recoveredMemberSession := false
 	if sessionRecreationNeeded(resolveErr) && !independentExecution && swarmReviewArtifact(run, task.ID) == nil {
 		if err := s.recoverMissingMemberSession(team, member, cwd); err != nil {
 			s.failDispatch(state, runID, taskID, err.Error())
 			return
 		}
 		providerSessionID = member.SessionID
+		recoveredMemberSession = true
 		_, session, _ = s.resolver.Resolve(providerSessionID)
 	}
 	if independentExecution && sessionRecreationNeeded(resolveErr) {
@@ -1925,8 +1927,19 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			}
 		}
 	}
+	// 冷启动会话（新建执行会话或恢复重建的成员会话）补交接包：线程已绑定同一
+	// 会话说明不是首派，不重复注入；审查/顾问保持独立判断，不接收前情结论。
+	handoff := ""
+	coldSession := recoveredMemberSession
+	if independentExecution && swarmReviewArtifact(run, task.ID) == nil {
+		thread := findThreadIn(run, executionThreadIDForTask(task))
+		coldSession = thread == nil || thread.ProviderSessionID != providerSessionID
+	}
+	if coldSession && !IsReviewTask(team, task) && !IsAdvisorTask(team, task) {
+		handoff = BuildHandoffPack(run, task, s.handoffSource(run))
+	}
 	state.mu.Lock()
-	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff, providerSessionID)
+	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff, handoff, providerSessionID)
 	if err == nil && dispatch != nil {
 		s.teamPendingDelta(teamID, -1)
 		s.teamMemberPendingDelta(teamID, dispatchMember, -1)
@@ -2851,6 +2864,8 @@ func mutateTaskTerminal(run *Run, taskID, status, stopReason, errorText, outcome
 			if result.ReviewVerdict != "" {
 				payload["reviewVerdict"] = result.ReviewVerdict
 			}
+			// 0 也落字段：统计据此区分「没有探索」与「旧账本无记录」。
+			payload["explorationCalls"] = jsoncompat.Num(result.ExplorationCalls)
 		}
 		if eventType == EventTaskFailed {
 			payload["error"] = errorText
@@ -4629,6 +4644,7 @@ func applyTransitions(run *Run, transitions []Transition, source string) ([]*Eve
 						if transition.Result.ReviewVerdict != "" {
 							payload["reviewVerdict"] = transition.Result.ReviewVerdict
 						}
+						payload["explorationCalls"] = jsoncompat.Num(transition.Result.ExplorationCalls)
 					}
 					if transition.StopReason != "" {
 						payload["stopReason"] = transition.StopReason

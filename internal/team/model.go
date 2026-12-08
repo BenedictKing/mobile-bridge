@@ -551,6 +551,9 @@ type TaskResult struct {
 	FileSummary    string   `json:"fileSummary,omitempty"`
 	CommandSummary string   `json:"commandSummary,omitempty"`
 	TouchedPaths   []string `json:"touchedPaths,omitempty"`
+	// ExplorationCalls 是主任务第一次文件编辑之前的只读工具调用数（上下文
+	// 节约研究的冷启动探索代理指标，reducer.go mineExplorationCalls）。
+	ExplorationCalls int `json:"explorationCalls,omitempty"`
 	// ReviewVerdict 是评审回复末行的显式裁决（review.go，passed/failed；
 	// 未识别不落键，评审任务缺省即 unknown）。从截断前全文解析。
 	ReviewVerdict string `json:"reviewVerdict,omitempty"`
@@ -739,6 +742,7 @@ var taskResultKnownFields = map[string]bool{
 	"sessionId": true, "turnId": true, "result": true,
 	"resultChars": true, "truncated": true, "stopReason": true,
 	"fileSummary": true, "commandSummary": true, "reviewVerdict": true, "touchedPaths": true,
+	"explorationCalls": true,
 }
 
 // UnmarshalJSON 解码 Team 并保留未知字段。
@@ -1395,6 +1399,9 @@ func (tr *TaskResult) jsonObject() *jsoncompat.Object {
 	}
 	if tr.ReviewVerdict != "" {
 		object.Set("reviewVerdict", tr.ReviewVerdict)
+	}
+	if tr.ExplorationCalls > 0 {
+		object.Set("explorationCalls", jsoncompat.Num(tr.ExplorationCalls))
 	}
 	mergeExtras(object, tr.extra)
 	return object

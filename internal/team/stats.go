@@ -41,10 +41,21 @@ const (
 // ElapsedMs=该 attempt 的 task_dispatching.createdAt 到同 attempt 终态事件
 // createdAt 的间隔；attempt 在途（已派发未终局）时到 now。从未派发的任务
 // 不产生条目（amend 缓存命中任务零派发即零耗时，没有可测的墙钟）。
+// ContextStat 是上下文经济性代理指标（docs/team-context-economy-study.md
+// §10.1）：ContextChars 是派发时注入的依赖结果字符数，HandoffChars 是冷启动
+// 交接包字符数，ExplorationCalls 是任务第一次文件编辑之前的只读工具调用数
+// （-1 表示该任务没有记录，旧账本或未完成）。token 成本仍不归因，不折算。
+type ContextStat struct {
+	ContextChars     int `json:"contextChars"`
+	HandoffChars     int `json:"handoffChars"`
+	ExplorationCalls int `json:"explorationCalls"`
+}
+
 type TaskStat struct {
-	TaskID    string `json:"taskId"`
-	Attempt   int    `json:"attempt"`
-	ElapsedMs int64  `json:"elapsedMs"`
+	TaskID    string      `json:"taskId"`
+	Attempt   int         `json:"attempt"`
+	ElapsedMs int64       `json:"elapsedMs"`
+	Context   ContextStat `json:"context"`
 }
 
 // BudgetStat 是 §9 的预算计量：Units=策略 BudgetUnits（0=只统计不暂停）；
@@ -70,6 +81,9 @@ type RunStats struct {
 	Coverage      string            `json:"coverage"`
 	Budget        BudgetStat        `json:"budget"`
 	Collaboration CollaborationStat `json:"collaboration"`
+	// Context 汇总各任务的注入字符数；ExplorationCalls 只累计有记录的任务，
+	// 没有任何记录时为 -1。
+	Context ContextStat `json:"context"`
 }
 
 // CollaborationStat 是团队协作健康度：SingleDelivery 表示只有一个端到端
@@ -259,6 +273,8 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		dispatch  time.Time
 		terminal  time.Time
 		termEvent bool
+		context   ContextStat
+		recorded  bool // task_completed 是否携带 explorationCalls 字段
 	}
 	pairs := map[[2]any]*timingPair{}
 	order := []string{} // 任务首次派发序（快照缺任务时的兜底序）
@@ -295,6 +311,8 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 				order = append(order, taskID)
 			}
 			entry.dispatch = event.CreatedAt // 同键重复事件（commitRun 重试）last-wins
+			entry.context.ContextChars = payloadInt(event.Payload, "contextChars")
+			entry.context.HandoffChars = payloadInt(event.Payload, "handoffChars")
 		case EventTaskCompleted, EventTaskFailed, EventTaskOutcomeUnknown,
 			EventTaskStopped, EventTaskInputHashMismatch:
 			taskID := payloadString(event.Payload, "taskId")
@@ -312,6 +330,11 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 			if !entry.termEvent {
 				entry.termEvent = true
 				entry.terminal = event.CreatedAt
+			}
+			// 新账本的 task_completed 总带 explorationCalls（含 0）；缺字段即旧账本无记录。
+			if _, present := event.Payload["explorationCalls"]; present && event.Type == EventTaskCompleted {
+				entry.context.ExplorationCalls = payloadInt(event.Payload, "explorationCalls")
+				entry.recorded = true
 			}
 			// 同 attempt 的后续终态事件（重放 last-wins 的重复落账）不另计。
 		}
@@ -375,7 +398,15 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		if entry == nil {
 			continue
 		}
-		stat := TaskStat{TaskID: taskID, Attempt: attempt}
+		stat := TaskStat{TaskID: taskID, Attempt: attempt, Context: entry.context}
+		if !entry.recorded {
+			stat.Context.ExplorationCalls = -1
+		}
+		stats.Context.ContextChars += stat.Context.ContextChars
+		stats.Context.HandoffChars += stat.Context.HandoffChars
+		if entry.recorded {
+			stats.Context.ExplorationCalls += stat.Context.ExplorationCalls
+		}
 		if !entry.dispatch.IsZero() {
 			switch {
 			case entry.termEvent && entry.terminal.IsZero():
@@ -401,6 +432,13 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		stats.Coverage = StatsCoverageFull
 	default:
 		stats.Coverage = StatsCoveragePartial
+	}
+	anyRecorded := false
+	for _, entry := range pairs {
+		anyRecorded = anyRecorded || entry.recorded
+	}
+	if !anyRecorded {
+		stats.Context.ExplorationCalls = -1
 	}
 	stats.Budget = BudgetStat{
 		Units:     policy.BudgetUnits,

@@ -214,7 +214,7 @@ func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, t
 	if task != nil {
 		member = memberOf(team, task.MemberID)
 	}
-	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, "", "", "", taskProviderSessionID(run, task, member))
+	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, "", "", "", "", taskProviderSessionID(run, task, member))
 }
 
 func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string) (*taskDispatch, error) {
@@ -224,10 +224,10 @@ func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team,
 		member = memberOf(team, task.MemberID)
 	}
 	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding,
-		leadBriefing, reviewHead, reviewDiff, taskProviderSessionID(run, task, member))
+		leadBriefing, reviewHead, reviewDiff, "", taskProviderSessionID(run, task, member))
 }
 
-func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff, providerSessionID string) (*taskDispatch, error) {
+func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff, handoff, providerSessionID string) (*taskDispatch, error) {
 	task := findTaskIn(run, taskID)
 	if task == nil {
 		return nil, fmt.Errorf("任务不存在：%s", taskID)
@@ -245,7 +245,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 
 	// ① 上下文与 Lead 简报合成 + 账本硬上限预检（planner 按 rune 预留余量，
 	//    多字节内容仍可能超过账本的 100000 字节校验——此处兜底，任务确定性失败）。
-	composed := composeTaskDispatchMessageWithBriefing(team, run, task, team.Policy, leadBriefing)
+	composed := composeTaskDispatchMessageWithHandoff(team, run, task, team.Policy, leadBriefing, handoff)
 	sentText := composed.text
 	if len(sentText) > promptHardLimit {
 		return nil, fmt.Errorf("任务 %s 内容过长：合成消息 %d 字节，超过账本上限 %d 字节",
@@ -388,6 +388,9 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		if composed.context.Truncated {
 			event.Payload["contextTruncated"] = true
 		}
+		if composed.handoffChars > 0 {
+			event.Payload["handoffChars"] = jsoncompat.Num(composed.handoffChars)
+		}
 		if reviewHead != "" || reviewDiff != "" {
 			event.Payload["headRevision"] = reviewHead
 			event.Payload["diffHash"] = reviewDiff
@@ -429,19 +432,26 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 }
 
 type composedTaskMessage struct {
-	text        string
-	hashContext string
-	context     ContextResult
+	text         string
+	hashContext  string
+	context      ContextResult
+	handoffChars int
 }
 
 // composeTaskDispatchMessage 是首次派发与旧账本重算共用的文本组合点：Lead
 // 简报与评审裁决协议（二者互斥：评审成员不是 Lead）位于依赖上下文之前，
 // 共同进入派发期哈希，事件里的 contextChars 仍只计量依赖结果注入。
 func composeTaskDispatchMessage(team *Team, run *Run, task *Task, policy TeamPolicy) composedTaskMessage {
-	return composeTaskDispatchMessageWithBriefing(team, run, task, policy, "")
+	return composeTaskDispatchMessageWithHandoff(team, run, task, policy, "", "")
 }
 
 func composeTaskDispatchMessageWithBriefing(team *Team, run *Run, task *Task, policy TeamPolicy, leadBriefing string) composedTaskMessage {
+	return composeTaskDispatchMessageWithHandoff(team, run, task, policy, leadBriefing, "")
+}
+
+// composeTaskDispatchMessageWithHandoff 在 Lead 简报与依赖上下文之间插入冷启动
+// 交接包（handoff.go）：只对新建/恢复会话传入，随首次派发冻结进 SentText。
+func composeTaskDispatchMessageWithHandoff(team *Team, run *Run, task *Task, policy TeamPolicy, leadBriefing, handoff string) composedTaskMessage {
 	context := BuildTaskContext(run, task, policy)
 	lead := BuildLeadBriefing(team, run, task, policy)
 	lead += goalPlanningBriefing(team, run, task)
@@ -478,10 +488,25 @@ func composeTaskDispatchMessageWithBriefing(team *Team, run *Run, task *Task, po
 		// 简报后无依赖上下文时也补 [Assigned task] 头：会话标题清洗（textutil）与人工阅读都靠它切出真实任务。
 		message = assignedTaskHeader + "\n" + dispatchPrompt
 	}
+	// 交接包优先级最低：在依赖上下文定稿后才拼入（不挤占其预算），超出账本
+	// 字节上限时只收缩交接包；其余超限仍由 accountDispatchLockedWithBriefingSession
+	// 兜底报错。分类与汇总任务不接收前情。
+	if task.IssueClassificationOnly || task.Reduction {
+		handoff = ""
+	}
+	if overflow := len(briefing) + len(handoff) + len(message) - promptHardLimit; overflow > 0 {
+		if keep := len(handoff) - overflow - len(handoffTruncatedNote); keep > 0 {
+			handoff = truncateUTF8Bytes(handoff, keep) + handoffTruncatedNote
+		} else {
+			handoff = ""
+		}
+	}
+	briefing += handoff
 	return composedTaskMessage{
-		text:        briefing + message,
-		hashContext: briefing + context.Text,
-		context:     context,
+		text:         briefing + message,
+		hashContext:  briefing + context.Text,
+		context:      context,
+		handoffChars: len([]rune(handoff)),
 	}
 }
 

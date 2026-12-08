@@ -200,6 +200,12 @@ W1/W5/W6 对应用户说的"新对话重复查找上下文"，W2/W3/W4 对应"�
 
 建议先做阶段 0+1：风险最低，不改变会话拓扑，直接解决"新对话重复找上下文"这个最主要的痛点。B 和 C 改变的是会话归属，做之前应在阶段 0 的数据上确认收益。
 
+**落地状态（2026-12-08）**：阶段 0 与阶段 1 已实现。
+
+- 指标：`TaskResult.ExplorationCalls` 统计第一次编辑前的工具调用数（TodoWrite 类不计），`task_completed` 总是写入该字段（包括 0），缺字段即旧账本，统计记 -1；`task_dispatching` 新增 `handoffChars`。`RunStats.Context` 与 `TaskStat.Context` 汇总 `contextChars`、`handoffChars`、`explorationCalls`。前端暂未展示。
+- 交接包：`handoff.go`（纯函数）与 `handoff_source.go`（按 Issue 链接取前情 Run，没有 Issue 时沿 ParentRunID 修订链，检测环并丢弃跨团队 Run）。注入条件：新建执行会话的首派（线程未绑定该会话），或恢复重建的成员会话；审查、顾问、分类、汇总任务和 Swarm 审查产物不注入。交接包在依赖上下文定稿后才拼入，超过账本字节上限时只截断交接包，结果随首派冻结进 SentText。
+- 尚未实现：在任务详情界面展示交接包（10.3 第 3 条）、阶段 2～4、方案 E。
+
 ### 10.3 默认决策（按 1.1 价值定位）
 
 1. `SessionAffinity` 默认 `issue`，不让用户选择是否开新对话；放弃续用的原因只在任务详情里展示。

@@ -102,6 +102,7 @@ func ExtractResult(sessionID string, turn *jsoncompat.Object, maxChars int) Task
 		result.Result = full
 	}
 	result.FileSummary, result.CommandSummary, result.TouchedPaths = mineActivitySummaries(turn)
+	result.ExplorationCalls = mineExplorationCalls(turn)
 	if verdict := ExtractReviewVerdict(full); verdict != ReviewVerdictUnknown {
 		result.ReviewVerdict = verdict
 	}
@@ -208,6 +209,41 @@ func mineActivitySummaries(turn *jsoncompat.Object) (fileSummary, commandSummary
 		}
 	}
 	return joinBoundedItems(paths, "、"), joinBoundedItems(commands, "；"), NormalizeTouchedPaths(touchedPaths)
+}
+
+// mineExplorationCalls 统计主任务在第一次文件编辑之前的只读工具调用数
+// （docs/team-context-economy-study.md §10.1「冷启动探索回合数」的代理指标）。
+// 只数 role=="activity"、kind=="toolCall" 的条目；命令类（bash/shell）也算
+// 探索，因为它通常用于 ls/rg/cat。遇到第一个编辑类工具（todo 除外）即停止；
+// 没有任何编辑时统计全部只读调用（纯读任务同样有探索成本）。
+func mineExplorationCalls(turn *jsoncompat.Object) int {
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	if messages == nil {
+		return 0
+	}
+	calls := 0
+	for _, entry := range messages.Items {
+		message, ok := entry.(*jsoncompat.Object)
+		if !ok {
+			continue
+		}
+		if role, _ := message.MustGet("role").(string); role != "activity" {
+			continue
+		}
+		if kind, _ := message.MustGet("kind").(string); kind != "toolCall" {
+			continue
+		}
+		title, _ := message.MustGet("title").(string)
+		folded := strings.ToLower(strings.TrimSpace(title))
+		if strings.Contains(folded, "todo") {
+			continue
+		}
+		if containsAny(folded, editToolProbes) {
+			break
+		}
+		calls++
+	}
+	return calls
 }
 
 // containsAny 报告 text 是否包含 probes 里的任一子串。

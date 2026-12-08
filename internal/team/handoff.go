@@ -1,0 +1,313 @@
+package team
+
+// handoff.go 是冷启动会话的交接包（docs/team-context-economy-study.md §5）：
+// 网关新建的执行会话与恢复重建的成员会话没有任何前情，首个任务附带一份由
+// 账本确定性拼装的有界前情，减少新会话重复查找上下文。纯函数、零模型调用；
+// 取材由 Service.handoffSource 锁外读取快照，结果随首次派发冻结进 SentText。
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+const teamHandoffHeader = "[Team handoff]"
+
+const handoffTruncatedNote = "\n（交接包已按字节上限截断）\n"
+
+const handoffIntro = "你在团队的新会话中接手工作。以下是网关从团队账本整理的前情，用来减少重复查找；摘要可能截断，代码也可能已被其他成员修改，修改前请读取相关文件并以工作区实际内容为准，不要推断缺失细节。"
+
+// 各段独立 rune 上限，合计约 8000：目标与关键文件优先保留，旧轮次最先舍弃。
+const (
+	handoffGoalRunes     = 1000
+	handoffFilesRunes    = 1500
+	handoffFailureRunes  = 1000
+	handoffCurrentRunes  = 1500
+	handoffPriorRunes    = 2400
+	handoffCommandRunes  = 600
+	handoffMaxPriorRuns  = 8
+	handoffTasksPerRun   = 3
+	handoffResultRunes   = 360
+	handoffMaxFiles      = 40
+	handoffMaxCommands   = 10
+	handoffMaxFailures   = 8
+	handoffFailureRunes1 = 200
+)
+
+// HandoffIssue 是与当前 Run 关联的事项：标题与用户原话区间。
+type HandoffIssue struct {
+	Title      string
+	SourceText string
+}
+
+// HandoffSource 是交接包的取材：关联事项与本 Run 之外的前情 Run（旧→新）。
+type HandoffSource struct {
+	Issues    []HandoffIssue
+	PriorRuns []*Run
+}
+
+// BuildHandoffPack 拼装 task 的交接包。没有任何前情（首轮、无已完成工作、
+// 无文件记录）时返回空串：只有目标不值得额外注入，任务正文已经足够。
+func BuildHandoffPack(run *Run, task *Task, source HandoffSource) string {
+	if run == nil || task == nil {
+		return ""
+	}
+	skip := map[string]bool{task.ID: true}
+	for _, id := range task.DependsOn {
+		skip[id] = true // 依赖结果已由 BuildTaskContext 注入
+	}
+	current := handoffRunTasks(run, skip)
+	prior := source.PriorRuns
+	if len(prior) > handoffMaxPriorRuns {
+		prior = prior[len(prior)-handoffMaxPriorRuns:]
+	}
+	allRuns := append(append([]*Run{}, prior...), run)
+	files := handoffFiles(allRuns)
+	if len(current) == 0 && len(files) == 0 && !handoffHasPriorWork(prior) {
+		return ""
+	}
+
+	var builder strings.Builder
+	builder.WriteString(teamHandoffHeader + "\n" + handoffIntro + "\n")
+	writeSection := func(title, body string, limit int) {
+		if body = strings.TrimSpace(body); body != "" {
+			builder.WriteString("\n" + title + "\n" + truncateRunes(body, limit) + "\n")
+		}
+	}
+	writeSection("目标：", handoffGoal(run, source.Issues), handoffGoalRunes)
+	writeSection("关键文件（前情改动过，按次数排序）：", strings.Join(files, "\n"), handoffFilesRunes)
+	writeSection("失败与否决：", strings.Join(handoffFailures(allRuns), "\n"), handoffFailureRunes)
+	writeSection("本 Run 已完成：", handoffTaskLines(current, handoffCurrentRunes), handoffCurrentRunes)
+	writeSection("前轮记录（旧→新）：", handoffPriorBlocks(prior), handoffPriorRunes)
+	writeSection("已执行命令：", strings.Join(handoffCommands(allRuns), "\n"), handoffCommandRunes)
+	return builder.String()
+}
+
+func handoffGoal(run *Run, issues []HandoffIssue) string {
+	var lines []string
+	for _, issue := range issues {
+		line := "事项「" + truncateRunes(strings.TrimSpace(issue.Title), 120) + "」"
+		if text := strings.TrimSpace(issue.SourceText); text != "" {
+			line += "：" + boundedContinuationText(text, 300)
+		}
+		lines = append(lines, line)
+	}
+	if goal := strings.TrimSpace(RunGoalScopeText(run)); goal != "" {
+		lines = append(lines, "本 Run 用户目标："+boundedContinuationText(goal, 600))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// handoffRunTasks 选出一个 Run 中可作为前情的已完成任务（按 Ordinal）：
+// 执行结果与汇总；Lead 控制回复不算前情。
+func handoffRunTasks(run *Run, skip map[string]bool) []*Task {
+	var picked []*Task
+	for i := range run.Tasks {
+		task := &run.Tasks[i]
+		// Lead 控制回复多为沟通与派发，不含可交接的工作事实，不计入。
+		if skip[task.ID] || task.Status != TaskCompleted || task.IssueClassificationOnly ||
+			(task.ExecutionContext == ExecutionContextLeadControl && !task.Reduction) || handoffResult(task) == "" {
+			continue
+		}
+		picked = append(picked, task)
+	}
+	sort.SliceStable(picked, func(a, b int) bool { return picked[a].Ordinal < picked[b].Ordinal })
+	return picked
+}
+
+func handoffResult(task *Task) string {
+	text := task.Result
+	if task.ResultDetail != nil && task.ResultDetail.Result != "" {
+		text = task.ResultDetail.Result
+	}
+	return stripTeamEnvelope(ResultDisplayText(text))
+}
+
+func handoffTaskLine(task *Task) string {
+	text := strings.Join(strings.Fields(handoffResult(task)), " ")
+	return fmt.Sprintf("- task=%s 成员=%s：%s", task.ID, task.MemberID, truncateRunes(text, handoffResultRunes))
+}
+
+// handoffTaskLines 从最新往前收行直到预算用完，再按原顺序输出。
+func handoffTaskLines(tasks []*Task, limit int) string {
+	var kept []string
+	used := 0
+	for i := len(tasks) - 1; i >= 0; i-- {
+		line := handoffTaskLine(tasks[i])
+		if used+len([]rune(line))+1 > limit {
+			break
+		}
+		used += len([]rune(line)) + 1
+		kept = append([]string{line}, kept...)
+	}
+	return strings.Join(kept, "\n")
+}
+
+func handoffHasPriorWork(runs []*Run) bool {
+	for _, run := range runs {
+		if len(handoffRunTasks(run, nil)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// handoffPriorBlocks 每个前轮一块（状态、目标、最近几条结果），从最新往前收
+// 到预算为止，旧轮次先舍弃。
+func handoffPriorBlocks(runs []*Run) string {
+	var kept []string
+	used := 0
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		tasks := handoffRunTasks(run, nil)
+		if len(tasks) > handoffTasksPerRun {
+			tasks = tasks[len(tasks)-handoffTasksPerRun:]
+		}
+		block := fmt.Sprintf("run=%s status=%s 目标：%s", run.ID, run.Status,
+			truncateRunes(strings.Join(strings.Fields(run.Goal), " "), 160))
+		for _, task := range tasks {
+			block += "\n  " + handoffTaskLine(task)
+		}
+		if used+len([]rune(block))+1 > handoffPriorRunes {
+			break
+		}
+		used += len([]rune(block)) + 1
+		kept = append([]string{block}, kept...)
+	}
+	return strings.Join(kept, "\n")
+}
+
+// handoffFiles 聚合各 Run 已完成任务的 TouchedPaths：按出现次数降序，次数相同
+// 按最近出现排在前。
+func handoffFiles(runs []*Run) []string {
+	count := map[string]int{}
+	last := map[string]int{}
+	sequence := 0
+	for _, run := range runs {
+		for i := range run.Tasks {
+			task := &run.Tasks[i]
+			if task.Status != TaskCompleted || task.ResultDetail == nil {
+				continue
+			}
+			for _, path := range task.ResultDetail.TouchedPaths {
+				if path = strings.TrimSpace(path); path != "" {
+					sequence++
+					count[path]++
+					last[path] = sequence
+				}
+			}
+		}
+	}
+	paths := make([]string, 0, len(count))
+	for path := range count {
+		paths = append(paths, path)
+	}
+	sort.Slice(paths, func(a, b int) bool {
+		if count[paths[a]] != count[paths[b]] {
+			return count[paths[a]] > count[paths[b]]
+		}
+		return last[paths[a]] > last[paths[b]]
+	})
+	if len(paths) > handoffMaxFiles {
+		paths = paths[:handoffMaxFiles]
+	}
+	for i, path := range paths {
+		if count[path] > 1 {
+			paths[i] = fmt.Sprintf("- %s（×%d）", path, count[path])
+		} else {
+			paths[i] = "- " + path
+		}
+	}
+	return paths
+}
+
+// handoffCommands 取最近执行过的命令（去重，最新在前）。
+func handoffCommands(runs []*Run) []string {
+	var commands []string
+	seen := map[string]bool{}
+	for r := len(runs) - 1; r >= 0; r-- {
+		tasks := runs[r].Tasks
+		for i := len(tasks) - 1; i >= 0; i-- {
+			detail := tasks[i].ResultDetail
+			if detail == nil || detail.CommandSummary == "" {
+				continue
+			}
+			summary := strings.TrimSuffix(detail.CommandSummary, activityTruncMark)
+			for _, command := range strings.Split(summary, "；") {
+				command = strings.TrimSpace(command)
+				if command == "" || seen[command] {
+					continue
+				}
+				seen[command] = true
+				commands = append(commands, "- "+truncateRunes(command, 160))
+				if len(commands) == handoffMaxCommands {
+					return commands
+				}
+			}
+		}
+	}
+	return commands
+}
+
+// handoffFailures 列出前情里的负面事实：未成功结束的 Run、失败或停止的任务、
+// 未通过的审查与被拒绝的动作。最新在前，避免新会话重走已被否决的路。
+func handoffFailures(runs []*Run) []string {
+	var lines []string
+	add := func(line string) bool {
+		lines = append(lines, "- "+truncateRunes(strings.Join(strings.Fields(line), " "), handoffFailureRunes1))
+		return len(lines) == handoffMaxFailures
+	}
+	for r := len(runs) - 1; r >= 0; r-- {
+		run := runs[r]
+		for i := len(run.Tasks) - 1; i >= 0; i-- {
+			task := &run.Tasks[i]
+			switch {
+			case task.Status == TaskFailed || task.Status == TaskStopped:
+				reason := handoffFirstNonEmpty(task.Error, task.StopReason, task.Outcome)
+				if reason != "" && add(fmt.Sprintf("task=%s 成员=%s %s：%s", task.ID, task.MemberID, task.Status, reason)) {
+					return lines
+				}
+			case task.ResultDetail != nil && task.ResultDetail.ReviewVerdict == ReviewVerdictFailed:
+				if add(fmt.Sprintf("审查未通过 task=%s：%s", task.ID, handoffResult(task))) {
+					return lines
+				}
+			}
+		}
+		for i := len(run.PendingActions) - 1; i >= 0; i-- {
+			action := &run.PendingActions[i]
+			if action.Status == ActionStatusRejected && action.Reason != "" &&
+				add(fmt.Sprintf("被拒动作（%s → %s）：%s", action.Type, action.Member, action.Reason)) {
+				return lines
+			}
+		}
+		if run.StopReason != "" && run.Status != RunCompleted &&
+			add(fmt.Sprintf("run=%s %s：%s", run.ID, run.Status, run.StopReason)) {
+			return lines
+		}
+	}
+	return lines
+}
+
+func handoffFirstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// truncateUTF8Bytes 按字节上限截断，保证不切断多字节字符。
+func truncateUTF8Bytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := 0
+	for index := range text {
+		if index > limit {
+			break
+		}
+		cut = index
+	}
+	return text[:cut]
+}

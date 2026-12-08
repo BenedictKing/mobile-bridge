@@ -164,13 +164,15 @@ func ReconcileRun(run *Run, events []*Event, probe Probe) []Transition {
 		case EventTaskCompleted:
 			entry := &journalTerminal{status: TaskCompleted}
 			result := &TaskResult{
-				SessionID:      payloadString(event.Payload, "sessionId"),
-				TurnID:         payloadString(event.Payload, "turnId"),
-				Result:         payloadString(event.Payload, "result"),
-				StopReason:     payloadString(event.Payload, "stopReason"),
-				FileSummary:    payloadString(event.Payload, "fileSummary"),
-				CommandSummary: payloadString(event.Payload, "commandSummary"),
-				ReviewVerdict:  payloadString(event.Payload, "reviewVerdict"),
+				SessionID:        payloadString(event.Payload, "sessionId"),
+				TurnID:           payloadString(event.Payload, "turnId"),
+				Result:           payloadString(event.Payload, "result"),
+				StopReason:       payloadString(event.Payload, "stopReason"),
+				FileSummary:      payloadString(event.Payload, "fileSummary"),
+				CommandSummary:   payloadString(event.Payload, "commandSummary"),
+				ReviewVerdict:    payloadString(event.Payload, "reviewVerdict"),
+				TouchedPaths:     payloadStrings(event.Payload, "touchedPaths"),
+				ExplorationCalls: payloadInt(event.Payload, "explorationCalls"),
 			}
 			if number, ok := event.Payload["resultChars"].(json.Number); ok {
 				if chars, err := strconv.Atoi(number.String()); err == nil {

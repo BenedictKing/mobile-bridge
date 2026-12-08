@@ -1118,15 +1118,16 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			}
 		}
 		result := &TaskResult{
-			SessionID:      payloadString(event.Payload, "sessionId"),
-			TurnID:         payloadString(event.Payload, "turnId"),
-			Result:         payloadString(event.Payload, "result"),
-			ResultChars:    payloadInt(event.Payload, "resultChars"),
-			StopReason:     payloadString(event.Payload, "stopReason"),
-			FileSummary:    payloadString(event.Payload, "fileSummary"),
-			CommandSummary: payloadString(event.Payload, "commandSummary"),
-			ReviewVerdict:  payloadString(event.Payload, "reviewVerdict"),
-			TouchedPaths:   payloadStrings(event.Payload, "touchedPaths"),
+			SessionID:        payloadString(event.Payload, "sessionId"),
+			TurnID:           payloadString(event.Payload, "turnId"),
+			Result:           payloadString(event.Payload, "result"),
+			ResultChars:      payloadInt(event.Payload, "resultChars"),
+			StopReason:       payloadString(event.Payload, "stopReason"),
+			FileSummary:      payloadString(event.Payload, "fileSummary"),
+			CommandSummary:   payloadString(event.Payload, "commandSummary"),
+			ReviewVerdict:    payloadString(event.Payload, "reviewVerdict"),
+			TouchedPaths:     payloadStrings(event.Payload, "touchedPaths"),
+			ExplorationCalls: payloadInt(event.Payload, "explorationCalls"),
 		}
 		result.Truncated, _ = event.Payload["truncated"].(bool)
 		if _, hasReason := event.Payload["resultStopReason"]; hasReason {
