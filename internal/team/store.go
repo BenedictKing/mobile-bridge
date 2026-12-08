@@ -830,6 +830,7 @@ func applyJournalEventToRun(run *Run, event *Event) {
 						AgentKind:         payloadString(event.Payload, "agentKind"),
 						ProviderSessionID: payloadString(event.Payload, "providerSessionId"),
 						SourceTaskID:      payloadString(event.Payload, "sourceTaskId"),
+						ResumedFromRunID:  payloadString(event.Payload, "resumedFromRunId"),
 						CreatedAt:         event.CreatedAt,
 						UpdatedAt:         event.CreatedAt,
 					})

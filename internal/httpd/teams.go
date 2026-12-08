@@ -3972,6 +3972,16 @@ func parseTeamPolicy(raw any, base team.TeamPolicy) (team.TeamPolicy, error) {
 		}
 		policy.SwarmEnabled = enabled
 	}
+	if value, exists := object.Get("sessionContinuity"); exists {
+		switch text := objectString(value); text {
+		case "", "auto":
+			policy.SessionContinuity = ""
+		case team.SessionContinuityOff:
+			policy.SessionContinuity = text
+		default:
+			return base, fmt.Errorf("会话续用策略无效：%s（可选 auto / off）", text)
+		}
+	}
 	for _, field := range teamPolicyIntFields {
 		value, exists := object.Get(field.key)
 		if !exists {

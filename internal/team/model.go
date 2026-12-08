@@ -282,14 +282,20 @@ type ExecutionThread struct {
 	ProviderSessionID string `json:"providerSessionId"`
 	// SourceTaskID 是触发线程创建的首个任务（任务来源血缘）：审计与 UI
 	// 定位用，不参与调度判定。
-	SourceTaskID string    `json:"sourceTaskId,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	SourceTaskID string `json:"sourceTaskId,omitempty"`
+	// ResumedFromRunID 非空表示线程续用了该 Run 的执行会话（continuity.go）：
+	// 重派沿用线程绑定，不再按本 Run 的键新建会话。
+	ResumedFromRunID string    `json:"resumedFromRunId,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 // TeamPolicy 是编排策略（§4.2）。零值不可直接使用，请用 DefaultPolicy。
 type TeamPolicy struct {
 	SwarmEnabled bool `json:"swarmEnabled,omitempty"`
+	// SessionContinuity 控制执行会话的续用与迁移（continuity.go）：空值=自动
+	// （默认），"off"=执行任务一律新建会话。
+	SessionContinuity string `json:"sessionContinuity,omitempty"`
 	// AutoWorktree 允许 Lead 用 workspaceId:"auto" 为写任务自动供给独立
 	// worktree 与执行会话（auto_worktree.go）。默认关闭。
 	AutoWorktree           bool   `json:"autoWorktree,omitempty"`
@@ -824,6 +830,9 @@ func (p *TeamPolicy) jsonObject() *jsoncompat.Object {
 	if p.SwarmEnabled {
 		object.Set("swarmEnabled", true)
 	}
+	if p.SessionContinuity != "" {
+		object.Set("sessionContinuity", p.SessionContinuity)
+	}
 	object.Set("maxParallelTasks", jsoncompat.Num(p.MaxParallelTasks))
 	object.Set("minParallelTasks", jsoncompat.Num(p.MinParallelTasks))
 	object.Set("maxProviderConcurrency", jsoncompat.Num(p.MaxProviderConcurrency))
@@ -1082,6 +1091,9 @@ func (t *ExecutionThread) jsonObject() *jsoncompat.Object {
 	object.Set("providerSessionId", t.ProviderSessionID)
 	if t.SourceTaskID != "" {
 		object.Set("sourceTaskId", t.SourceTaskID)
+	}
+	if t.ResumedFromRunID != "" {
+		object.Set("resumedFromRunId", t.ResumedFromRunID)
 	}
 	object.Set("createdAt", t.CreatedAt.Format(time.RFC3339Nano))
 	object.Set("updatedAt", t.UpdatedAt.Format(time.RFC3339Nano))

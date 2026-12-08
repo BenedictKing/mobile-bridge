@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 const teamHandoffHeader = "[Team handoff]"
@@ -49,6 +50,44 @@ type HandoffSource struct {
 // BuildHandoffPack 拼装 task 的交接包。没有任何前情（首轮、无已完成工作、
 // 无文件记录）时返回空串：只有目标不值得额外注入，任务正文已经足够。
 func BuildHandoffPack(run *Run, task *Task, source HandoffSource) string {
+	prior := source.PriorRuns
+	if len(prior) > handoffMaxPriorRuns {
+		prior = prior[len(prior)-handoffMaxPriorRuns:]
+	}
+	return buildContextPack(run, task, prior, teamHandoffHeader, handoffIntro, handoffGoal(run, source.Issues), false)
+}
+
+// BuildResumeBriefing 是续用旧执行会话时的增量简报：会话里已有 fromRun 及
+// 之前的全部上下文，只列之后的新增情况（之后的前轮与本 Run 已完成的工作）。
+// 与交接包不同，即使没有新增工作也返回简报：会话需要知道本轮的新目标。
+func BuildResumeBriefing(run *Run, task *Task, source HandoffSource, fromRunID string, idle time.Duration) string {
+	var since time.Time
+	var newer []*Run
+	for _, previous := range source.PriorRuns {
+		if previous.ID == fromRunID {
+			since = previous.CreatedAt
+		}
+	}
+	for _, previous := range source.PriorRuns {
+		if previous.ID != fromRunID && previous.CreatedAt.After(since) {
+			newer = append(newer, previous)
+		}
+	}
+	if len(newer) > handoffMaxPriorRuns {
+		newer = newer[len(newer)-handoffMaxPriorRuns:]
+	}
+	intro := fmt.Sprintf("本会话上次参与 run=%s（%s前结束），之前的对话上下文仍然有效，下面只列之后的新增情况。其他成员可能已修改代码，动手前请重新读取相关文件。", fromRunID, continuityIdleText(idle))
+	goal := ""
+	if text := strings.TrimSpace(RunGoalScopeText(run)); text != "" {
+		goal = "本 Run 用户目标：" + boundedContinuationText(text, 600)
+	}
+	return buildContextPack(run, task, newer, teamResumeHeader, intro, goal, true)
+}
+
+// buildContextPack 是交接包与续用简报的共用拼装：目标、关键文件、失败与否决、
+// 本 Run 已完成、前轮记录与已执行命令，各段独立限长。always=false 时没有
+// 任何前情返回空串。
+func buildContextPack(run *Run, task *Task, prior []*Run, header, intro, goal string, always bool) string {
 	if run == nil || task == nil {
 		return ""
 	}
@@ -57,25 +96,21 @@ func BuildHandoffPack(run *Run, task *Task, source HandoffSource) string {
 		skip[id] = true // 依赖结果已由 BuildTaskContext 注入
 	}
 	current := handoffRunTasks(run, skip)
-	prior := source.PriorRuns
-	if len(prior) > handoffMaxPriorRuns {
-		prior = prior[len(prior)-handoffMaxPriorRuns:]
-	}
 	allRuns := append(append([]*Run{}, prior...), run)
 	files := handoffFiles(allRuns)
-	if len(current) == 0 && len(files) == 0 && !handoffHasPriorWork(prior) {
+	if !always && len(current) == 0 && len(files) == 0 && !handoffHasPriorWork(prior) {
 		return ""
 	}
 
 	var builder strings.Builder
 	// 前导空行：前一段简报常以 Markdown 列表结尾，紧贴会被渲染成列表项的延续。
-	builder.WriteString("\n" + teamHandoffHeader + "\n" + handoffIntro + "\n")
+	builder.WriteString("\n" + header + "\n" + intro + "\n")
 	writeSection := func(title, body string, limit int) {
 		if body = strings.TrimSpace(body); body != "" {
 			builder.WriteString("\n" + title + "\n" + truncateRunes(body, limit) + "\n")
 		}
 	}
-	writeSection("目标：", handoffGoal(run, source.Issues), handoffGoalRunes)
+	writeSection("目标：", goal, handoffGoalRunes)
 	writeSection("关键文件（前情改动过，按次数排序）：", strings.Join(files, "\n"), handoffFilesRunes)
 	writeSection("失败与否决：", strings.Join(handoffFailures(allRuns), "\n"), handoffFailureRunes)
 	writeSection("本 Run 已完成：", handoffTaskLines(current, handoffCurrentRunes), handoffCurrentRunes)

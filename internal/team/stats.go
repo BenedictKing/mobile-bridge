@@ -45,10 +45,16 @@ const (
 // §10.1）：ContextChars 是派发时注入的依赖结果字符数，HandoffChars 是冷启动
 // 交接包字符数，ExplorationCalls 是任务第一次文件编辑之前的只读工具调用数
 // （-1 表示该任务没有记录，旧账本或未完成）。token 成本仍不归因，不折算。
+//
+// Continuity 是任务首派的会话连续性决策（new/resume/migrate，continuity.go），
+// Resumed/Migrated 在任务级为 0/1，Run 级为合计。
 type ContextStat struct {
-	ContextChars     int `json:"contextChars"`
-	HandoffChars     int `json:"handoffChars"`
-	ExplorationCalls int `json:"explorationCalls"`
+	ContextChars     int    `json:"contextChars"`
+	HandoffChars     int    `json:"handoffChars"`
+	ExplorationCalls int    `json:"explorationCalls"`
+	Continuity       string `json:"continuity,omitempty"`
+	Resumed          int    `json:"resumed"`
+	Migrated         int    `json:"migrated"`
 }
 
 type TaskStat struct {
@@ -313,6 +319,11 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 			entry.dispatch = event.CreatedAt // 同键重复事件（commitRun 重试）last-wins
 			entry.context.ContextChars = payloadInt(event.Payload, "contextChars")
 			entry.context.HandoffChars = payloadInt(event.Payload, "handoffChars")
+			if continuity := payloadString(event.Payload, "sessionContinuity"); continuity != "" {
+				entry.context.Continuity = continuity
+				entry.context.Resumed = boolInt(continuity == ContinuityResume)
+				entry.context.Migrated = boolInt(continuity == ContinuityMigrate)
+			}
 		case EventTaskCompleted, EventTaskFailed, EventTaskOutcomeUnknown,
 			EventTaskStopped, EventTaskInputHashMismatch:
 			taskID := payloadString(event.Payload, "taskId")
@@ -404,6 +415,8 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		}
 		stats.Context.ContextChars += stat.Context.ContextChars
 		stats.Context.HandoffChars += stat.Context.HandoffChars
+		stats.Context.Resumed += stat.Context.Resumed
+		stats.Context.Migrated += stat.Context.Migrated
 		if entry.recorded {
 			stats.Context.ExplorationCalls += stat.Context.ExplorationCalls
 		}
@@ -447,4 +460,11 @@ func ComputeRunStats(events []*Event, run *Run, policy TeamPolicy, now time.Time
 		Exhausted: budgetExhausted(policy.BudgetUnits, run.BudgetCeiling, stats.DispatchCount),
 	}
 	return stats
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }

@@ -64,6 +64,10 @@ type Service struct {
 	// the legacy member binding for non-production/test adapters.
 	ExecutionSessions ExecutionSessionProvisioner
 	locks             *LockRegistry
+	// claimMu/sessionClaims 是执行会话续用的进程内认领（continuity.go）：
+	// 会话 → (runID, threadID)，随 Run 结束惰性失效；落账后以线程绑定为准。
+	claimMu       sync.Mutex
+	sessionClaims map[string][2]string
 
 	// inputs 是持久输入队列账本（阶段 2，inputroute.go）：main.go/测试环境
 	// 在 NewService 后经 SetInputs 直赋；nil 时路由器停用。
@@ -1742,6 +1746,7 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		cwd = ""
 	}
 	independentExecution := (task.ExecutionContext == ExecutionContextLeadRun || task.WorkflowID != "") && s.ExecutionSessions != nil
+	continuity := sessionContinuity{}
 	if autoWorkspace {
 		independentExecution = true
 	}
@@ -1780,6 +1785,13 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			s.failDispatch(state, runID, taskID, "无法确定 Lead 执行会话的项目目录")
 			return
 		}
+		// 会话连续性（continuity.go）：线程已续用旧会话时重派沿用绑定；本 Run
+		// 首派先找上一轮同成员的执行会话，按其状态决定续用、迁移或新建。
+		if bound := findThreadIn(run, executionThreadIDForTask(task)); bound != nil && bound.ResumedFromRunID != "" {
+			providerSessionID = bound.ProviderSessionID
+		} else if bound == nil {
+			continuity = s.planSessionContinuity(team, run, task, member, executionCwd, time.Now())
+		}
 		var createErr error
 		provisionRunID := run.ID
 		if task.WorkflowID != "" {
@@ -1792,7 +1804,11 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			// 每个自动 worktree 一个独立执行会话（同一成员多个隔离任务不串 cwd）。
 			provisionRunID += "-" + autoOwner
 		}
-		providerSessionID, createErr = s.ExecutionSessions.EnsureExecutionSession(team.ID, provisionRunID, member, executionCwd)
+		if continuity.resumed() {
+			providerSessionID = continuity.SessionID
+		} else if bound := findThreadIn(run, executionThreadIDForTask(task)); bound == nil || bound.ResumedFromRunID == "" {
+			providerSessionID, createErr = s.ExecutionSessions.EnsureExecutionSession(team.ID, provisionRunID, member, executionCwd)
+		}
 		if createErr != nil {
 			if run.Swarm != nil {
 				s.stopTaskBlocked(state, runID, taskID, OutcomeWorkspaceUnresolvable, "独立执行会话未就绪，需要核查："+createErr.Error())
@@ -1929,17 +1945,22 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	}
 	// 冷启动会话（新建执行会话或恢复重建的成员会话）补交接包：线程已绑定同一
 	// 会话说明不是首派，不重复注入；审查/顾问保持独立判断，不接收前情结论。
+	// 续用旧会话只补增量简报；迁移在交接包后附旧会话的压缩转录。
 	handoff := ""
 	coldSession := recoveredMemberSession
 	if independentExecution && swarmReviewArtifact(run, task.ID) == nil {
 		thread := findThreadIn(run, executionThreadIDForTask(task))
 		coldSession = thread == nil || thread.ProviderSessionID != providerSessionID
 	}
-	if coldSession && !IsReviewTask(team, task) && !IsAdvisorTask(team, task) {
-		handoff = BuildHandoffPack(run, task, s.handoffSource(run))
+	switch {
+	case continuity.resumed():
+		handoff = BuildResumeBriefing(run, task, s.handoffSource(run), continuity.FromRunID, continuity.Idle)
+	case coldSession && !IsReviewTask(team, task) && !IsAdvisorTask(team, task):
+		handoff = BuildHandoffPack(run, task, s.handoffSource(run)) + buildMigratedContext(continuity)
 	}
 	state.mu.Lock()
-	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff, handoff, providerSessionID)
+	dispatch, err := s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, leadBriefing, reviewHead, reviewDiff,
+		dispatchExtras{handoff: handoff, continuity: continuity}, providerSessionID)
 	if err == nil && dispatch != nil {
 		s.teamPendingDelta(teamID, -1)
 		s.teamMemberPendingDelta(teamID, dispatchMember, -1)

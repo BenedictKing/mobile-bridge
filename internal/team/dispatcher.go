@@ -214,7 +214,7 @@ func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, t
 	if task != nil {
 		member = memberOf(team, task.MemberID)
 	}
-	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, "", "", "", "", taskProviderSessionID(run, task, member))
+	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding, "", "", "", dispatchExtras{}, taskProviderSessionID(run, task, member))
 }
 
 func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string) (*taskDispatch, error) {
@@ -224,10 +224,17 @@ func (s *Service) accountDispatchLockedWithBriefing(state *runState, team *Team,
 		member = memberOf(team, task.MemberID)
 	}
 	return s.accountDispatchLockedWithBriefingSession(state, team, run, taskID, cwd, binding,
-		leadBriefing, reviewHead, reviewDiff, "", taskProviderSessionID(run, task, member))
+		leadBriefing, reviewHead, reviewDiff, dispatchExtras{}, taskProviderSessionID(run, task, member))
 }
 
-func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff, handoff, providerSessionID string) (*taskDispatch, error) {
+// dispatchExtras 是首派附带的上下文经济性输入：handoff 是交接包/续用简报/
+// 迁移转录的合成文本（冻结进 SentText），continuity 是会话连续性决策。
+type dispatchExtras struct {
+	handoff    string
+	continuity sessionContinuity
+}
+
+func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string, extras dispatchExtras, providerSessionID string) (*taskDispatch, error) {
 	task := findTaskIn(run, taskID)
 	if task == nil {
 		return nil, fmt.Errorf("任务不存在：%s", taskID)
@@ -245,7 +252,7 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 
 	// ① 上下文与 Lead 简报合成 + 账本硬上限预检（planner 按 rune 预留余量，
 	//    多字节内容仍可能超过账本的 100000 字节校验——此处兜底，任务确定性失败）。
-	composed := composeTaskDispatchMessageWithHandoff(team, run, task, team.Policy, leadBriefing, handoff)
+	composed := composeTaskDispatchMessageWithHandoff(team, run, task, team.Policy, leadBriefing, extras.handoff)
 	sentText := composed.text
 	if len(sentText) > promptHardLimit {
 		return nil, fmt.Errorf("任务 %s 内容过长：合成消息 %d 字节，超过账本上限 %d 字节",
@@ -345,6 +352,10 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 			if current.ExecutionContext != "" {
 				events[len(events)-1].Payload["executionContext"] = current.ExecutionContext
 			}
+			if extras.continuity.resumed() {
+				fresh.Threads[len(fresh.Threads)-1].ResumedFromRunID = extras.continuity.FromRunID
+				events[len(events)-1].Payload["resumedFromRunId"] = extras.continuity.FromRunID
+			}
 		} else if thread.ProviderSessionID != providerSessionID || thread.AgentKind != member.AgentKind || thread.ExecutionContext != current.ExecutionContext {
 			thread.ProviderSessionID = providerSessionID
 			thread.AgentKind = member.AgentKind
@@ -390,6 +401,16 @@ func (s *Service) accountDispatchLockedWithBriefingSession(state *runState, team
 		}
 		if composed.handoffChars > 0 {
 			event.Payload["handoffChars"] = jsoncompat.Num(composed.handoffChars)
+		}
+		if continuity := extras.continuity; continuity.Mode != "" {
+			event.Payload["sessionContinuity"] = continuity.Mode
+			if continuity.Reason != "" {
+				event.Payload["continuityReason"] = continuity.Reason
+			}
+			if continuity.FromRunID != "" {
+				event.Payload["continuityFromRunId"] = continuity.FromRunID
+				event.Payload["continuityIdleMinutes"] = jsoncompat.Num(int(continuity.Idle.Minutes()))
+			}
 		}
 		if reviewHead != "" || reviewDiff != "" {
 			event.Payload["headRevision"] = reviewHead
