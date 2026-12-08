@@ -2516,7 +2516,7 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 					if task := findTaskIn(run, dispatch.taskID); task != nil &&
 						task.ExecutionContext == ExecutionContextLeadRun &&
 						!task.IssueClassificationOnly &&
-						strings.Contains(AssistantFullText(turn), actionsOpenTag) {
+						hasActionEnvelope(AssistantFullText(turn)) {
 						// A Lead execution task is a result-producing follow-up. If the
 						// model replays the control protocol, do not mark an empty
 						// stripped result as completed; preserve a visible diagnostic.

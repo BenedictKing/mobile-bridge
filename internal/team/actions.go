@@ -1073,7 +1073,7 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 		builder.WriteString("\n")
 	}
 	builder.WriteString(leadControlInstruction)
-	builder.WriteString("tags、能力说明、model 与 effort 是用户维护的能力提示；按它们选档——查找、批量机械改动交给便宜快速的档，架构判断、疑难调试交给强档——但不要臆测未标注的能力。相互独立的子任务应在同一动作块里并行派出，同一能力档也可以派多条；超出并发上限的任务由网关排队，不必等前一条结束再派。\n")
+	builder.WriteString("tags、能力说明、model 与 effort 是用户维护的能力提示；按它们选档——查找、批量机械改动交给便宜快速的档，架构判断、疑难调试交给强档——但不要臆测未标注的能力。相互独立的子任务应在同一动作块里并行派出，同一能力档也可以派多条。某个档的任务数超过它的「同时最多 N 个任务」时，把多出的任务分给能力说明同样合适的其它档，让它们同时执行；只有没有合适的其它档时才让任务排队（网关自动排队，不必等前一条结束再派）。\n")
 	if team.HasAdvisor() {
 		builder.WriteString("role=advisor 的成员是只读方案顾问：需要独立方案、方案比较或文案意见时委派给它，不要让它实现；网关会自动附上用户原话，task 里只写要它回答的问题，不要夹带你自己的草稿结论。拿到顾问意见后按「一致点 / 采纳 / 不采纳及理由 / 需用户拍板」汇总。\n")
 	}
@@ -1285,6 +1285,27 @@ func parseLeadCollaborationPattern(fullText string) (string, []string) {
 		return "", []string{"collaborationPattern 必须是 classify-and-act、fan-out-and-synthesize、adversarial-verification、tournament、loop-until-done 之一"}
 	}
 	return pattern, nil
+}
+
+// hasActionEnvelope 报告文本里是否真有动作信封：某对开始/结束标记之间的
+// 内容是 JSON 对象。正文里只是引用标记字符串（例如讲解动作协议的摘要写到
+// `<team-actions>`）不算——否则会把正常的结果正文误判为重放了控制协议。
+func hasActionEnvelope(text string) bool {
+	for {
+		open := strings.Index(text, actionsOpenTag)
+		if open < 0 {
+			return false
+		}
+		rest := text[open+len(actionsOpenTag):]
+		closeAt := strings.Index(rest, actionsCloseTag)
+		if closeAt < 0 {
+			return false
+		}
+		if strings.HasPrefix(strings.TrimSpace(rest[:closeAt]), "{") {
+			return true
+		}
+		text = rest
+	}
 }
 
 // stripActionBlocks 剥离文本中成对的 <team-actions> 动作块（§7.2 移除重复

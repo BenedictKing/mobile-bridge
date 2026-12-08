@@ -1490,3 +1490,26 @@ func TestBuildActionTaskLeadFollowUpDependsOnWorkers(t *testing.T) {
 		t.Fatalf("显式 fromTaskId 应优先: %+v", task.DependsOn)
 	}
 }
+
+// Lead 执行任务的「重放控制协议」判定只认真正的动作信封：正文里讲解动作
+// 协议时引用标记字符串，不能被当成重放（线上汇总 actions.go 职责时误判过）。
+func TestHasActionEnvelopeIgnoresQuotedMarkers(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"真实动作块", "好的。\n<team-actions>\n{\"actions\":[]}\n</team-actions>", true},
+		{"正文引用开始标记", "| actions.go | 只有成对 `<team-actions>` 信封中的合法 JSON 才产生动作 |", false},
+		{"正文引用成对标记", "动作块写在 `<team-actions>` 与 `</team-actions>` 之间。", false},
+		{"引用之后跟真实动作块", "先说明 `<team-actions>` 的用法：\n<team-actions>{\"actions\":[]}</team-actions>", true},
+		{"多个动作块", "<team-actions>{\"actions\":[]}</team-actions>\n<team-actions>{\"actions\":[]}</team-actions>", true},
+		{"只有开始标记", "<team-actions>{\"actions\":[]}", false},
+		{"普通正文", "| 文件 | 职责 |\n|---|---|", false},
+	}
+	for _, testCase := range cases {
+		if got := hasActionEnvelope(testCase.text); got != testCase.want {
+			t.Errorf("%s: hasActionEnvelope=%v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+}

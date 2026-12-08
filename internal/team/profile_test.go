@@ -243,6 +243,8 @@ func TestLeadBriefingListsCapabilityProfiles(t *testing.T) {
 		"agent=codex · model=glm-5.3 · effort=low · role=member", "能力说明=便宜快速，适合查找与批量改动", "同时最多 4 个任务",
 		"model=kimi-k2.5 · effort=high", "同一能力档可同时承担多个任务", "相互独立的子任务应在同一动作块里并行派出",
 		"同时最多 8 个任务在途（超出的排队）", "单个动作块最多 24 条动作", "整个 Run 最多 40 条任务",
+		// 线上验证：只说「超限排队」时主控把 12 个任务全堆在一个上限为 4 的档上。
+		"把多出的任务分给能力说明同样合适的其它档",
 	} {
 		if !strings.Contains(briefing, want) {
 			t.Fatalf("Lead 简报缺少 %q:\n%s", want, briefing)
