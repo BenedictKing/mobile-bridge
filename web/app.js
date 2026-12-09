@@ -2730,10 +2730,17 @@ function createTeamDashboardShell(root){
   page.append(header,content);$('main').append(page);
   return page;
 }
+// 侧栏 Tab 只决定左侧显示哪份列表，与右侧打开的内容解耦：切 Tab 不关闭、
+// 不替换已打开的聊天/团队/Run，从哪份列表打开的也不反过来改写 Tab。
+// 按标签页记住所选 Tab，刷新后左侧列表不跳变。
+let sidebarView=(()=>{try{return sessionStorage.getItem('sidebar-view')==='teams'?'teams':'chats';}catch{return 'chats';}})();
+function showSidebarView(view){
+  sidebarView=view==='teams'?'teams':'chats';
+  try{sessionStorage.setItem('sidebar-view',sidebarView);}catch{}
+  syncWorkspaceNavigation();
+}
 function syncWorkspaceNavigation(){
-  // 团队聊天也属于「团队」Tab：侧栏保持团队列表并高亮当前团队，不跳回聊天列表。
-  const teamOpen=(!!teamDashboardPage&&!teamDashboardPage.hidden)
-    ||(!$('team-run').hidden&&!!openRunRoute)||!!currentTeam;
+  const teamOpen=sidebarView==='teams';
   const teamsButton=$('teams-button'),chatsButton=$('chats-button');
   teamsButton?.classList.toggle('active',teamOpen);
   chatsButton?.classList.toggle('active',!teamOpen);
@@ -2750,15 +2757,24 @@ function syncWorkspaceNavigation(){
 function renderTeamSidebarTeams(teams=teamChat?.teams||[]){
   const root=$('team-sidebar-list');if(!root)return;
   root.replaceChildren();
+  // 团队 Tab 的总览入口：Tab 切换不再自动打开工作台，从这里进入。
+  if(teamDashboardPage){
+    const overview=el('button','team-sidebar-item team-sidebar-overview');overview.type='button';
+    overview.append(el('strong','',t('团队运行')));
+    overview.classList.toggle('selected',!teamDashboardPage.hidden);
+    overview.onclick=()=>openTeamDashboard();
+    root.append(overview);
+  }
   for(const team of teams){
     const item=el('button','team-sidebar-item');item.type='button';
     item.setAttribute('aria-label',team.name+' · '+t('打开团队聊天'));
     const latest=teamsPanel?.teamLatestRun(team.id);
     const summary=latest
-      ?[t(TEAM_RUN_STATUS_LABELS[latest.status]||latest.status),latest.nextAction?.label].filter(Boolean).join(' · ')
+      ?[t(TEAM_RUN_STATUS_LABELS[latest.status]||latest.status),latest.nextAction?.label&&t(latest.nextAction.label)].filter(Boolean).join(' · ')
       :((team.members||[]).length+' '+t('名成员'));
     item.append(el('strong','',team.name),el('small','',summary));
-    item.classList.toggle('selected',currentTeam?.id===team.id);
+    // 高亮跟随右侧实际显示的团队聊天；工作台或 Run 页在前台时不残留旧高亮。
+    item.classList.toggle('selected',currentTeam?.id===team.id&&!!teamDashboardPage?.hidden&&$('team-run').hidden);
     item.onclick=()=>openTeamChat(team).catch(error=>toast(error.message));
     root.append(item);
   }
@@ -2783,7 +2799,7 @@ function openTeamDashboard({fromRoute=false}={}){
   teamDashboardPage.hidden=false;
   $('welcome').hidden=true;$('chat').hidden=true;$('team-run').hidden=true;
   $('app').classList.remove('chat-open');$('app').classList.add('team-open');
-  syncWorkspaceNavigation();
+  showSidebarView('teams');
   renderTeamDashboardSummary();
   if(wasHidden){teamRunScreen?.close();$('team-run').hidden=true;openRunRoute='';teamsPanel?.refreshAll();teamsPanel?.startPolling();}
 }
@@ -2800,16 +2816,6 @@ function leaveTeamDashboard(){
     if(location.hash==='#teams')history.replaceState(null,'',location.pathname+location.search);
     if($('chat').hidden&&$('team-run').hidden)$('welcome').hidden=false;
   }
-}
-function openChatWorkspace(){
-  teamDashboardPage.hidden=true;teamsPanel?.stopPolling();
-  teamRunScreen?.close();$('team-run').hidden=true;openRunRoute='';
-  teamRunReturnsToDashboard=false;teamDashboardPushed=false;detailPushed=false;
-  $('chat').hidden=true;$('welcome').hidden=false;
-  $('app').classList.remove('chat-open','team-open');
-  currentTeam=null;teamChat?.close();
-  history.replaceState(null,'',location.pathname+location.search);
-  syncWorkspaceNavigation();
 }
 teamDashboardPage=createTeamDashboardShell($('teams-content'));
 const teamsPanel=typeof TeamsPanel==='undefined'?null:new TeamsPanel({root:$('teams-content'),request:teamRequest,openRun:(teamId,runId)=>openTeamRun(teamId,runId),openChat:openTeamChat,onChange:teams=>{teamChat?.setTeams(teams);renderList();renderTeamSidebarTeams(teams);},onRender:panel=>{renderTeamDashboardSummary(panel);renderTeamSidebarTeams(panel.teams);}});
@@ -2873,17 +2879,8 @@ function openTeamRun(teamId,runId,fromRoute=false,taskId='',pendingRow=null){
     }
   });
 }
-// 在项目聊天里点「团队」直达该项目团队；已在团队聊天或项目没有团队时进工作台总览。
-function openTeamsEntry(){
-  const team=!currentTeam&&state?.project&&state.host==='local'&&!$('chat').hidden?teamChat?.teamForProject({key:state.project,cwd:state.cwd}):null;
-  if(team)openTeamChat(team).catch(error=>toast(error.message));
-  else openTeamDashboard();
-}
 /* 团队工作台独立使用 #teams 深链；Run 摘要只在工作台可见时 15s 轮询。 */
 if(teamsPanel){
-  $('teams-button').onclick=openTeamsEntry;
-  $('chats-button').onclick=()=>{
-    if(teamDashboardPage&&!teamDashboardPage.hidden){leaveTeamDashboard();return;}
-    openChatWorkspace();
-  };
+  $('teams-button').onclick=()=>showSidebarView('teams');
+  $('chats-button').onclick=()=>showSidebarView('chats');
 }

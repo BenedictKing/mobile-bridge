@@ -102,33 +102,28 @@ test('closing the picker before its directory request finishes cannot overwrite 
   reads[0]({teams:[]});await first;reads[1]({teams});await second;
   assert.equal(fixture.nodes['team-dispatch-team'].value,'project-team');assert.equal(fixture.nodes['team-dispatch-manage'].hidden,true);
 });
-test('team conversations, dashboard and Run pages all stay on the team tab',()=>{
+test('sidebar tabs only switch the list and never replace what is open on the right',()=>{
   const nodes={},$=id=>nodes[id]||(nodes[id]={hidden:true,classList:{toggle(name,value){this[name]=value;}},setAttribute(){},toggleAttribute(name,value){this[name]=value;}});
-  const context={$,t:value=>value,currentTeam:teams[1],teamDashboardPage:{hidden:true},openRunRoute:'',renderTeamSidebarTeams(){},document:{querySelector:$}};
-  const start=source.indexOf('function syncWorkspaceNavigation(){'),end=source.indexOf('function renderTeamSidebarTeams',start);
-  vm.runInNewContext(source.slice(start,end),context);context.syncWorkspaceNavigation();
-  // 团队聊天属于团队 Tab：侧栏保持团队列表，不跳回聊天列表。
-  assert.equal($('teams-button').classList.active,true);assert.equal($('#sessions').hidden,true);assert.equal($('#team-sidebar-list').hidden,false);
-  context.currentTeam=null;context.syncWorkspaceNavigation();
-  assert.equal($('chats-button').classList.active,true);assert.equal($('#sessions').hidden,false);
-  context.teamDashboardPage.hidden=false;context.syncWorkspaceNavigation();assert.equal($('teams-button').classList.active,true);
-  context.teamDashboardPage.hidden=true;context.openRunRoute='run-1';$('team-run').hidden=false;
-  context.syncWorkspaceNavigation();assert.equal($('teams-button').classList.active,true);
-});
-test('teams entry jumps to the current project team and falls back to the dashboard',()=>{
-  const start=source.indexOf('function openTeamsEntry(){'),end=source.indexOf('/* 团队工作台独立使用 #teams 深链',start);
+  const store={};
+  const context={$,t:value=>value,currentTeam:teams[1],teamDashboardPage:{hidden:true},openRunRoute:'',renderTeamSidebarTeams(){},document:{querySelector:$},
+    sessionStorage:{getItem:key=>store[key]??null,setItem:(key,value)=>{store[key]=value;}}};
+  const start=source.indexOf('let sidebarView='),end=source.indexOf('function renderTeamSidebarTeams',start);
   assert.ok(start>=0&&end>start);
-  const run=({currentTeam=null,state={host:'local',project:'kimi:work',cwd:'/work'},chatHidden=false}={})=>{
-    const teamChat=new TeamChatController({root:{}});teamChat.setTeams(teams);
-    const opened=[];
-    const context={$:()=>({hidden:chatHidden}),currentTeam,state,teamChat,toast(){},
-      openTeamChat:async team=>{opened.push(team.id);},openTeamDashboard:()=>opened.push('dashboard')};
-    vm.runInNewContext(source.slice(start,end),context);context.openTeamsEntry();
-    return opened;
-  };
-  assert.deepEqual(run(),['project-team']);
-  assert.deepEqual(run({currentTeam:teams[1]}),['dashboard']);
-  assert.deepEqual(run({state:{host:'local',project:'kimi:none',cwd:'/none'}}),['dashboard']);
-  assert.deepEqual(run({state:{host:'ssh-box',project:'kimi:work',cwd:'/work'}}),['dashboard']);
-  assert.deepEqual(run({chatHidden:true}),['dashboard']);
+  vm.runInNewContext(source.slice(start,end),context);
+  // 打开团队聊天不改写 Tab：从聊天列表打开的团队，侧栏仍是聊天列表。
+  context.syncWorkspaceNavigation();
+  assert.equal($('chats-button').classList.active,true);assert.equal($('#sessions').hidden,false);assert.equal($('#team-sidebar-list').hidden,true);
+  context.showSidebarView('teams');
+  assert.equal($('teams-button').classList.active,true);assert.equal($('#sessions').hidden,true);assert.equal($('#team-sidebar-list').hidden,false);
+  // 当前团队仍在：切回聊天 Tab 只换列表，不关闭右侧内容。
+  context.showSidebarView('chats');
+  assert.equal($('chats-button').classList.active,true);assert.equal(context.currentTeam,teams[1]);
+  assert.equal(store['sidebar-view'],'chats');
+});
+test('team tab buttons are pure list switches and the dashboard is reachable from the team list',()=>{
+  assert.match(source,/\$\('teams-button'\)\.onclick=\(\)=>showSidebarView\('teams'\)/);
+  assert.match(source,/\$\('chats-button'\)\.onclick=\(\)=>showSidebarView\('chats'\)/);
+  assert.doesNotMatch(source,/function openChatWorkspace|function openTeamsEntry/);
+  const start=source.indexOf('function renderTeamSidebarTeams'),end=source.indexOf('function renderTeamDashboardSummary',start);
+  assert.match(source.slice(start,end),/team-sidebar-overview[\s\S]*openTeamDashboard\(\)/);
 });

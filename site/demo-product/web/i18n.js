@@ -203,6 +203,7 @@ const en={
 "已关闭":"Closed",
 "执行结束，结果待确认":"Execution ended; result needs confirmation",
 "查看结果并确认是否满足要求":"Read the result and assess the requirements",
+"查看失败原因后创建修订 Run 重跑（已完成的任务复用结果）":"Check why it failed, then create an amended run (completed tasks reuse their results)",
 "查看已确认的结果":"View the confirmed result",
 "查看并补齐必要的验证证据":"Inspect and provide required verification evidence",
 "查看未满足项并创建修订 Run":"Review unmet criteria and create a revised Run",
