@@ -56,10 +56,10 @@ const rows=new Map([
 ]);
 const skills=[{id:'review',name:'review',displayName:'Review',description:T('按评审清单核对改动','Check changes against a review list')},{id:'docs',name:'docs',displayName:'Docs',description:T('同步更新项目文档','Update project documentation')}];
 const catalog=m=>({currentModel:m.model,currentEffort:m.effort,currentServiceTier:m.serviceTier,modelSource:'acp',fastMode:{allowed:true,defaultServiceTier:'default'},models:[{id:'gpt-6.1-sol',name:'GPT-6.1 Sol',efforts:['low','medium','high','xhigh'],defaultEffort:'high',fastTier:'priority'},{id:'gpt-6-astra',name:'GPT-6 Astra',efforts:['low','medium','high'],defaultEffort:'high'},{id:'claude-sonnet-4-6',name:'Claude Sonnet 4.6',efforts:['low','medium','high'],defaultEffort:'high'}],skills,total:skills.length,errors:[]});
-const team={id:teamId,name:T('website 团队','website team'),project:sessions[0].projectKey,projectCwd:sessions[0].cwd,defaultForProject:true,leadId:'lead',reviewerId:'reviewer',version:4,
+const team={id:teamId,name:T('website 团队','website team'),project:sessions[0].projectKey,projectCwd:sessions[0].cwd,defaultForProject:true,leadId:'lead',leadSessionId:ids[0],reviewerId:'reviewer',version:4,
  members:[{id:'lead',sessionId:ids[0],agentKind:'codex',name:'Codex',role:'lead',enabled:true,available:true},{id:'builder',sessionId:ids[2],agentKind:'kimi',name:'Kimi',role:'member',enabled:true,available:true},{id:'reviewer',sessionId:ids[1],agentKind:'claude',name:'Claude',role:'reviewer',enabled:true,available:true}],
  policy:{maxParallelTasks:3,minParallelTasks:1,maxProviderConcurrency:2,maxTaskRetries:1,maxRounds:4,maxTasksPerRun:20,maxContextChars:24000,maxResultChars:8000,taskTimeoutSecs:900,runTimeoutSecs:5400,budgetUnits:60,workspaceMode:'shared_workspace',writePolicy:'exclusive',autoDispatch:true,autoApplyChanges:false}};
-const run={id:runId,teamId,goal:T('按评审意见完成首页改版并提交','Ship the homepage revision from the review notes'),mode:'team',collectPolicy:'all',autoPlan:true,status:'running',round:1,planHash:'demo',
+const run={id:runId,teamId,goal:T('按评审意见完成首页改版并提交','Ship the homepage revision from the review notes'),mode:'team',collectPolicy:'all',autoPlan:true,status:'dispatching',round:1,planHash:'demo',
  tasks:[
   {id:'lead',memberId:'lead',status:'completed',prompt:T('梳理评审意见，拆成可执行任务','Turn the review notes into executable tasks'),instructionsHead:T('梳理评审意见','Read the review notes'),result:T('拆成三条：导航、首屏、移动端按钮','Three tasks: navigation, hero, mobile buttons')},
   {id:'t1',memberId:'builder',status:'completed',dependsOn:['lead'],prompt:T('合并导航层级并精简首屏标题','Flatten navigation and shorten the hero'),instructionsHead:T('合并导航层级','Flatten navigation'),result:T('导航已合并，首屏标题压到一行','Done; the hero title fits one line')},
@@ -80,6 +80,9 @@ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,head
 const unsupported=()=>new Response(JSON.stringify({error:T('此操作未在演示中开放；不会修改真实数据。','This action is unavailable in the demo; no real data is changed.')}),{status:400});
 const view=id=>({...sessions.find(session=>session.id===id),...meta.get(id)});
 const page=id=>{const seq=sequence++;lastSequence.set(id,seq);return {epoch:'demo',sequence:seq,rows:(rows.get(id)||[]).map((row,index)=>({...row,order:index,version:String(index)})),hasMore:false,before:null,files:[],meta:view(id)};};
+// 团队画布：一条消息 → 一个事项 → 当前 Run，与真实网关的关联字段一致。
+const teamInputs=[{inputId:'input-1',teamId,sequence:1,revision:1,version:1,text:T('按评审意见把首页改版拆成任务，交给团队跑一轮。','Split the homepage revision into tasks and hand them to the team.'),acceptedAt:new Date(now-9*60000).toISOString(),associationStatus:'linked',runIds:[runId]}];
+const teamIssues=[{id:'issue-homepage',teamId,title:run.goal,status:'in_progress',executionStatus:run.status,inputs:[{inputId:'input-1',revision:1}],runs:[{id:runId,status:run.status}],taskCounts:{completed:2,running:1,planned:1},currentOwner:{memberId:'reviewer',name:'Claude',agentKind:'claude'},nextAction:{label:T('等待评审确认','Waiting for review')},updatedAt:new Date(now-30000).toISOString()}];
 window.demoIds=ids;window.demoTeams=[team];window.demoTeam=team;
 window.fetch=async(input,options={})=>{
  const url=new URL(input,location.href),p=url.pathname,body=typeof options.body==='string'?JSON.parse(options.body):{},match=/sessions\/([^/]+)/.exec(p),id=match?.[1]||ids[0],m=meta.get(id)||meta.get(ids[0]);
@@ -131,7 +134,9 @@ window.fetch=async(input,options={})=>{
   meta.get(ids[1]).requests=[];
   return response({ok:true});
  }
- if(p==='/api/teams/'+teamId+'/inputs')return response({inputs:[]});
+ if(p==='/api/teams/'+teamId+'/inputs')return response({teamId,inputs:teamInputs});
+ if(p==='/api/teams/'+teamId+'/issues')return response({teamId,issues:teamIssues});
+ if(p==='/api/teams/'+teamId+'/issues/issue-homepage')return response(teamIssues[0]);
  if(p==='/api/teams/workspaces')return response({workspaces:[]});
  if(p==='/api/accounts')return response(await window.fixtureAccountRequest({action:'list'}));
  if(p==='/api/accounts/details')return response(await window.fixtureAccountRequest({action:'details',...body}));

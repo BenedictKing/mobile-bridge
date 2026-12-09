@@ -717,6 +717,11 @@ class TeamSettingsDialog{
     const leadSelect=document.createElement('select');leadSelect.className='team-role-select';leadSelect.disabled=this.busy;
     // 已下线的能力档不能当主控（服务端同样拒绝）：选了之后 Lead 回合全部停靠。
     for(const member of members.filter(member=>member.agentKind!=='codex'&&member.enabled!==false))leadSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
+    // 历史数据里的主控可能已不符合条件（Codex 或已下线）：仍列出当前值，避免下拉框显示空白。
+    const currentLead=members.find(member=>member.id===team.leadId);
+    if(currentLead&&![...leadSelect.children].some(option=>option.value===currentLead.id)){
+      const option=new Option(teamSettingsMemberLabel(currentLead),currentLead.id);option.disabled=true;leadSelect.append(option);
+    }
     leadSelect.value=team.leadId||'';leadSelect.onchange=()=>this.changeLead(leadSelect.value);
     leadField.append(leadSelect);
     const reviewerField=this.node('label',undefined,'team-role-card');
@@ -763,8 +768,8 @@ class TeamSettingsDialog{
       if(member.role==='advisor')roleLabels.push(t_safe('只读顾问'));
       if(member.role==='scout')roleLabels.push(t_safe('侦察'));
       info.append(this.node('span',roleLabels.join(' · ')+(member.available===false?' · '+t_safe('Agent 未启用'):'')+(member.enabled===false?' · '+t_safe('已下线'):''),'team-member-role'));
-      // 能力标签：胶囊内 × 只改草稿，「保存标签」统一落库，
-      // 避免误触立即改写主控看到的成员目录。
+      // 能力标签与能力档共用一个「保存」：胶囊内 × 与表单改动只进草稿，一次
+      // PATCH 落库，避免分开保存时只存了一半，也避免误触立即改写成员目录。
       const draftTags=()=>this.draftTags.has(member.id)?this.draftTags.get(member.id):(member.tags||[]).slice();
       const tagsField=this.node('div',undefined,'team-member-tags');
       const tagsPlaceholder=t_safe('如：前端 React "Claude Sonnet"');
@@ -774,7 +779,7 @@ class TeamSettingsDialog{
         const draft=draftTags();
         const pending=this.parseDraftTags(tagsInput.value,true).tags.filter(tag=>!draft.includes(tag));
         tagsInput.placeholder=draft.length?'':tagsPlaceholder;
-        saveTags.disabled=this.busy||!this.tagsUnsaved(member,[...draft,...pending]);
+        save.disabled=this.busy||!(this.tagsUnsaved(member,[...draft,...pending])||this.profileUnsaved(member));
       };
       const chipFor=tag=>{
         const chip=this.node('span',undefined,'team-tag-chip');
@@ -792,14 +797,12 @@ class TeamSettingsDialog{
         for(const tag of additions)tagsField.insertBefore(chipFor(tag),tagsInput);
         syncSave();
       };
-      const saveTags=this.button(t_safe('保存标签'),async()=>{
+      const save=this.button(t_safe('保存'),async()=>{
         const pending=tagsInput.value; // 保存时把未成片的尾段一并收进草稿
         if(pending){tagsInput.value='';this.draftText.delete(member.id);addTags(this.parseDraftTags(pending,true).tags);}
-        await this.changeTags(member.id,draftTags());
-        // 保存成功回到服务端真值；失败保留草稿供重试。
-        if(!this.error){this.draftTags.delete(member.id);this.render();}
+        await this.saveMember(member.id,draftTags());
       });
-      saveTags.className='team-member-save-tags';syncSave();
+      save.className='team-member-save';syncSave();
       const processInput=()=>{
         const {tags,remainder}=this.parseDraftTags(tagsInput.value);
         tagsInput.value=remainder;this.draftText.set(member.id,remainder);
@@ -817,16 +820,17 @@ class TeamSettingsDialog{
         addTags(this.parseDraftTags(value,true).tags);syncSave();
       };
       for(const tag of draftTags())tagsField.append(chipFor(tag));
-      tagsField.append(tagsInput,saveTags);info.append(tagsField);
-      // 常用能力预设：点选只加入草稿，仍需「保存标签」；已有的预设隐藏。
+      tagsField.append(tagsInput);info.append(tagsField);
+      // 常用能力预设：点选只加入草稿，仍需「保存」；已有的预设隐藏。
       const presets=this.node('div',undefined,'team-tag-presets');
-      for(const preset of TEAM_TAG_PRESETS){
+      // 标签是给主控读的自由文本：预设按当前界面语言写入。
+      for(const preset of TEAM_TAG_PRESETS.map(t_safe)){
         if(draftTags().includes(preset))continue;
         const chip=this.button('＋ '+preset,()=>{addTags([preset]);chip.remove();});
         chip.className='team-tag-preset';chip.disabled=this.busy;presets.append(chip);
       }
       if(presets.children.length)info.append(presets);
-      info.append(this.profileControls(member));
+      info.append(this.profileControls(member,save,syncSave));
       if(member.id!==team.leadId&&member.agentKind!=='codex'){
         // 只读顾问：默认评审已承担审查语义，不同时兼任顾问。
         const advisorLabel=this.node('label',undefined,'team-member-advisor');
@@ -855,9 +859,9 @@ class TeamSettingsDialog{
     // 同一 Agent 允许多个能力档（如不同模型或角色）：只按成员 id 去重，
     // 不按 agent kind 去重。
     const candidates=this.agents;
-    const select=document.createElement('select');select.className='team-add-agent';select.disabled=this.busy;
+    const select=document.createElement('select');select.className='team-add-agent';select.disabled=this.busy;select.setAttribute('aria-label',t_safe('要添加的 Agent'));
     for(const agent of candidates)select.append(new Option(agent.label||agent.kind,agent.kind));
-    const role=document.createElement('select');role.className='team-add-role';role.disabled=this.busy;role.append(new Option(t_safe('成员'),'member'),new Option(t_safe('评审'),'reviewer'),new Option(t_safe('只读顾问'),'advisor'),new Option(t_safe('侦察'),'scout'));
+    const role=document.createElement('select');role.className='team-add-role';role.disabled=this.busy;role.setAttribute('aria-label',t_safe('新成员的角色'));role.append(new Option(t_safe('成员'),'member'),new Option(t_safe('评审'),'reviewer'),new Option(t_safe('只读顾问'),'advisor'),new Option(t_safe('侦察'),'scout'));
     const syncRole=()=>{
       const memberOnly=select.value==='codex';
       if(memberOnly)role.value='member';
@@ -905,12 +909,6 @@ class TeamSettingsDialog{
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member||member.role===role)return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{role,version:this.team.version}}));
   }
-  async changeTags(memberID,tags){
-    const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member)return;
-    const normalized=[...new Set(tags.map(tag=>tag.trim()).filter(Boolean))];
-    if(JSON.stringify(normalized)===JSON.stringify(member.tags||[]))return;
-    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{tags:normalized,version:this.team.version}}));
-  }
   parseDraftTags(value,commitTail=false){
     const source=String(value||''),tags=[];
     let token='',quote='',start=0;
@@ -927,15 +925,15 @@ class TeamSettingsDialog{
     return{tags:[...new Set(tags)],remainder:source.slice(start).trimStart()};
   }
   tagsUnsaved(member,draft){return JSON.stringify(draft)!==JSON.stringify(member.tags||[]);}
-  // 能力档：模型、推理强度、能力说明、并发上限。改动只进草稿，「保存能力档」
-  // 统一落库；新会话按此建立，已开的工作线会话不受影响。
+  // 能力档：模型、推理强度、能力说明、并发上限。改动只进草稿，与标签一起由
+  // 成员「保存」落库；新会话按此建立，已开的工作线会话不受影响。
   memberProfile(member){return{model:member.model||'',effort:member.effort||'',note:member.note||'',maxSessions:member.maxSessions||0};}
   draftProfile(member){return this.draftProfiles.get(member.id)||this.memberProfile(member);}
   profileUnsaved(member){return JSON.stringify(this.draftProfile(member))!==JSON.stringify(this.memberProfile(member));}
-  profileControls(member){
+  profileControls(member,save,onChange){
     const wrap=this.node('div',undefined,'team-member-profile');
     const catalog=this.catalogs.get(member.agentKind),models=catalog?.models||[];
-    const update=patch=>{this.draftProfiles.set(member.id,{...this.draftProfile(member),...patch});save.disabled=this.busy||!this.profileUnsaved(member);};
+    const update=patch=>{this.draftProfiles.set(member.id,{...this.draftProfile(member),...patch});onChange();};
     const draft=this.draftProfile(member);
     const model=document.createElement('select');model.className='team-member-model';model.disabled=this.busy;
     model.setAttribute('aria-label',teamSettingsMemberLabel(member)+t_safe(' 的模型'));
@@ -961,27 +959,32 @@ class TeamSettingsDialog{
     note.setAttribute('aria-label',teamSettingsMemberLabel(member)+t_safe(' 的能力说明'));
     note.oninput=()=>update({note:note.value});
     const cap=document.createElement('input');cap.type='number';cap.min='0';cap.max=String(TEAM_MEMBER_MAX_SESSIONS);cap.step='1';
-    cap.className='team-member-max-sessions';cap.disabled=this.busy;cap.value=String(draft.maxSessions);
+    cap.className='team-member-max-sessions';cap.disabled=this.busy;
+    // 0 不单独限制：留空并显示「不限」，比孤零零的 0 更好懂。
+    cap.value=draft.maxSessions?String(draft.maxSessions):'';cap.placeholder=t_safe('不限');
     cap.title=t_safe('同时在用的会话上限，0 表示只受团队与供应商上限约束');
     cap.setAttribute('aria-label',teamSettingsMemberLabel(member)+t_safe(' 的并发上限'));
     cap.oninput=()=>{const value=Number.parseInt(cap.value,10);update({maxSessions:Number.isFinite(value)?value:0});};
     const capLabel=this.node('label',undefined,'team-member-cap');capLabel.append(this.node('span',t_safe('并发上限')),cap);
-    const save=this.button(t_safe('保存能力档'),()=>this.saveProfile(member.id));
-    save.className='team-member-save-profile';save.disabled=this.busy||!this.profileUnsaved(member);
     wrap.append(model,effort,note,capLabel,save);
     if(catalog?.error)wrap.append(this.node('span',t_safe('模型目录暂不可用：')+catalog.error,'muted team-member-catalog-error'));
     return wrap;
   }
-  async saveProfile(memberID){
+  // 成员「保存」：标签与能力档的改动合成一次 PATCH；成功回到服务端真值，失败保留草稿供重试。
+  async saveMember(memberID,tags=null){
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member)return;
     const draft=this.draftProfile(member),current=this.memberProfile(member),body={version:this.team.version};
     for(const key of ['model','effort','note','maxSessions'])if(draft[key]!==current[key])body[key]=key==='note'?draft[key].trim():draft[key];
+    if(tags){
+      const normalized=[...new Set(tags.map(tag=>tag.trim()).filter(Boolean))];
+      if(JSON.stringify(normalized)!==JSON.stringify(member.tags||[]))body.tags=normalized;
+    }
     if(Object.keys(body).length===1)return;
     if(!Number.isInteger(draft.maxSessions)||draft.maxSessions<0||draft.maxSessions>TEAM_MEMBER_MAX_SESSIONS){
       this.error=t_safe('并发上限须为 0–64 的整数（0 表示不单独限制）');this.render();return;
     }
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body}));
-    if(!this.error){this.draftProfiles.delete(memberID);this.render();}
+    if(!this.error){this.draftProfiles.delete(memberID);this.draftTags.delete(memberID);this.render();}
   }
   async addMember(agent,role){
     if(!agent)return;
