@@ -89,7 +89,7 @@ func (q *fakeQueue) Submission(threadID, submissionID string) (TeamSubmission, b
 	if entry == nil {
 		return TeamSubmission{}, false
 	}
-	return TeamSubmission{Status: entry.status, Error: entry.errMsg}, true
+	return TeamSubmission{Status: entry.status, Error: entry.errMsg, SentText: entry.text}, true
 }
 
 func (q *fakeQueue) CancelSubmission(threadID, submissionID string) error {

@@ -243,7 +243,7 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 		if _, _, err := s.queue.Enqueue(targetSessionID, submissionID, sentText); err != nil {
 			return "", false, fmt.Errorf("转发入队失败: %w", err)
 		}
-		s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText)
+		s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText, false)
 		handedOff = true
 		return submissionID, true, nil
 	}
@@ -298,7 +298,7 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 	if err != nil {
 		return "", false, fmt.Errorf("转发入队失败（账本状态 %s）: %w", status, err)
 	}
-	s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText)
+	s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText, false)
 	handedOff = true
 	return submissionID, duplicate, nil
 }
@@ -660,35 +660,98 @@ func (s *Service) reserveForward(team *Team, run *Run, req ForwardRequest, membe
 		}
 		lease.aimdReserved = lease.bucketKey != ""
 	}
-	if state.forwards == nil {
-		state.forwards = map[string]bool{}
-	}
-	state.forwards[key] = true
-	// 直接改 map 是因为本段已经持有 s.mu；与 passDispatch 的选择期登记同法。
-	s.teamPending[team.ID]++
-	if s.teamMemberPending[team.ID] == nil {
-		s.teamMemberPending[team.ID] = map[string]int{}
-	}
-	s.teamMemberPending[team.ID][memberKey]++
-	if s.teamRunPending[team.ID] == nil {
-		s.teamRunPending[team.ID] = map[string]int{}
-	}
-	s.teamRunPending[team.ID][run.ID]++
+	s.registerForwardLeaseLocked(state, lease)
 	return lease, nil
 }
 
+// registerForwardLeaseLocked 登记转发占用的 Run/能力档/网关窗口。调用方持有
+// state.mu 与 s.mu；正常准入和重启收养共用，确保归还路径严格对称。
+func (s *Service) registerForwardLeaseLocked(state *runState, lease *forwardLease) {
+	if state.forwards == nil {
+		state.forwards = map[string]bool{}
+	}
+	state.forwards[lease.key] = true
+	s.teamPending[lease.teamID]++
+	if s.teamMemberPending[lease.teamID] == nil {
+		s.teamMemberPending[lease.teamID] = map[string]int{}
+	}
+	s.teamMemberPending[lease.teamID][lease.memberKey]++
+	if s.teamRunPending[lease.teamID] == nil {
+		s.teamRunPending[lease.teamID] = map[string]int{}
+	}
+	s.teamRunPending[lease.teamID][lease.runID]++
+}
+
+// recoverForwardWatchersLocked 按 journal 与提交账本收养重启前的在途转发。
+// 只恢复账本仍存在的转发：未入队或队列已终态的回合没有可观察对象，直接按
+// 已结算处理。收养不是重新准入——即使当前名额已满也要恢复原占用；写锁用
+// reserve 保留重启前可能并发的全部持有者，AIMD 只增在途、不消耗他人的 reserved。
+func (s *Service) recoverForwardWatchersLocked(state *runState, team *Team, run *Run, events []*Event, policy TeamPolicy) {
+	if s.queue == nil || team == nil {
+		return
+	}
+	prefix := fmt.Sprintf("team:%s:run:%s:forward:", team.ID, run.ID)
+	for _, event := range events {
+		if event == nil || event.RunID != run.ID || event.Type != EventTaskForwarded ||
+			!strings.HasPrefix(event.IdempotencyKey, prefix) {
+			continue
+		}
+		requestID := strings.TrimPrefix(event.IdempotencyKey, prefix)
+		if _, err := uuid.Parse(requestID); err != nil {
+			continue
+		}
+		key := "forward:" + requestID
+		if state.forwards[key] {
+			continue
+		}
+		sessionID := payloadString(event.Payload, "sessionId")
+		submissionID := payloadString(event.Payload, "submissionId")
+		if sessionID == "" || submissionID == "" {
+			continue
+		}
+		sub, ok := s.queue.Submission(sessionID, submissionID)
+		if !ok || sub.Status == SubStatusFailed || sub.Status == SubStatusCancelled || sub.Status == SubStatusIgnored {
+			continue
+		}
+		member := memberOf(team, payloadString(event.Payload, "targetMemberId"))
+		if member == nil {
+			// 目标能力档已删除：没有可恢复的观察对象，不保留租约。
+			continue
+		}
+		lease := &forwardLease{
+			service: s, state: state, key: key, teamID: team.ID, runID: run.ID,
+			memberKey: pendingLeaseKey(member.ID, "th_"+member.ID+"_forward_"+requestID), cwd: team.ProjectCwd,
+			bucketKey: s.providerBucketKey(member),
+		}
+		if lease.cwd != "" {
+			s.locks.reserve(writeScope{cwd: lease.cwd}, taskLockKey(run.ID, key))
+			state.taskCwds[key] = lease.cwd
+		}
+		s.mu.Lock()
+		s.registerForwardLeaseLocked(state, lease)
+		s.mu.Unlock()
+		s.AIMD.Touch(lease.bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
+		s.startForwardWatch(state, lease, sessionID, submissionID, sub.SentText, true)
+	}
+}
+
 // startForwardWatch 把准入预留转为在途，并在启动 goroutine 前完成 OnDispatch；
-// watcher 退出时先 OnSettle，再归还四层名额与写锁。
-func (s *Service) startForwardWatch(state *runState, lease *forwardLease, sessionID, submissionID, sentText string) {
+// watcher 退出时先 OnSettle，再归还四层名额与写锁。adopted=true 用于重启收养：
+// 没有本次准入预留，只增加在途，不能消耗同桶其他派发的 reserved。
+func (s *Service) startForwardWatch(state *runState, lease *forwardLease, sessionID, submissionID, sentText string, adopted bool) {
 	if lease == nil {
 		return
 	}
-	s.AIMD.OnDispatch(lease.bucketKey)
+	if adopted {
+		s.AIMD.onDispatch(lease.bucketKey, false)
+	} else {
+		s.AIMD.OnDispatch(lease.bucketKey)
+	}
 	lease.aimdReserved = false
-	go s.watchForward(state, lease, sessionID, submissionID, sentText)
+	go s.watchForward(state, lease, sessionID, submissionID, sentText, adopted)
 }
 
-func (s *Service) watchForward(state *runState, lease *forwardLease, sessionID, submissionID, sentText string) {
+func (s *Service) watchForward(state *runState, lease *forwardLease, sessionID, submissionID, sentText string, adopted bool) {
 	// 注册顺序保证 LIFO：OnSettle → release → 唤醒调度。
 	defer lease.release()
 	defer s.AIMD.OnSettle(lease.bucketKey)
@@ -699,6 +762,9 @@ func (s *Service) watchForward(state *runState, lease *forwardLease, sessionID, 
 		sub, ok := s.queue.Submission(sessionID, submissionID)
 		if !ok {
 			return
+		}
+		if sub.SentText != "" {
+			sentText = sub.SentText // 重启收养认领原回合，不按当前策略重算信封。
 		}
 		select {
 		case <-state.done:
@@ -727,7 +793,13 @@ func (s *Service) watchForward(state *runState, lease *forwardLease, sessionID, 
 			return
 		}
 		if sub.Status != SubStatusQueued {
-			if _, resolved, _ := s.resolver.Resolve(sessionID); resolved != nil {
+			_, resolved, _ := s.resolver.Resolve(sessionID)
+			if resolved == nil && adopted {
+				// 重启收养遇到已受理但目标句柄不可达：没有可继续观察的回合，
+				// 按已结算释放租约；queued 仍交给既有队列 worker 派发。
+				return
+			}
+			if resolved != nil {
 				session = resolved
 				observed = session.Sequence()
 				if turn := matchSubmissionTurn(session, session.Snapshot(), sentText, sub); turn != nil {

@@ -646,6 +646,9 @@ func (s *Service) releaseSettledTaskLocksLocked(state *runState) {
 		return
 	}
 	for taskID := range state.taskCwds {
+		if state.forwards[taskID] {
+			continue // 转发没有 Task 快照，租约只由其 watcher 在回合终态后释放。
+		}
 		if task := findTaskIn(run, taskID); task == nil || task.Status != TaskOutcomeUnknown && terminalTask(task.Status) {
 			s.releaseTaskLockLocked(state, taskID)
 		}
@@ -4573,6 +4576,11 @@ func (s *Service) reconcileRecoveredRun(state *runState) error {
 	if fresh == nil || terminalRun(fresh.Status) {
 		return nil
 	}
+	// 转发不是 Task：在开放调度循环前按 journal + 提交账本恢复其名额、写锁与
+	// watcher。否则全任务终态的 Run 会在恢复首轮提前 fold，且同目录写任务可与
+	// 仍在途的转发回合并行。终态账本条目与未入队的崩溃窗口由收养函数跳过。
+	team := s.store.Team(fresh.TeamID)
+	s.recoverForwardWatchersLocked(state, team, fresh, events, policyOf(team))
 	// 存量补偿：修订 Run 已建、父 Run 仍停靠（早于修订 Run 接替父 Run 的版本遗留，
 	// 含显式「创建修订 Run」）→ 收尾父 Run，不再驻留。
 	if child := s.latestChildRunID(fresh.TeamID, runID); child != "" && s.supersedeParentLocked(state, fresh, child) {

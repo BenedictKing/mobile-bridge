@@ -122,7 +122,7 @@ func (a teamQueueAdapter) Submission(threadID, submissionID string) (team.TeamSu
 		errorText = fmt.Sprintf("队列派发失败（重试 %d 次）：%s", entry.QueueAttempts, entry.LastQueueError)
 	}
 	receipt.Status, receipt.Error, receipt.TurnID = entry.Status, errorText, entry.TurnID
-	receipt.ACPTurnReceipt = entry.ACPTurnReceipt
+	receipt.SentText, receipt.ACPTurnReceipt = entry.Text, entry.ACPTurnReceipt
 	return receipt, true
 }
 

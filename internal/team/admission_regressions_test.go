@@ -342,6 +342,194 @@ func TestForwardAdmissionDefersWithoutCreatingSession(t *testing.T) {
 	}
 }
 
+// restartForwardService 用同一持久账本构造新 Service，模拟网关重启后的内存清空。
+func restartForwardService(h *forwardHarness) *Service {
+	restarted := NewService(h.store, h.journal, h.queue, h.resolver)
+	restarted.ExecutionSessions = h.provisioner
+	restarted.waitSlice = 2 * time.Millisecond
+	h.service = restarted // Cleanup 只需取消新 Service 持有的 Run。
+	return restarted
+}
+
+// saveForwardRecoveryRun 保存只有已完成任务的快照，并补齐 journal 终态佐证，
+// 避免恢复测试误入「快照终态缺少 journal」的 outcome_unknown 分支。
+func saveForwardRecoveryRun(t *testing.T, h *forwardHarness, run *Run) {
+	t.Helper()
+	h.saveForwardRun(t, run)
+	for _, task := range run.Tasks {
+		if task.Status != TaskCompleted {
+			continue
+		}
+		result := task.Result
+		if task.ResultDetail != nil {
+			result = task.ResultDetail.Result
+		}
+		if err := h.journal.Append(newEvent(run.ID, EventTaskCompleted, "runner", map[string]any{
+			"taskId": task.ID, "result": result, "stopReason": "end_turn",
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// seedForwardFact 直接落 task_forwarded 与可选的队列条目，不启动旧 Service
+// 的 watcher，确保测试观察的全部是重启收养行为。
+func seedForwardFact(t *testing.T, h *forwardHarness, run *Run, requestID string, enqueue bool) (string, fakeQueueEntry) {
+	t.Helper()
+	submissionID := ForwardSubmissionID(h.team.ID, run.ID, requestID)
+	event := newEvent(run.ID, EventTaskForwarded, "user", map[string]any{
+		"targetMemberId": "rev", "sessionId": "s-rev", "submissionId": submissionID,
+		"sourceTaskId": "analysis", "recordedAt": time.Now().Format(time.RFC3339),
+	})
+	event.IdempotencyKey = ForwardIdempotencyKey(h.team.ID, run.ID, requestID)
+	if err := h.journal.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	var entry fakeQueueEntry
+	if enqueue {
+		if _, _, err := h.queue.Enqueue("s-rev", submissionID, ComposeTaskMessage("重启恢复测试", "请只读分析")); err != nil {
+			t.Fatal(err)
+		}
+		entry, _ = h.queue.firstEntry("s-rev")
+	}
+	return submissionID, entry
+}
+
+func TestRecoverForwardRestoresLeaseAndWaitsForFold(t *testing.T) {
+	h := newForwardHarness(t)
+	run := forwardRunFixture("run-forward-restart")
+	run.Tasks = run.Tasks[:1] // 没有其他在途任务：恢复错误会让 Run 立即 fold。
+	saveForwardRecoveryRun(t, h, run)
+	requestID := uuid.NewString()
+	submissionID, entry := seedForwardFact(t, h, run, requestID, true)
+	if entry.submissionID != submissionID {
+		t.Fatalf("预置转发条目失败: %+v", entry)
+	}
+
+	restarted := restartForwardService(h)
+	state := restarted.stateFor(run.ID)
+	// 同桶另一次派发已经取得、尚未转成 watcher 的预留：恢复转发不得吞掉它。
+	bucketKey := restarted.providerBucketKey(memberOf(h.team, "rev"))
+	restarted.AIMD.Touch(bucketKey, 4, 1)
+	if !restarted.AIMD.Admit(bucketKey) {
+		t.Fatal("预置同桶预留失败")
+	}
+	if err := restarted.reconcileRecoveredRun(state); err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	forwardKey := "forward:" + requestID
+	state.mu.Lock()
+	_, restored := state.forwards[forwardKey]
+	state.mu.Unlock()
+	if !restored {
+		t.Fatal("重启后应恢复在途转发租约")
+	}
+	if holder := restarted.locks.Holder(h.team.ProjectCwd); holder != forwardKey {
+		t.Fatalf("转发写锁未恢复: holder=%q want=%q", holder, forwardKey)
+	}
+	usage := restarted.RunSessionUsage(run, h.team)
+	if usage.InFlight != 1 || usage.TeamInFlight != 1 || usage.GatewayLive != 1 {
+		t.Fatalf("Run/Team/网关名额未恢复: %+v", usage)
+	}
+	restarted.mu.Lock()
+	memberPending := restarted.teamMemberPending[h.team.ID][pendingLeaseKey("rev", "th_rev_forward_"+requestID)]
+	runPending := restarted.teamRunPending[h.team.ID][run.ID]
+	restarted.mu.Unlock()
+	if memberPending != 1 || runPending != 1 {
+		t.Fatalf("能力档与 Run 名额未恢复: member=%d run=%d", memberPending, runPending)
+	}
+	if bucket := bucketOf(t, restarted.AIMD, bucketKey); bucket.InFlight != 1 || bucket.Reserved != 1 {
+		t.Fatalf("恢复应只补 AIMD 在途并保留他人预留: %+v", bucket)
+	}
+	// 转发仍在队列：折叠段必须等待，不能把全任务终态快照提前收尾。
+	if !restarted.passFold(state) || h.store.Run(run.ID).Status != RunDispatching {
+		t.Fatalf("在途转发未结算时不得 fold: status=%s", h.store.Run(run.ID).Status)
+	}
+	restarted.activateRecoveredRun(state)
+	if holder := restarted.locks.Holder(h.team.ProjectCwd); holder != forwardKey {
+		t.Fatalf("启动恢复循环不得释放转发写锁: holder=%q", holder)
+	}
+
+	h.settleForward(t, submissionID)
+	waitFor(t, "转发结算后 Run 正常 fold", func() bool {
+		return h.store.Run(run.ID).Status == RunCompleted
+	})
+	if bucket := bucketOf(t, restarted.AIMD, bucketKey); bucket.InFlight != 0 || bucket.Reserved != 1 {
+		t.Fatalf("转发结算只归还自身在途: %+v", bucket)
+	}
+	restarted.AIMD.Abandon(bucketKey) // 测试自己的另一笔预留，不是转发残留。
+	if bucket := bucketOf(t, restarted.AIMD, bucketKey); bucket.InFlight != 0 || bucket.Reserved != 0 {
+		t.Fatalf("转发结算后不得残留 AIMD 计数: %+v", bucket)
+	}
+	restarted.mu.Lock()
+	_, hasTeamPending := restarted.teamPending[h.team.ID]
+	_, hasMemberPending := restarted.teamMemberPending[h.team.ID]
+	_, hasRunPending := restarted.teamRunPending[h.team.ID]
+	restarted.mu.Unlock()
+	if hasTeamPending || hasMemberPending || hasRunPending {
+		t.Fatal("转发结算后不得残留窗口名额")
+	}
+	if got := h.queue.callCount(submissionID); got != 1 {
+		t.Fatalf("恢复不得重发转发: callCount=%d", got)
+	}
+}
+
+func TestRecoverForwardFinishedOrUnreachableSettles(t *testing.T) {
+	for _, mode := range []string{"completed", "unreachable"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newForwardHarness(t)
+			run := forwardRunFixture("run-forward-" + mode)
+			run.Tasks = run.Tasks[:1]
+			saveForwardRecoveryRun(t, h, run)
+			submissionID, entry := seedForwardFact(t, h, run, uuid.NewString(), true)
+			h.queue.setStatus("s-rev", submissionID, SubStatusAccepted, "")
+			if mode == "completed" {
+				h.resolver.setSession("s-rev", newFakeSession("s-rev", h.team.ProjectCwd, turnCompleted(entry.text, "完成")))
+			} else {
+				h.resolver.setUnopenable("s-rev", errors.New("目标会话已不可达"))
+			}
+			restarted := restartForwardService(h)
+			if err := restarted.RecoverRun(run.ID); err != nil {
+				t.Fatalf("恢复失败: %v", err)
+			}
+			waitFor(t, "已结束转发收口后 Run fold", func() bool {
+				return h.store.Run(run.ID).Status == RunCompleted
+			})
+			if live, _ := restarted.LiveSessionUsage(); live != 0 {
+				t.Fatalf("已结束转发不得泄漏网关名额: %d", live)
+			}
+			if holder := restarted.locks.Holder(h.team.ProjectCwd); holder != "" {
+				t.Fatalf("已结束转发不得泄漏写锁: %q", holder)
+			}
+			if got := h.queue.callCount(submissionID); got != 1 {
+				t.Fatalf("已结束转发不得重发: callCount=%d", got)
+			}
+		})
+	}
+}
+
+func TestRecoverForwardMissingLedgerSettles(t *testing.T) {
+	h := newForwardHarness(t)
+	run := forwardRunFixture("run-forward-no-ledger")
+	run.Tasks = run.Tasks[:1]
+	saveForwardRecoveryRun(t, h, run)
+	// 直接预置 journal 事实：模拟 task_forwarded 已落账、Enqueue 尚未到达的崩溃窗口。
+	seedForwardFact(t, h, run, uuid.NewString(), false)
+	restarted := restartForwardService(h)
+	if err := restarted.RecoverRun(run.ID); err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	waitFor(t, "未入队转发不阻塞 fold", func() bool {
+		return h.store.Run(run.ID).Status == RunCompleted
+	})
+	if live, _ := restarted.LiveSessionUsage(); live != 0 {
+		t.Fatalf("未入队转发不得占网关名额: %d", live)
+	}
+	if holder := restarted.locks.Holder(h.team.ProjectCwd); holder != "" {
+		t.Fatalf("未入队转发不得占写锁: %q", holder)
+	}
+}
+
 func TestForwardHoldsWriteLockUntilTurnSettles(t *testing.T) {
 	h := newForwardHarness(t)
 	run := h.saveForwardRun(t, forwardRunFixture("run-forward-lock"))

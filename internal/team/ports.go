@@ -33,6 +33,7 @@ const (
 type TeamSubmission struct {
 	Status          string
 	Error           string
+	SentText        string // 账本保存的原始发送全文，供重启收养认领对应回合
 	TurnID          string
 	NativeTurn      bool
 	ACPTurnReceipt  string
