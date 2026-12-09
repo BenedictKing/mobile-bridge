@@ -57,6 +57,22 @@ func (h *handler) handleTeamLeadContext(teamID string) {
 		return
 	}
 	action := stringField(body, "action")
+	if action == "recover" {
+		// 空主控会话失效自愈：幂等收敛，不受版本门约束（打开团队时前端持有的
+		// 版本可能已旧）；会话不属于「从未发过消息」时照实报错。
+		targetID, replaced, recoverErr := h.server.recoverEmptyLeadSession(teamID, expected)
+		if recoverErr != nil {
+			h.fail(http.StatusConflict, errorBody(recoverErr.Error()))
+			return
+		}
+		fresh := h.server.TeamStore.Team(teamID)
+		if !replaced || fresh == nil {
+			h.fail(http.StatusConflict, errorBody("主控会话暂时无法打开，但仍保留有记录，未自动重建；可在团队设置中重置主控会话"))
+			return
+		}
+		h.outputLeadContext(action, targetID, fresh)
+		return
+	}
 	// Creations 重放（同请求 id 的新建重试）不受版本门拦截：上次换绑成功后
 	// 版本已自增，重放应当原样收敛到同一结果，而不是被 409 挡住。
 	replay := action == "new" && h.server.Creations != nil && h.server.Creations.lookup(requestID) != nil
@@ -166,6 +182,63 @@ func (h *handler) leadContextGuard(teamRow *team.Team, expectedSessionID string)
 		}
 	}
 	return nil
+}
+
+// recoverEmptyLeadSession 为「网关创建、从未发过消息」的主控会话换新：Agent
+// 只在首条消息后才落转录，网关重启或空闲回收后这种会话再也 load 不回来
+// （Claude 报 Resource not found）。空会话没有任何上下文可丢，所以静默新建、
+// 换绑团队并回收旧会话；Run 派发与打开团队聊天共用这一入口。返回当前应使用
+// 的主控会话；replaced=false 表示会话不属于这种情况（交给调用方原有错误路径）。
+func (s *Server) recoverEmptyLeadSession(teamID, staleID string) (string, bool, error) {
+	if s.TeamStore == nil || staleID == "" {
+		return "", false, nil
+	}
+	teamRow := s.TeamStore.Team(teamID)
+	if teamRow == nil {
+		return "", false, nil
+	}
+	if teamRow.LeadSessionID != staleID {
+		// 并发的另一路恢复（或用户重置）已换绑：收敛到现状。
+		return teamRow.LeadSessionID, teamRow.LeadSessionID != "", nil
+	}
+	lead := teamLeadMember(teamRow)
+	if lead == nil {
+		return "", false, nil
+	}
+	manager := s.acpAgentSet()[lead.AgentKind]
+	if manager == nil {
+		return "", false, nil
+	}
+	if _, stale := manager.StaleCreated(staleID); !stale {
+		return "", false, nil
+	}
+	// 创建键由旧会话派生：同一失效会话的重复恢复只会建一个新会话。
+	creationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("team:"+teamID+":lead-control-recover:"+staleID)).String()
+	freshID, _, err := s.createLeadControlSession(teamRow, creationID)
+	if err != nil {
+		return "", false, fmt.Errorf("主控会话从未发送过消息且已失效，自动重建失败：%w", err)
+	}
+	for attempt := 0; ; attempt++ {
+		current := s.TeamStore.Team(teamID)
+		if current == nil {
+			return "", false, errors.New("团队不存在，请刷新列表")
+		}
+		if current.LeadSessionID != staleID {
+			return current.LeadSessionID, current.LeadSessionID != "", nil
+		}
+		current.LeadSessionID = freshID
+		current.UpdatedAt = time.Now()
+		saveErr := s.TeamStore.SaveTeam(current)
+		if saveErr == nil {
+			break
+		}
+		if !errors.Is(saveErr, team.ErrVersionConflict) || attempt >= 2 {
+			return "", false, saveErr
+		}
+	}
+	log.Printf("team %s 主控会话 %s 从未发送过消息且已失效，已换新为 %s", teamID, staleID, freshID)
+	s.retireLeadControlSession(staleID)
+	return freshID, true, nil
 }
 
 // createLeadSession 为 /new 创建空白主控会话：按 Lead 能力档（Agent、模型、

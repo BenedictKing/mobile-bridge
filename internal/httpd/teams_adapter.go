@@ -167,6 +167,11 @@ func (r teamSessionResolver) DefaultProviderModel(kind string) string {
 	return r.executionSessions.DefaultProviderModel(kind)
 }
 
+// RecoverEmptyLeadSession 实现 team.LeadSessionRecoverer（见 recoverEmptyLeadSession）。
+func (r teamSessionResolver) RecoverEmptyLeadSession(teamID, sessionID string) (string, bool, error) {
+	return r.server.recoverEmptyLeadSession(teamID, sessionID)
+}
+
 // teamExecutionSessionProvisioner 为工作线创建会话（team.ExecutionSessionProvisioner）。
 // 同一工作线键串行（同一请求的重试不能看到创建中的空认领），不同工作线
 // 并行创建——20 路并行派发不会被一把全局锁串成排队。

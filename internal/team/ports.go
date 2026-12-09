@@ -91,6 +91,13 @@ type ProviderModelDefaults interface {
 	DefaultProviderModel(agentKind string) string
 }
 
+// LeadSessionRecoverer 是 SessionResolver 的可选扩展：Lead 控制会话由网关
+// 创建后从未发过消息、Agent 没留转录且句柄已失效时，换新并换绑团队（空会话
+// 没有上下文可丢）。replaced=false 表示不属于这种情况，派发按原路径处理。
+type LeadSessionRecoverer interface {
+	RecoverEmptyLeadSession(teamID, sessionID string) (fresh string, replaced bool, err error)
+}
+
 // TranscriptSource 提取成员会话的有界转录（§7.1「用户可以选择注入最近 N 条
 // 消息」的阶段二实现：按 scope 裁剪，绝不静默注入完整 transcript）。实现方
 // 只读会话快照，不产生任何会话副作用。

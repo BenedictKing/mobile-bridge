@@ -63,7 +63,9 @@ type Service struct {
 	// ExecutionSessions 为工作线创建会话（能力档成员不绑定会话）。Nil 时只有
 	// Lead 控制任务能派发，其余任务确定性失败。
 	ExecutionSessions ExecutionSessionProvisioner
-	locks             *LockRegistry
+	// recoverLeadSession 来自 resolver 的可选 LeadSessionRecoverer，构造期固定。
+	recoverLeadSession func(teamID, sessionID string) (string, bool, error)
+	locks              *LockRegistry
 	// claimMu/sessionClaims 是执行会话续用的进程内认领（continuity.go）：
 	// 会话 → (runID, threadID)，随 Run 结束惰性失效；落账后以线程绑定为准。
 	claimMu       sync.Mutex
@@ -247,6 +249,9 @@ func NewService(store TeamStore, journal *Journal, queue QueueAdapter, resolver 
 	// 避免测试/装配在 Run 启动后替换 ExecutionSessions 时产生数据竞争。
 	if defaults, ok := resolver.(ProviderModelDefaults); ok {
 		service.DefaultProviderModel = defaults.DefaultProviderModel
+	}
+	if recoverer, ok := resolver.(LeadSessionRecoverer); ok {
+		service.recoverLeadSession = recoverer.RecoverEmptyLeadSession
 	}
 	service.cancelAgentTurn = service.cancelTurnIfOurs
 	service.interruptAgentTurn = service.interruptTurnAndConfirm
@@ -2027,6 +2032,20 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 	}
 	_, session, resolveErr := s.resolver.Resolve(providerSessionID)
+	if leadControl && session == nil && s.recoverLeadSession != nil {
+		// 从未发过消息的主控会话在网关重启后 load 不回来（Claude 报 Resource
+		// not found，不在 sessionRecreationNeeded 词表内）：不换新的话会被当成
+		// 「暂时打不开」交给队列无限重试，Run 卡在规划且无任何报错。
+		fresh, replaced, err := s.recoverLeadSession(teamID, providerSessionID)
+		if err != nil {
+			s.failDispatch(state, runID, taskID, err.Error())
+			return
+		}
+		if replaced {
+			providerSessionID = fresh
+			_, session, resolveErr = s.resolver.Resolve(providerSessionID)
+		}
+	}
 	if sessionRecreationNeeded(resolveErr) {
 		if leadControl {
 			s.failDispatch(state, runID, taskID, fmt.Sprintf("Lead 控制会话已无法恢复，请在团队设置中重置主控会话：%v", resolveErr))

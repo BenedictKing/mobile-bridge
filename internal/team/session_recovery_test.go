@@ -85,3 +85,52 @@ func TestSessionRecreationMatchIsSpecific(t *testing.T) {
 		t.Fatal("空泛的 Internal error 不得触发会话重建")
 	}
 }
+
+func TestDispatchRecoversEmptyLeadControlSession(t *testing.T) {
+	// 从未发过消息的主控会话在网关重启后 load 不回来（Claude: Resource not
+	// found，不在 sessionRecreationNeeded 词表内）：必须换新后派发，而不是
+	// 当成「暂时打不开」交给队列无限重试。
+	h := newActionsExecHarness(t)
+	h.resolver.setUnopenable("s-lead", errors.New("Resource not found"))
+	h.resolver.setSession("s-lead-2", newFakeSession("s-lead-2", h.team.ProjectCwd))
+	h.resolver.setCwd("s-lead-2", h.team.ProjectCwd)
+	h.service.recoverLeadSession = func(teamID, sessionID string) (string, bool, error) {
+		if teamID != h.team.ID || sessionID != "s-lead" {
+			t.Fatalf("恢复入参不符: %s %s", teamID, sessionID)
+		}
+		return "s-lead-2", true, nil
+	}
+	run := &Run{ID: "run-ex", TeamID: h.team.ID, Status: RunDispatching, Tasks: []Task{{
+		ID: "lead", MemberID: "lead", Prompt: "规划", Status: TaskPlanned, WriteLock: TaskWriteLockNone,
+		ExecutionContext: ExecutionContextLeadControl,
+	}}}
+	state := h.saveExecRun(t, run)
+	h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "lead", "lead", "")
+	if entry, ok := h.queue.firstEntry("s-lead-2"); !ok || !strings.Contains(entry.text, "规划") {
+		t.Fatalf("主控会话换新后应派发到新会话: %+v", entry)
+	}
+	if len(h.queue.entriesFor("s-lead")) != 0 {
+		t.Fatal("不得向失效的主控会话派发")
+	}
+}
+
+func TestDispatchKeepsLeadControlSessionWhenNotRecoverable(t *testing.T) {
+	// 有转录的主控会话暂时打不开（桌面持有、冷启动）不属于空会话失效：
+	// replaced=false 时维持原路径，绝不换绑丢上下文。
+	h := newActionsExecHarness(t)
+	h.resolver.setUnopenable("s-lead", errors.New("此会话正在桌面 App 中打开"))
+	called := false
+	h.service.recoverLeadSession = func(string, string) (string, bool, error) { called = true; return "", false, nil }
+	run := &Run{ID: "run-ex", TeamID: h.team.ID, Status: RunDispatching, Tasks: []Task{{
+		ID: "lead", MemberID: "lead", Prompt: "规划", Status: TaskPlanned, WriteLock: TaskWriteLockNone,
+		ExecutionContext: ExecutionContextLeadControl,
+	}}}
+	state := h.saveExecRun(t, run)
+	h.service.executeDispatch(state, h.team, h.team.Policy, h.team.ID, run.ID, "lead", "lead", "")
+	if !called {
+		t.Fatal("主控会话打不开时应先询问是否为空会话失效")
+	}
+	if task := findTaskIn(h.store.Run(run.ID), "lead"); task.Status == TaskFailed {
+		t.Fatalf("非空会话暂时打不开不应让任务失败: %+v", task)
+	}
+}

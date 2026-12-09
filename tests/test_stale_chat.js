@@ -62,3 +62,34 @@ test('creation failure keeps the old chat and reports the error',async()=>{
   assert.deepEqual(opened,[]);
   assert.deepEqual(toasts,['创建失败']);
 });
+
+test('stale team lead delegates to lead recovery instead of creating a plain chat',async()=>{
+  const recovered=[];
+  const {context,calls}=loadRecreate({currentTeam:{id:'team',leadSessionId:'old',version:3},recoverStaleTeamLead:(id,team)=>{recovered.push([id,team.id]);return null;}});
+  await context.recreateStaleChat('old','local',{agent:'claude',cwd:'/w'});
+  assert.deepEqual(recovered,[['old','team']]);
+  assert.equal(calls.length,0);
+});
+
+test('team lead recovery rebinds the team and reopens the team chat',async()=>{
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function recoverStaleTeamLead('),end=source.indexOf('return staleRecreating;\n}',start)+'return staleRecreating;\n}'.length;
+  assert.ok(start>0&&end>start);
+  const requests=[],opened=[],sidebar=[],statuses=[];
+  const team={id:'team',leadSessionId:'old',version:3};
+  const fresh={id:'team',leadSessionId:'new',version:4};
+  const context={
+    uuid:()=>'req-1',currentId:'old',currentTeam:team,staleRecreating:null,
+    teamRequest:async(path,options)=>{requests.push([path,options]);return {sessionId:'new',team:fresh};},
+    teamChat:{teams:[team,{id:'other'}],setTeams(rows){this.teams=rows;}},
+    renderTeamSidebarTeams:rows=>sidebar.push(rows.map(row=>row.leadSessionId||row.id)),
+    openTeamChat:async row=>{opened.push(row.leadSessionId);},
+    setChatStatus:(text,error)=>statuses.push([text,error]),
+  };
+  vm.runInNewContext('let staleRecreating=null;'+source.slice(start,end),context);
+  await context.recoverStaleTeamLead('old',team);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)),[['/api/teams/team/lead-context',{method:'POST',body:{id:'req-1',action:'recover',expectedSessionId:'old',version:3}}]]);
+  assert.deepEqual(opened,['new']);
+  assert.deepEqual(sidebar,[['other','new']]);
+  assert.deepEqual(statuses,[]);
+});

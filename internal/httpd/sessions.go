@@ -403,7 +403,7 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		if resolution.err != nil {
 			// 手机端打开会话全靠这条链路；409 本身不可见，不落日志排障只能靠猜。
 			log.Printf("会话打开失败: agent=%s thread=%s: %v", acpKind, threadID, resolution.err)
-			h.fail(http.StatusConflict, errorBody(acpSessionMessage(resolution.err)))
+			h.fail(http.StatusConflict, acpOpenFailureBody(acpKind, acpManager, threadID, acpManager.CwdFor(threadID), resolution.err))
 			return true
 		}
 	}
@@ -870,17 +870,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 	}
 	if err != nil {
 		log.Printf("会话打开失败: agent=%s thread=%s: %v", kind, threadID, err)
-		body := errorBody(acpSessionMessage(err))
-		if title, stale := manager.StaleCreated(threadID); stale {
-			// 从未发过消息的空聊天：Agent 没留转录，永远打不开；带上重建所需字段，
-			// 手机端据此移除旧记录并在同一目录新建聊天，而不是无限重试读取。
-			body = errorBody("这条空聊天从未发送过消息，Agent 没有保留记录，无法继续使用")
-			body.Set("code", "stale_empty_chat")
-			body.Set("agent", kind)
-			body.Set("cwd", cwd)
-			body.Set("title", title)
-		}
-		h.fail(http.StatusConflict, body)
+		h.fail(http.StatusConflict, acpOpenFailureBody(kind, manager, threadID, cwd, err))
 		return true
 	}
 	if session.ReadOnly() && write {
@@ -1805,4 +1795,21 @@ func isDigits(text string) bool {
 		}
 	}
 	return true
+}
+
+// acpOpenFailureBody 是 ACP 会话打开失败的 409 应答。从未发过消息的空聊天
+// （Agent 没留转录，永远打不开）带 stale_empty_chat 与重建所需字段：普通聊天
+// 由手机端在同一目录新建，团队主控由团队入口自动换新，而不是无限重试读取。
+// 两条打开链路（按归属解析 / 显式 agent 参数）共用，保证同一会话结论一致。
+func acpOpenFailureBody(kind string, manager *acpruntime.Manager, threadID, cwd string, err error) *jsoncompat.Object {
+	title, stale := manager.StaleCreated(threadID)
+	if !stale {
+		return errorBody(acpSessionMessage(err))
+	}
+	body := errorBody("这条空聊天从未发送过消息，Agent 没有保留记录，无法继续使用")
+	body.Set("code", "stale_empty_chat")
+	body.Set("agent", kind)
+	body.Set("cwd", cwd)
+	body.Set("title", title)
+	return body
 }
