@@ -8,6 +8,7 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,20 +134,54 @@ func Start(argv []string) (*Process, error) {
 
 const stderrTailBytes = 2048
 
-// drainTail reads reader to EOF and returns at most limit trailing bytes.
-func drainTail(reader io.Reader, limit int) string {
-	tail := make([]byte, 0, limit)
-	chunk := make([]byte, 4096)
-	for {
-		n, err := reader.Read(chunk)
-		tail = append(tail, chunk[:n]...)
-		if len(tail) > limit {
-			tail = append(tail[:0], tail[len(tail)-limit:]...)
-		}
-		if err != nil {
-			return strings.TrimSpace(string(tail))
+// stderrNoisePrefixes are diagnostic lines some adapters print for every
+// unrecognized SDK message (claude-agent-acp: "Unexpected case: {...}"). They
+// carry no failure signal and would crowd the real error out of the tail.
+var stderrNoisePrefixes = [][]byte{[]byte("Unexpected case:")}
+
+func isStderrNoise(line []byte) bool {
+	trimmed := bytes.TrimSpace(line)
+	for _, prefix := range stderrNoisePrefixes {
+		if bytes.HasPrefix(trimmed, prefix) {
+			return true
 		}
 	}
+	return false
+}
+
+// drainTail reads reader to EOF and returns at most limit trailing bytes,
+// dropping known noise lines (only their count is kept) so the tail keeps the
+// actual failure output. Over-long lines are classified by their first chunk.
+func drainTail(reader io.Reader, limit int) string {
+	buffered := bufio.NewReaderSize(reader, 4096)
+	tail := make([]byte, 0, limit)
+	skipped := 0
+	partial, noise := false, false
+	for {
+		chunk, err := buffered.ReadSlice('\n')
+		if !partial {
+			noise = isStderrNoise(chunk)
+		}
+		partial = err == bufio.ErrBufferFull
+		if noise {
+			if !partial && len(chunk) > 0 {
+				skipped++
+			}
+		} else {
+			tail = append(tail, chunk...)
+			if len(tail) > limit {
+				tail = append(tail[:0], tail[len(tail)-limit:]...)
+			}
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			break
+		}
+	}
+	output := strings.TrimSpace(string(tail))
+	if skipped > 0 {
+		output = strings.TrimSpace(output + fmt.Sprintf("\n（已省略 %d 行 Unexpected case 诊断输出）", skipped))
+	}
+	return output
 }
 
 // StartSocket connects to an external ACP host. The host owns the agent
