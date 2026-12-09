@@ -91,7 +91,7 @@ function teamUUID(){
   if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
   return Date.now().toString(16)+'-'+Math.random().toString(16).slice(2)+'-'+Math.random().toString(16).slice(2,10);
 }
-const TEAM_RUN_STATUS_LABELS={created:'已受理',dispatching:'执行中',collecting:'收集结果中',reducing:'收口中',completed:'执行结束',waiting_input:'等待处理',paused:'已暂停',failed:'执行失败',cancelled:'已取消',stopped:'已停止',outcome_unknown:'执行结果待核查'};
+const TEAM_RUN_STATUS_LABELS={created:'已受理',planning:'规划中',dispatching:'执行中',collecting:'收集结果中',reducing:'收口中',completed:'执行结束',waiting_input:'等待处理',paused:'已暂停',failed:'执行失败',cancelled:'已取消',stopped:'已停止',outcome_unknown:'执行结果待核查'};
 const TEAM_TASK_STATUS_LABELS={planned:'已规划',ready:'就绪',dispatching:'派发中',running:'运行中',completed:'已完成',failed:'已失败',cancelled:'已取消',outcome_unknown:'结果未知',stopped:'已停止',update_pending:'等待原任务中断'};
 const TEAM_TERMINAL_RUN_STATUSES=new Set(['completed','failed','cancelled','stopped','outcome_unknown']);
 /* 闭环契约（docs/team-dashboard-design.md §4）：Run 状态分组与轻量摘要派生。
@@ -1135,7 +1135,7 @@ class TeamsPanel{
       }
     }
     current.sort((a,b)=>b.at-a.at);historical.sort((a,b)=>b.at-a.at);
-    const stages=[['open',t('待处理')],['in_progress',t('处理中')],['waiting',t('等待处理')],['resolved',t('已解决')],['closed',t('已关闭')]].filter(([id])=>this.filter==='all'||this.filter===id);
+    const stages=[['open',t('待开始')],['in_progress',t('处理中')],['waiting',t('等待处理')],['resolved',t('已解决')],['closed',t('已关闭')]].filter(([id])=>this.filter==='all'||this.filter===id);
     const visibleCurrent=current.filter(({issue})=>this.filter==='all'||(issue.status||'waiting')===this.filter);
     for(const [status,label] of stages){
       const matching=visibleCurrent.filter(({issue})=>(issue.status||'waiting')===status);
@@ -1168,7 +1168,7 @@ class TeamsPanel{
     return section;
   }
   renderIssueRow(team,issue){
-    const t=BridgeI18n.t,labels={open:t('待处理'),in_progress:t('处理中'),waiting:t('等待处理'),resolved:t('已解决'),closed:t('已关闭')};
+    const t=BridgeI18n.t,labels={open:t('待开始'),in_progress:t('处理中'),waiting:t('等待处理'),resolved:t('已解决'),closed:t('已关闭')};
     const details=this.node('details',undefined,'team-issue-row');
     details.dataset.issueId=issue.id;
     const summary=this.node('summary',undefined,'team-issue-summary');

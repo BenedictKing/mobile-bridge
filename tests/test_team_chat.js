@@ -190,7 +190,7 @@ test('team settings edits capability profiles with per-agent model catalogs and 
   assert.match(text(find(settings.body,'team-member-catalog-error')[0]),/探测失败/);
   const [leadEffort]=find(settings.body,'team-member-effort');
   assert.deepEqual(leadEffort.children.map(option=>option.value),['','low','high'],'强度取所选模型声明的档位');
-  const [leadSave]=find(settings.body,'team-member-save-profile');
+  const [leadSave]=find(settings.body,'team-member-save');
   assert.equal(leadSave.disabled,true);
   leadModel.value='k3';leadModel.onchange();
   const [leadNote]=find(settings.body,'team-member-note');leadNote.value='  难题调试 ';leadNote.oninput();
@@ -199,7 +199,48 @@ test('team settings edits capability profiles with per-agent model catalogs and 
   leadSave.onclick();await flush();
   assert.deepEqual(patches,[{version:2,model:'k3',note:'难题调试',maxSessions:4}]);
   assert.equal(settings.team.members[0].model,'k3');
-  assert.equal(find(settings.body,'team-member-save-profile')[0].disabled,true,'保存后回到服务端真值');
+  assert.equal(find(settings.body,'team-member-save')[0].disabled,true,'保存后回到服务端真值');
+});
+
+test('team settings saves tag and profile drafts of one member in a single patch',async()=>{
+  const team={...teams[0],version:2,members:teams[0].members.map(member=>({...member,tags:[]}))};
+  const patches=[];
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/teams/team-1/members/dev'&&options.method==='PATCH'){
+      patches.push(options.body);
+      return{...team,version:3,members:team.members.map(member=>member.id==='dev'?{...member,...options.body}:member)};
+    }
+    if(options.method)throw new Error('unexpected request '+path);
+    return{models:[]};
+  }});
+  await settings.open(team);
+  const input=find(settings.body,'team-member-tags')[1].children.find(node=>node.tag==='input');
+  input.value='便宜 ';input.oninput();
+  const [,devNote]=find(settings.body,'team-member-note');devNote.value='适合查找';devNote.oninput();
+  const save=find(settings.body,'team-member-save');
+  assert.equal(save.length,2,'每个成员只有一个保存按钮');
+  assert.equal(save[1].disabled,false);
+  save[1].onclick();await flush();
+  assert.deepEqual(patches,[{version:2,tags:['便宜'],note:'适合查找'}],'标签和能力档一次提交，不会只存一半');
+  assert.deepEqual(find(settings.body,'team-member-save').map(button=>button.disabled),[true,true]);
+});
+
+test('team settings keeps an ineligible current lead visible and shows an empty unlimited cap',async()=>{
+  const team={...teams[0],version:2,members:teams[0].members.map(member=>member.id==='lead'?{...member,agentKind:'codex',maxSessions:0}:member)};
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(options.method)throw new Error('unexpected request '+path);
+    return{models:[]};
+  }});
+  await settings.open(team);
+  const lead=find(settings.body,'team-role-select')[0];
+  const current=lead.children.find(option=>option.value==='lead');
+  assert.ok(current,'历史 Codex 主控仍要出现在下拉框里，不能显示空白');
+  assert.equal(current.disabled,true);
+  assert.equal(lead.value,'lead');
+  const [cap]=find(settings.body,'team-member-max-sessions');
+  assert.equal(cap.value,'');assert.match(cap.placeholder,/不限/);
 });
 
 test('team settings rejects an out-of-range concurrency limit before sending',async()=>{
@@ -211,7 +252,7 @@ test('team settings rejects an out-of-range concurrency limit before sending',as
   }});
   await settings.open(team);
   const [cap]=find(settings.body,'team-member-max-sessions');cap.value='65';cap.oninput();
-  await settings.saveProfile('lead');
+  await settings.saveMember('lead');
   assert.match(settings.error,/0–64/);
 });
 
@@ -288,16 +329,16 @@ test('team settings renders capability tags as capsules removable before save',a
   await settings.open(team);
   const chipTexts=()=>find(settings.body,'team-tag-chip').map(chip=>chip.children[0].textContent);
   assert.deepEqual(chipTexts(),['前端','React']);
-  assert.deepEqual(find(settings.body,'team-member-save-tags').map(button=>button.disabled),[true,true]);
+  assert.deepEqual(find(settings.body,'team-member-save').map(button=>button.disabled),[true,true]);
   // 点 × 立即从界面摘下胶囊，但未保存不落库。
   find(settings.body,'team-tag-chip-remove')[0].onclick();
   assert.equal(patches.length,0);
   assert.deepEqual(chipTexts(),['React']);
-  assert.equal(find(settings.body,'team-member-save-tags')[1].disabled,false);
-  find(settings.body,'team-member-save-tags')[1].onclick();await flush();
+  assert.equal(find(settings.body,'team-member-save')[1].disabled,false);
+  find(settings.body,'team-member-save')[1].onclick();await flush();
   assert.deepEqual(patches,[{tags:['React'],version:2}]);
   assert.deepEqual(settings.team.members[1].tags,['React']);
-  assert.deepEqual(find(settings.body,'team-member-save-tags').map(button=>button.disabled),[true,true]);
+  assert.deepEqual(find(settings.body,'team-member-save').map(button=>button.disabled),[true,true]);
 });
 
 test('team settings offers capability presets and toggles read-only advisor',async()=>{
@@ -315,7 +356,7 @@ test('team settings offers capability presets and toggles read-only advisor',asy
   assert(!presets[1].children.some(chip=>chip.textContent.includes('代码审查')),'已有的预设不再重复提供');
   presets[1].children.find(chip=>chip.textContent.includes('后端/算法')).onclick();
   assert.deepEqual(find(settings.body,'team-tag-chip').map(chip=>chip.children[0].textContent),['代码审查','后端/算法']);
-  assert.equal(find(settings.body,'team-member-save-tags')[1].disabled,false);
+  assert.equal(find(settings.body,'team-member-save')[1].disabled,false);
   const toggles=find(settings.body,'team-member-advisor');
   assert.equal(toggles.length,1,'主控不提供顾问开关');
   const checkbox=toggles[0].children[0];checkbox.checked=true;checkbox.onchange();await flush();
@@ -339,7 +380,7 @@ test('team settings enables save only when typed or committed tags change the me
     throw new Error('unexpected request '+path);
   }});
   await settings.open(team);
-  const fields=find(settings.body,'team-member-tags'),save=find(settings.body,'team-member-save-tags');
+  const fields=find(settings.body,'team-member-tags'),save=find(settings.body,'team-member-save');
   const emptyInput=fields[0].children.find(node=>node.tag==='input');
   const input=fields[1].children.find(node=>node.tag==='input');
   assert.deepEqual(save.map(button=>button.disabled),[true,true]);
@@ -356,7 +397,7 @@ test('team settings enables save only when typed or committed tags change the me
   input.value='便宜';input.oninput();
   save[1].onclick();await flush();
   assert.deepEqual(patch,{tags:['前端','便宜'],version:2});
-  assert.deepEqual(find(settings.body,'team-member-save-tags').map(button=>button.disabled),[true,true]);
+  assert.deepEqual(find(settings.body,'team-member-save').map(button=>button.disabled),[true,true]);
 });
 
 test('team settings accepts spaces, commas, enter, and quoted multiword tags',async()=>{
@@ -388,7 +429,7 @@ test('team settings accepts spaces, commas, enter, and quoted multiword tags',as
   input.oninput();
   assert.deepEqual(chipTexts(),['前端','React','代码 评审','Claude Sonnet','Vue']);
   assert.equal(input.value,'"Solid Design"');
-  find(settings.body,'team-member-save-tags')[1].onclick();await flush();
+  find(settings.body,'team-member-save')[1].onclick();await flush();
   assert.deepEqual(patch,{tags:['前端','React','代码 评审','Claude Sonnet','Vue','Solid Design'],version:2});
   assert.deepEqual(settings.team.members[1].tags,['前端','React','代码 评审','Claude Sonnet','Vue','Solid Design']);
 });
@@ -408,7 +449,7 @@ test('space-delimited tag entry creates capsules without splitting IME compositi
   const chipTexts=()=>find(settings.body,'team-tag-chip').map(chip=>chip.children[0].textContent);
   const field=find(settings.body,'team-member-tags')[1];
   const input=field.children.find(node=>node.tag==='input');
-  const save=find(settings.body,'team-member-save-tags')[1];
+  const save=find(settings.body,'team-member-save')[1];
   input.value='便宜 稳定 灵活 ';input.oninput();
   assert.deepEqual(chipTexts(),['前端','便宜','稳定','灵活']);
   assert.equal(input.value,'');
@@ -1058,7 +1099,7 @@ test('lead profile sync failure shows the server warning and retries the same se
     await settings.open(team);
     const [leadModel]=find(settings.body,'team-member-model');
     leadModel.value='k2';leadModel.onchange();
-    await settings.saveProfile('lead');
+    await settings.saveMember('lead');
     assert.equal(settings.error,'','同步失败不是保存失败');
     assert.match(text(find(settings.body,'team-settings-warning')[0]),/未同步.*k2.*重试同步/);
     assert.deepEqual(notices,[],'带告警时不报「已更新」');

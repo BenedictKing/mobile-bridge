@@ -458,7 +458,7 @@ class TeamCanvasController{
     return rows;
   }
   statusLabel(issue){
-    const business={open:'待处理',in_progress:'处理中',waiting:'等待处理',resolved:'已解决',closed:'已关闭'};
+    const business={open:'待开始',in_progress:'处理中',waiting:'等待处理',resolved:'已解决',closed:'已关闭'};
     if(business[issue.status]){
       if(issue.status==='waiting'){
         if(issue.executionStatus==='outcome_unknown')return this.t('执行结果待核查');
@@ -518,7 +518,7 @@ class TeamCanvasController{
   renderBoard(){
     const scroll=this.boardRoot.scrollTop;
     this.boardRoot.replaceChildren();
-    const stages=[['open','待处理'],['in_progress','处理中'],['waiting','等待处理'],['resolved','已解决'],['closed','已关闭']];
+    const stages=[['open','待开始'],['in_progress','处理中'],['waiting','等待处理'],['resolved','已解决'],['closed','已关闭']];
     const columns=new Map(stages.map(([id,label])=>[id,{label,items:[]}]));
     const current=this.issues.filter(issue=>!issue.historical),historical=this.issues.filter(issue=>issue.historical);
     for(const issue of current){const stage=columns.has(issue.status)?issue.status:'waiting';columns.get(stage).items.push(issue);}
