@@ -380,3 +380,52 @@ func TestRunHasUnfinishedExecutionExcludesOrchestration(t *testing.T) {
 		t.Fatal("实现任务在途必须算未完成执行")
 	}
 }
+
+// ---- 审查格式修复沿用审查工作线（docs/team-member-profiles-design.md §3）----
+
+// TestReviewRepairInheritsReviewThread 非 workflow 的审查格式修复同样沿用审查
+// 任务的工作线（同一会话里就是它上一轮的审查输出）；工作区随工作线一起沿用。
+func TestReviewRepairInheritsReviewThread(t *testing.T) {
+	team := testTeam()
+	run := reviewRepairRunFixture()
+	// 审查任务尚未派发过（没有显式工作线）：按其默认工作线沿用。
+	repair, ok := buildReviewRepairTask(run, team, "review")
+	if !ok || repair.ExecutionThreadID != executionThreadIDForTask(&run.Tasks[2]) || repair.ExecutionThreadID == "" {
+		t.Fatalf("修复任务应沿用审查任务的工作线，实际 %+v", repair.ExecutionThreadID)
+	}
+	// 已派发到独立工作区会话的审查：修复沿用同一条工作线与同一个工作区。
+	run.Tasks[2].ExecutionThreadID = "th_rev_review"
+	run.Tasks[2].WorkspaceMode, run.Tasks[2].WorkspaceID = WorkspaceIsolatedWorktree, "wt-1"
+	repair, ok = buildReviewRepairTask(run, team, "review")
+	if !ok || repair.ExecutionThreadID != "th_rev_review" || repair.WorkspaceMode != WorkspaceIsolatedWorktree || repair.WorkspaceID != "wt-1" {
+		t.Fatalf("修复任务应沿用审查的工作线与工作区: %+v", repair)
+	}
+}
+
+// TestReviewRepairDispatchesToReviewSession 集成面：审查回复缺裁决标记时追加的
+// 修复任务派进审查任务的会话（不另开会话），工作线随 task_planned 事实可重建。
+func TestReviewRepairDispatchesToReviewSession(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := h.createRun(t, ModeSingle, []PlanTaskInput{{ID: "review", MemberID: "rev", Prompt: "检查实现并补测试", WriteLock: TaskWriteLockNone}})
+	first := h.waitForTaskSession(t, run.ID, "review", "审查派发")
+	h.completeSubmission("s-rev", first.submissionID, first.text, "逐项看过了，没什么问题。")
+	second := h.waitForTaskSession(t, run.ID, "revfix-review-1", "修复任务派发")
+	if second.threadID != first.threadID {
+		t.Fatalf("修复任务应派进审查任务的会话 %s，实际 %s", first.threadID, second.threadID)
+	}
+	if !strings.Contains(second.text, "逐项看过了，没什么问题。") {
+		t.Fatalf("修复任务应带上一轮审查输出:\n%s", second.text)
+	}
+	events, err := h.journal.Replay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := &Run{ID: run.ID, TeamID: h.team.ID}
+	for _, event := range events {
+		applyJournalEventToRun(rebuilt, event)
+	}
+	threadID := h.taskOf(run.ID, "review").ExecutionThreadID
+	if repair := findTaskIn(rebuilt, "revfix-review-1"); repair == nil || repair.ExecutionThreadID != threadID {
+		t.Fatalf("journal 重建应恢复修复任务的工作线 %q: %+v", threadID, repair)
+	}
+}

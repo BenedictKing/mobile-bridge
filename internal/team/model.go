@@ -292,6 +292,12 @@ type ExecutionThread struct {
 	ExecutionContext  string `json:"executionContext,omitempty"`
 	AgentKind         string `json:"agentKind,omitempty"`
 	ProviderSessionID string `json:"providerSessionId"`
+	// DeliveredSessionID 是确实收到过本工作线 prompt 的会话（task_running 事实
+	// 落账时记录，随 journal 重放恢复）。绑定（ProviderSessionID）只说明重派
+	// 会发到哪个会话：首派记账后队列发送失败、停靠后 resume、或崩溃在记账与
+	// 入队之间时，绑定已在而会话里什么都没有——重派是否补交接包以本字段
+	// 为准，不以绑定为准。空 = 该会话尚未收到过本工作线的 prompt。
+	DeliveredSessionID string `json:"deliveredSessionId,omitempty"`
 	// ProfileSettings 记录绑定会话使用的能力档设置。nil 表示历史绑定未记录，
 	// 不同于明确使用 Agent 默认模型和强度。
 	ProfileSettings *executionProfileSettings `json:"profileSettings,omitempty"`
@@ -1131,6 +1137,11 @@ func (t *ExecutionThread) jsonObject() *jsoncompat.Object {
 		object.Set("agentKind", t.AgentKind)
 	}
 	object.Set("providerSessionId", t.ProviderSessionID)
+	// DeliveredSessionID（送达标记）必须落盘：漏 Set 会让重启后的工作线退回
+	// 「已绑定但从未送达」，在途任务的重派白白重发一遍交接包。
+	if t.DeliveredSessionID != "" {
+		object.Set("deliveredSessionId", t.DeliveredSessionID)
+	}
 	if t.ProfileSettings != nil {
 		object.Set("profileSettings", goValue(t.ProfileSettings))
 	}

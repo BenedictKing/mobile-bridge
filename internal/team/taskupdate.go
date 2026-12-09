@@ -61,6 +61,17 @@ func sameTaskUpdate(task *Task, targetTaskID, strategy, text string) bool {
 	return task != nil && task.UpdateOf == targetTaskID && task.UpdateStrategy == strategy && task.Prompt == text
 }
 
+// taskUpdateThread 返回更新任务沿用的工作线（docs/team-member-profiles-design.md
+// §3「追问等沿用来源任务的工作线」）：更新总是由原任务同一能力档承接，同一会话
+// 里已有原任务的提示与进展——中断更新取代原任务后，Agent 正是靠这段上下文
+// 知道被中断前做到了哪里。侦察任务不沿用（侦察会话只做导航，不承接后续）。
+func taskUpdateThread(target *Task) string {
+	if target == nil || IsScoutTask(target) {
+		return ""
+	}
+	return executionThreadIDForTask(target)
+}
+
 func taskUpdateEventPayload(task *Task) map[string]any {
 	return map[string]any{
 		"taskId": task.ID, "memberId": task.MemberID,
@@ -70,6 +81,8 @@ func taskUpdateEventPayload(task *Task) map[string]any {
 		"writeLock":        task.WriteLock, "updateId": task.UpdateID,
 		"updateOf": task.UpdateOf, "updateStrategy": task.UpdateStrategy,
 		"updateStatus": task.UpdateStatus,
+		// 更新沿用原任务的工作线：随事实落账，journal 重建不退回新工作线。
+		"executionThreadId": task.ExecutionThreadID,
 	}
 }
 
@@ -151,7 +164,7 @@ func (s *Service) UpdateTask(teamID, runID, targetTaskID, opID, strategy, text s
 			Ordinal: len(fresh.Tasks), DependsOn: []string{targetTaskID},
 			WriteLock: target.WriteLock, WorkspaceMode: target.WorkspaceMode,
 			WorkspaceID: target.WorkspaceID, BaseRevision: target.BaseRevision,
-			ExecutionContext: target.ExecutionContext,
+			ExecutionContext: target.ExecutionContext, ExecutionThreadID: taskUpdateThread(target),
 			InstructionsHead: InstructionsHead(text), UpdateID: opID,
 			UpdateOf: targetTaskID, UpdateStrategy: strategy,
 		}

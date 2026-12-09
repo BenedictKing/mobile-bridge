@@ -156,6 +156,12 @@ func (s *Service) decideContinuity(decision sessionContinuity, candidate continu
 	if err != nil || session == nil {
 		return newSession("上一轮执行会话无法打开")
 	}
+	// Resolve 可能刚把会话打开（重启后未加载）：打开前 Cwd 查不到而跳过的比对
+	// 在这里复查——工作目录不同的旧会话里 Agent 会在别的目录干活，写锁却按
+	// 任务目录记。打开后仍查不到目录时无从比对，维持原判。
+	if sessionCwd := s.resolver.Cwd(sessionID); sessionCwd != "" && filepath.Clean(sessionCwd) != filepath.Clean(cwd) {
+		return newSession("上一轮执行会话的工作目录已变化")
+	}
 	snapshot := session.Snapshot()
 	lastTurn, running := snapshotLastTurn(snapshot)
 	if running {
@@ -261,6 +267,20 @@ func (s *Service) claimHeldLocked(sessionID, runID, threadID string) bool {
 		return false
 	}
 	return true
+}
+
+// releaseSessionClaim 归还本 Run 这条线程对会话的认领：认领后最终没有把任务
+// 发到该会话（续用的旧会话打不开而被换新）时调用，否则其它 Run 要等本 Run
+// 结束才能续用它。只归还属于自己的认领，空会话 ID 不做任何事。
+func (s *Service) releaseSessionClaim(sessionID, runID, threadID string) {
+	if sessionID == "" {
+		return
+	}
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	if claim, ok := s.sessionClaims[sessionID]; ok && claim == [2]string{runID, threadID} {
+		delete(s.sessionClaims, sessionID)
+	}
 }
 
 // snapshotLastTurn 返回快照最后一个回合的开始时间与是否仍在进行。

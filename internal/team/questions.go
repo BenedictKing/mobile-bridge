@@ -60,6 +60,14 @@ const (
 	questionWithdrawStale        = "stale"
 )
 
+// stale 撤回的来源（question_withdrawn payload.staleSource）：card_gone 是 watcher
+// 观察到会话卡已消失，respond_expired 是回答投递时 Respond 报过期。旧事件没有
+// 该键，回放只认 reason。
+const (
+	questionStaleCardGone       = "card_gone"
+	questionStaleRespondExpired = "respond_expired"
+)
+
 var (
 	// ErrQuestionNotOpen 表示问题已回答或已撤回——答案只允许消费一次
 	//（§5.4），撤回后 decision 同样拒绝。HTTP 侧映射 409。
@@ -313,13 +321,17 @@ func questionOptions(params *jsoncompat.Object) []QuestionOption {
 // inProgress 时调用——成员单活动任务保证 requests 归属本任务；不持 state.mu）：
 // 对快照顶层的未见条目逐个登记（普通权限卡经 permissionReady 门控）；已登记
 // 但会话侧卡片已消失（用户在成员会话直接处理、Jev 晚一步放行）的开放问题
-// 撤回（reason=stale），避免团队界面残留无法处理的确认入口。
+// 撤回（reason=stale，staleSource=card_gone），避免团队界面残留无法处理的
+// 确认入口。回答投递中的问题例外：卡是随 Respond 送达消失的，记账马上跟上。
 func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snapshot *jsoncompat.Object) {
 	requests, _ := snapshot.MustGet("requests").(*jsoncompat.Array)
 	live := map[string]bool{}
 	now := time.Now()
 	capped := 0
-	defer func() { state.setCappedQuestions(dispatch.taskID, capped) }()
+	defer func() {
+		state.setCappedQuestions(dispatch.taskID, capped)
+		state.forgetCappedQuestions(live)
+	}()
 	if requests != nil {
 		for _, item := range requests.Items {
 			entry, ok := item.(*jsoncompat.Object)
@@ -353,6 +365,11 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 			}
 			if s.registerQuestion(state, state.runID, dispatch.taskID, questionID, request) {
 				capped++
+				// 同一问题只在首次被挡时留一条日志：watcher 每轮都来，不设防会刷屏。
+				if state.noteCappedQuestion(questionID) {
+					log.Printf("team run %s 任务 %s 的未决问题已达上限 %d，新问题 %s 不再登记（可在原会话直接回答）",
+						state.runID, dispatch.taskID, maxOpenQuestionsPerTask, questionID)
+				}
 			}
 		}
 	}
@@ -360,11 +377,62 @@ func (s *Service) observeQuestions(state *runState, dispatch *taskDispatch, snap
 	if run := s.store.Run(state.runID); run != nil {
 		for i := range run.PendingQuestions {
 			question := &run.PendingQuestions[i]
-			if question.TaskID == dispatch.taskID && question.Status == QuestionStatusOpen && !live[question.QuestionID] {
-				s.withdrawQuestionStale(state.runID, question.QuestionID)
+			// 回答投递中的问题让路：卡是随 Respond 送达消失的，记账马上就跟上。
+			if question.TaskID == dispatch.taskID && question.Status == QuestionStatusOpen && !live[question.QuestionID] &&
+				!state.answerInFlight(question.QuestionID) {
+				s.withdrawQuestionStale(state.runID, question.QuestionID, questionStaleCardGone)
 			}
 		}
 	}
+}
+
+// noteCappedQuestion 记录一个因上限被挡的问题，只在首次被挡时返回 true
+// （日志去重；卡片消失后由 forgetCappedQuestions 清除）。
+func (state *runState) noteCappedQuestion(questionID string) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.cappedLogged == nil {
+		state.cappedLogged = map[string]bool{}
+	}
+	if state.cappedLogged[questionID] {
+		return false
+	}
+	state.cappedLogged[questionID] = true
+	return true
+}
+
+// forgetCappedQuestions 清理已不在会话侧的被挡问题日志记账。
+func (state *runState) forgetCappedQuestions(live map[string]bool) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for questionID := range state.cappedLogged {
+		if !live[questionID] {
+			delete(state.cappedLogged, questionID)
+		}
+	}
+}
+
+// beginAnswer / endAnswer 标记回答投递的开始与结束（见 runState.answeringQuestions），
+// answerInFlight 供 watcher 的过期撤回让路。
+func (state *runState) beginAnswer(questionID string) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.answeringQuestions == nil {
+		state.answeringQuestions = map[string]bool{}
+	}
+	state.answeringQuestions[questionID] = true
+}
+
+func (state *runState) endAnswer(questionID string) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	delete(state.answeringQuestions, questionID)
+}
+
+func (state *runState) answerInFlight(questionID string) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.answeringQuestions[questionID]
 }
 
 // questionFirstSeen 返回权限卡首次被观察到的时刻（宽限期起点，进程内记账；
@@ -395,9 +463,10 @@ func (state *runState) forgetQuestionsSeen(live map[string]bool) {
 
 // registerQuestion 单批 commitRun 登记一个问题（§5.4）：question_opened 事件
 // （幂等键预扫描防重）+ 快照 append（Status=open、Version=登记时 Run 快照版本）。
-// 同 Task 未决达 maxOpenQuestionsPerTask 不登记、留日志；任务保持 running、Run
-// 不强制 waiting_input（独立分支继续）；返回 true 表示因上限未登记（调用方据此
-// 统计成员会话里还有多少请求没进团队界面）。
+// 同 Task 未决达 maxOpenQuestionsPerTask 不登记（日志由调用方按问题去重后打印，
+// 见 observeQuestions）；任务保持 running、Run 不强制 waiting_input（独立分支
+// 继续）；返回 true 表示因上限未登记（调用方据此统计成员会话里还有多少请求
+// 没进团队界面）。
 func (s *Service) registerQuestion(state *runState, runID, taskID, questionID string, request memberRequest) bool {
 	kind, summary, detail, options := request.kind, request.summary, request.detail, request.options
 	state.mu.Lock()
@@ -463,11 +532,7 @@ func (s *Service) registerQuestion(state *runState, runID, taskID, questionID st
 		log.Printf("team run %s 问题 %s 登记记账失败（watcher 继续观察重试）: %v", runID, questionID, err)
 		return false
 	}
-	if capped {
-		log.Printf("team run %s 任务 %s 的未决问题已达上限 %d，新问题 %s 不再登记（可在原会话直接回答）",
-			runID, taskID, maxOpenQuestionsPerTask, questionID)
-	}
-	return capped
+	return capped // 被挡的日志由调用方按问题去重后打印（observeQuestions）
 }
 
 // setCappedQuestions 记录 taskID 本轮观察中因上限未登记的请求数（0 即清除）。
@@ -552,10 +617,12 @@ func withdrawRunQuestions(run *Run, reason, source string) []*Event {
 	return events
 }
 
-// withdrawQuestionStale 撤回因会话卡消失而过期的问题（AnswerQuestion 的
-// Respond 报过期后的收口）：question_withdrawn（reason=stale）与快照置 withdrawn
-// 单批落账；问题已被并发回答/撤回时 no-op（first-wins）。
-func (s *Service) withdrawQuestionStale(runID, questionID string) {
+// withdrawQuestionStale 撤回因会话卡消失而过期的问题：watcher 观察到卡不在
+// 会话（staleSource=card_gone），或 AnswerQuestion 的 Respond 报过期
+// （staleSource=respond_expired）。question_withdrawn（reason=stale，带
+// staleSource 便于事后排查）与快照置 withdrawn 单批落账；问题已被并发回答/
+// 撤回时 no-op（first-wins）。
+func (s *Service) withdrawQuestionStale(runID, questionID, staleSource string) {
 	state := s.stateFor(runID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -569,9 +636,10 @@ func (s *Service) withdrawQuestionStale(runID, questionID string) {
 		}
 		question.Status = QuestionStatusWithdrawn
 		return []*Event{newEvent(runID, EventQuestionWithdrawn, "user", map[string]any{
-			"questionId": questionID,
-			"taskId":     question.TaskID,
-			"reason":     questionWithdrawStale,
+			"questionId":  questionID,
+			"taskId":      question.TaskID,
+			"reason":      questionWithdrawStale,
+			"staleSource": staleSource,
 		})}, true
 	})
 	if err != nil {
@@ -625,6 +693,9 @@ func (s *Service) questionMember(run *Run, question *PendingQuestion) *TeamMembe
 //
 // 并发形态（forward.go 的锁形）：Resolve/Respond 是锁外慢 I/O；记账段短暂
 // 持有 state.mu 并在锁内复查新鲜快照（Cancel/终局可能在投递期间撤回问题）。
+// 投递期间问题记入「回答投递中」（runState.answeringQuestions）：卡随 Respond
+// 送达即从会话消失，watcher 这段时间不得按过期撤回，否则答案已送达却记成
+// withdrawn 并向用户返回 409。
 func (s *Service) AnswerQuestion(runID, questionID string, version uint64, decisionID string, response *jsoncompat.Object) (*PendingQuestion, bool, error) {
 	if _, err := uuid.Parse(decisionID); err != nil {
 		return nil, false, errors.New("决策标识无效：必须是 UUID")
@@ -673,12 +744,18 @@ func (s *Service) AnswerQuestion(runID, questionID string, version uint64, decis
 	if question.Kind == QuestionKindSession {
 		return nil, false, fmt.Errorf("%w: 该请求需要在成员会话里处理", ErrQuestionInvalidResponse)
 	}
+	// 投递中标记（直到下面的记账结束才清除）：Respond 送达的瞬间卡就从会话
+	// 消失，watcher 这时看到「卡不在 + 问题仍 open」会按过期撤回，答案已送达
+	// 却记成 withdrawn、用户拿到 409。observeQuestions 对投递中的问题让路。
+	state := s.stateFor(runID)
+	state.beginAnswer(questionID)
+	defer state.endAnswer(questionID)
 	if err := s.respondAgent(session, RequestIDOf(questionID), codexDecisionResponse(question.Method, response)); err != nil {
 		expired, invalid := classifyRespondError(err)
 		switch {
 		case expired:
 			// 卡已消失（在别处被回答/回合结束清理/会话回收）：登记随之撤回。
-			s.withdrawQuestionStale(runID, questionID)
+			s.withdrawQuestionStale(runID, questionID, questionStaleRespondExpired)
 			return nil, false, ErrQuestionExpired
 		case invalid:
 			return nil, false, fmt.Errorf("%w: %v", ErrQuestionInvalidResponse, err)
@@ -686,7 +763,6 @@ func (s *Service) AnswerQuestion(runID, questionID string, version uint64, decis
 		return nil, false, fmt.Errorf("回答投递失败（问题保持待回答）: %w", err)
 	}
 	// ④ 记账（state.mu；入锁后复查新鲜快照）。
-	state := s.stateFor(runID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	resolved := (*PendingQuestion)(nil)

@@ -1123,6 +1123,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			if lock := payloadString(event.Payload, "writeLock"); lock != "" {
 				task.WriteLock = lock
 			}
+			// 修复沿用审查任务的工作线与工作区（旧事件不带这些键时保持空）。
+			task.WorkspaceID = payloadString(event.Payload, "workspaceId")
+			task.WorkspaceMode = payloadString(event.Payload, "workspaceMode")
 		}
 		// 修复任务（actfix-*）的 task_planned 携带 round 增载（§5.1 修复
 		// 回路随轮次推进）；携带 actionKey 的是执行流落地动作的凭据
@@ -1162,6 +1165,9 @@ func applyJournalEventToRun(run *Run, event *Event) {
 		}
 	case EventTaskRunning:
 		task.Status = TaskRunning
+		// 送达标记随 task_running 事实重建（旧事件同样带 sessionId）：与运行期
+		// markRunning 写入的快照口径一致，重派是否补交接包不因重建而改变。
+		markThreadPromptDelivered(run, task, payloadString(event.Payload, "sessionId"))
 	case EventTaskCompleted, EventTaskFailed:
 		task.Status = TaskCompleted
 		if event.Type == EventTaskFailed {
@@ -1241,6 +1247,11 @@ func applyTaskUpdateFields(task *Task, event *Event) {
 	task.Prompt = payloadString(event.Payload, "prompt")
 	task.DependsOn = payloadStrings(event.Payload, "dependsOn")
 	task.WriteLock = payloadString(event.Payload, "writeLock")
+	// 更新沿用原任务的工作线：中断意图（task_update_intent）与激活后的
+	// task_planned 都带 executionThreadId，重建不得把更新退回新工作线。
+	if threadID := payloadString(event.Payload, "executionThreadId"); threadID != "" {
+		task.ExecutionThreadID = threadID
+	}
 }
 
 // payloadInt 读取载荷里的整数字段（journal 解码保持 json.Number 字面量）。

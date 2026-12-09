@@ -58,6 +58,36 @@ func executionThreadIDForTask(task *Task) string {
 	return "th_" + task.MemberID + "_" + task.ID
 }
 
+// promptDelivered 报告 sessionID 是否确实收到过本工作线的 prompt（见
+// ExecutionThread.DeliveredSessionID）。
+func (t *ExecutionThread) promptDelivered(sessionID string) bool {
+	return t != nil && sessionID != "" && t.DeliveredSessionID == sessionID
+}
+
+// threadPromptDelivered 报告任务的工作线在 sessionID 上是否已有本工作线的
+// 上下文：会话收到过本工作线的 prompt 才算，仅有绑定不算。
+func threadPromptDelivered(run *Run, task *Task, sessionID string) bool {
+	thread := findThreadIn(run, executionThreadIDForTask(task))
+	return thread != nil && thread.ProviderSessionID == sessionID && thread.promptDelivered(sessionID)
+}
+
+// markThreadPromptDelivered 在 task_running 事实落账时记下工作线的送达会话。
+// watcher 的 markRunning、journal 重放（store.go）与重启对账的 accepted→
+// running 三处共用，快照与重建口径一致。sessionID 为空时回退任务的派发会话。
+func markThreadPromptDelivered(run *Run, task *Task, sessionID string) {
+	if run == nil || task == nil {
+		return
+	}
+	if sessionID == "" {
+		sessionID = task.DispatchSessionID
+	}
+	thread := findThreadIn(run, executionThreadIDForTask(task))
+	if thread == nil || sessionID == "" {
+		return
+	}
+	thread.DeliveredSessionID = sessionID
+}
+
 // isLeadControlTask 报告任务是否在 Lead 控制会话（Team.LeadSessionID）中执行。
 func isLeadControlTask(task *Task) bool {
 	return task != nil && task.ExecutionContext == ExecutionContextLeadControl

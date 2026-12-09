@@ -2,6 +2,7 @@ package team
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -270,5 +271,97 @@ func TestRecoverRunParksPendingInterruptUpdate(t *testing.T) {
 	fresh := h.store.Run(run.ID)
 	if update := findTaskIn(fresh, "update-"+opID); update.UpdateStatus != TaskUpdateOutcomeUnknown || fresh.Status != RunWaitingInput {
 		t.Fatalf("重启遗留的中断意图应停靠为结果未知: %+v / %s", update, fresh.Status)
+	}
+}
+
+// ---- 更新沿用原任务的工作线（docs/team-member-profiles-design.md §3）----
+
+// TestTaskUpdateInheritsTargetThread 排队更新与中断更新都沿用原任务的工作线：
+// 更新由原任务同一能力档承接，同一会话里已有原任务的提示与进展；事实随
+// task_planned / task_update_intent 落 journal，重建后不丢。
+func TestTaskUpdateInheritsTargetThread(t *testing.T) {
+	for _, strategy := range []string{"enqueue", "interrupt"} {
+		t.Run(strategy, func(t *testing.T) {
+			h := newActionsExecHarness(t)
+			run := taskUpdateRunFixture(TaskRunning)
+			run.Tasks[0].ExecutionThreadID = "th_dev_target"
+			run.Tasks[0].DispatchSessionID = "s-dev"
+			run.Threads = []ExecutionThread{{ID: "th_dev_target", MemberID: "dev", ProviderSessionID: "s-dev", SourceTaskID: "target"}}
+			run.Tasks[0].SubmissionID = uuid.NewString()
+			saveTaskUpdateRun(t, h, run)
+			if _, _, err := h.queue.Enqueue("s-dev", run.Tasks[0].SubmissionID, "原任务"); err != nil {
+				t.Fatal(err)
+			}
+			if strategy == "interrupt" {
+				// 仍在队列：撤销即确认停止，不需要会话侧取消。
+				h.service.interruptAgentTurn = func(session Session, sentText string, _ TeamSubmission) error {
+					t.Fatal("队列任务已确认撤销，不应再取消会话")
+					return nil
+				}
+			}
+			result, err := h.service.UpdateTask(h.team.ID, run.ID, "target", uuid.NewString(), strategy, "更新说明", run.Version)
+			if err != nil {
+				t.Fatalf("更新应受理: %v", err)
+			}
+			update := findTaskIn(h.store.Run(run.ID), result.Task.ID)
+			if update.ExecutionThreadID != "th_dev_target" {
+				t.Fatalf("更新应沿用原任务的工作线 th_dev_target，实际 %q", update.ExecutionThreadID)
+			}
+			events, err := h.journal.Replay()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rebuilt := &Run{ID: run.ID, TeamID: h.team.ID}
+			for _, event := range events {
+				applyJournalEventToRun(rebuilt, event)
+			}
+			if got := findTaskIn(rebuilt, result.Task.ID).ExecutionThreadID; got != "th_dev_target" {
+				t.Fatalf("journal 重建应恢复更新任务的工作线，实际 %q", got)
+			}
+		})
+	}
+}
+
+// TestTaskUpdateDispatchesToTargetSession 集成面：排队更新在原任务完成后派进
+// 原任务的会话（不是另开一条工作线），并带原任务结果。
+func TestTaskUpdateDispatchesToTargetSession(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := h.createRun(t, ModeSingle, []PlanTaskInput{{ID: "dev1", MemberID: "dev", Prompt: "实现接口", WriteLock: TaskWriteLockNone}})
+	first := h.waitForTaskSession(t, run.ID, "dev1", "原任务派发")
+	opID := uuid.NewString()
+	result, err := h.service.UpdateTask(h.team.ID, run.ID, "dev1", opID, "enqueue", "补充验收条件", h.store.Run(run.ID).Version)
+	if err != nil {
+		t.Fatalf("排队更新应受理: %v", err)
+	}
+	h.completeSubmission("s-dev", first.submissionID, first.text, "接口已实现。")
+	second := h.waitForTaskSession(t, run.ID, result.Task.ID, "更新任务派发")
+	if second.threadID != first.threadID {
+		t.Fatalf("更新应派进原任务的会话 %s，实际 %s", first.threadID, second.threadID)
+	}
+	if !strings.Contains(second.text, "接口已实现。") {
+		t.Fatalf("排队更新应带原任务结果:\n%s", second.text)
+	}
+	update := h.taskOf(run.ID, result.Task.ID)
+	if update.ExecutionThreadID != h.taskOf(run.ID, "dev1").ExecutionThreadID {
+		t.Fatalf("更新与原任务应同属一条工作线: %q vs %q", update.ExecutionThreadID, h.taskOf(run.ID, "dev1").ExecutionThreadID)
+	}
+}
+
+// TestTaskUpdateInterruptDispatchesToTargetSession 集成面：中断更新取代原任务
+// 后派进原任务的会话——Agent 在同一会话里看得到被中断任务的提示与进展。
+func TestTaskUpdateInterruptDispatchesToTargetSession(t *testing.T) {
+	h := newDispatchHarness(t)
+	run := h.createRun(t, ModeSingle, []PlanTaskInput{{ID: "dev1", MemberID: "dev", Prompt: "实现接口", WriteLock: TaskWriteLockNone}})
+	first := h.waitForTaskSession(t, run.ID, "dev1", "原任务派发")
+	result, err := h.service.UpdateTask(h.team.ID, run.ID, "dev1", uuid.NewString(), "interrupt", "改变实现方向", h.store.Run(run.ID).Version)
+	if err != nil || result.Status != TaskUpdateAccepted {
+		t.Fatalf("中断更新应受理: %+v err=%v", result, err)
+	}
+	second := h.waitForTaskSession(t, run.ID, result.Task.ID, "更新任务派发")
+	if second.threadID != first.threadID {
+		t.Fatalf("中断更新应派进被中断任务的会话 %s，实际 %s", first.threadID, second.threadID)
+	}
+	if findTaskIn(h.store.Run(run.ID), "dev1").Status != TaskStopped {
+		t.Fatalf("原任务应已停止: %+v", findTaskIn(h.store.Run(run.ID), "dev1"))
 	}
 }

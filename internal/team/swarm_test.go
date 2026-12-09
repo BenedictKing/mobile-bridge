@@ -685,6 +685,11 @@ func TestSwarmReviewFormatRepairStaysWithCandidateContext(t *testing.T) {
 	if formatRepair.DispatchSessionID == "s-rev" || h.resolver.Cwd(formatRepair.DispatchSessionID) != a.Directory {
 		t.Fatal("审查格式修复必须保留原候选的独立上下文，不能派回成员聊天")
 	}
+	// Swarm 的格式修复有意新开会话并内联上轮输出：不沿用审查任务的工作线
+	//（普通审查的 revfix 修复才沿用，见 TestReviewRepairInheritsReviewThread）。
+	if formatRepair.ExecutionThreadID != "th-"+formatRepair.ID || formatRepair.ExecutionThreadID == review.ExecutionThreadID {
+		t.Fatalf("Swarm 格式修复应使用自己的工作线，实际 %q（审查 %q）", formatRepair.ExecutionThreadID, review.ExecutionThreadID)
+	}
 	fresh := h.store.Run(run.ID)
 	for _, finding := range fresh.Swarm.Findings {
 		if finding.RepairTaskID != "" {

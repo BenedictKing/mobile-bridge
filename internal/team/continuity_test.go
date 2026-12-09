@@ -2,6 +2,7 @@ package team
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -270,4 +271,68 @@ func continuityDispatchPayload(t *testing.T, h *dispatchHarness, taskID string) 
 	}
 	t.Fatalf("没有找到 %s 的派发事件", taskID)
 	return nil
+}
+
+// lazyCwdResolver 模拟重启后的会话解析：会话打开前查不到工作目录（Cwd 返回
+// 空串——live 句柄与 list 缓存都没有），Resolve 打开后才查得到。
+type lazyCwdResolver struct {
+	SessionResolver
+	mu     sync.Mutex
+	opened map[string]bool
+}
+
+func (r *lazyCwdResolver) Resolve(threadID string) (bool, Session, error) {
+	known, session, err := r.SessionResolver.Resolve(threadID)
+	if session != nil {
+		r.mu.Lock()
+		r.opened[threadID] = true
+		r.mu.Unlock()
+	}
+	return known, session, err
+}
+
+func (r *lazyCwdResolver) Cwd(threadID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.opened[threadID] {
+		return ""
+	}
+	return r.SessionResolver.Cwd(threadID)
+}
+
+// TestContinuityRechecksCwdAfterOpeningSession 旧会话的工作目录在打开前查不到
+// 时，打开后必须复查：目录已不同的旧会话不得续用（Agent 会在另一个目录里
+// 干活，写锁却按任务目录记）；目录一致的照常续用。
+func TestContinuityRechecksCwdAfterOpeningSession(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		oldCwd   string
+		wantOld  bool
+		wantText string
+	}{
+		{"打开后得知目录不同", "/tmp/另一个项目", false, teamHandoffHeader},
+		{"打开后目录一致", "", true, teamResumeHeader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, prior := continuityFixture(t, 5*time.Minute, 40000, 200000, false)
+			if tc.oldCwd != "" {
+				h.resolver.setCwd(continuityOldSession, tc.oldCwd)
+			}
+			h.service.resolver = &lazyCwdResolver{SessionResolver: h.resolver, opened: map[string]bool{}}
+			run, entry, sessionID := runContinuation(t, h, prior)
+			if resumed := sessionID == continuityOldSession; resumed != tc.wantOld {
+				t.Fatalf("续用旧会话=%v，期望 %v（会话 %s）", resumed, tc.wantOld, sessionID)
+			}
+			if !strings.Contains(entry.text, tc.wantText) {
+				t.Fatalf("派发文本应含 %q:\n%s", tc.wantText, entry.text)
+			}
+			if tc.wantOld {
+				return
+			}
+			payload := continuityDispatchPayload(t, h, continuityExecutionTask(run).ID)
+			if !strings.Contains(payloadString(payload, "continuityReason"), "工作目录已变化") {
+				t.Fatalf("应因工作目录变化而新建会话: %+v", payload)
+			}
+		})
+	}
 }

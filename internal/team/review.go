@@ -325,9 +325,14 @@ func buildReviewRepairTask(run *Run, team *Team, reviewTaskID string) (Task, boo
 	if task.MemberID == team.LeadID {
 		task.ExecutionContext = ExecutionContextLeadRun
 	}
-	if review.WorkflowID != "" {
-		task.WorkflowID, task.ExecutionThreadID = review.WorkflowID, review.ExecutionThreadID
-		task.WorkspaceID, task.WorkspaceMode = review.WorkspaceID, review.WorkspaceMode
+	// 沿用审查任务的工作线（docs/team-member-profiles-design.md §3「评审修复沿用
+	// 来源任务的工作线」）：修复仍是这位评审成员承接，同一会话里就是它上一轮
+	// 的审查输出；workflow 与工作区随工作线一起带上。Swarm 候选的格式修复
+	//（swfmt，swarm_runner.go）有意新开会话并内联上轮输出，不在此列。
+	task.WorkflowID, task.ExecutionThreadID = review.WorkflowID, executionThreadIDForTask(review)
+	task.WorkspaceID = review.WorkspaceID
+	if review.WorkspaceMode != "" {
+		task.WorkspaceMode = review.WorkspaceMode
 	}
 	task.InputHash = InputHashFor(&task, PolicyDigest(team.Policy), "")
 	return task, true

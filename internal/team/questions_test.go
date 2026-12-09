@@ -6,15 +6,19 @@ package team
 // 过期拒绝、decisionID 幂等 duplicate、答案只消费一次、Respond 错误三分支
 //（哨兵过期→撤回+409；选项无效/格式不正确→400 问题仍 open）、任务终态与
 // Cancel 同批撤回、超时豁免（taskTimeoutExpired 重臂、expireRun 跳过）、
-// journal 三事件重建与 JSON 账本往返、注册与 Cancel 并发（-race）。全部直驱
+// journal 三事件重建与 JSON 账本往返、注册与 Cancel 并发（-race）、回答投递
+// 与 watcher 过期撤回的竞态（Respond 卡住制造窗口）、上限日志去重、过期撤回
+// 来源可区分。全部直驱
 //（不启动循环/watcher goroutine），状态机正确性不靠固定 sleep 判定（§13.1）；
 // Respond 经 respondAgent 注入缝观测（手工构造的 Session 成功回应会在
 // signalLocked 关闭 nil 通道 panic——cancelAgentTurn 同因）。runner 集成面在
 // integration-tests-3。
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1068,5 +1072,169 @@ func TestAnswerCodexApprovalSendsDecision(t *testing.T) {
 	}
 	if h.respond.count() != 1 {
 		t.Fatalf("session 类请求不得投递: %d", h.respond.count())
+	}
+}
+
+// ---- 回答投递与过期撤回的竞态 ----
+
+// TestAnswerInFlightIsNotWithdrawnAsStale 回答投递期间会话卡先消失（Respond
+// 送达即撤卡），记账还没落：watcher 这时观察到卡不在会话，不得按过期撤回——
+// 否则答案已送达，用户却收到 409、状态记成 withdrawn。用可控的 Respond 卡住
+// 投递窗口，确定性复现（HTTP 用例里约 1/20 的 TestTeamPhase3 竞态）。
+func TestAnswerInFlightIsNotWithdrawnAsStale(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	state := h.saveQuestionRun(t, run)
+	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
+	h.service.observeQuestions(state, dispatch, questionSnapshot(questionCard("req-1", "选哪个方案？")))
+	question := findQuestionIn(h.store.Run("run-q"), "dev1:req-1")
+	cardGone := questionSnapshot(turnInProgress("任务派发全文")) // 卡已随 Respond 送达而消失
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.service.respondAgent = func(session Session, requestID string, response *jsoncompat.Object) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	type outcome struct {
+		question *PendingQuestion
+		err      error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		answered, _, err := h.service.AnswerQuestion("run-q", question.QuestionID, question.Version, uuid.NewString(), optionResponse("opt-1"))
+		done <- outcome{answered, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("回答没有进入投递")
+	}
+	// 投递窗口内 watcher 连续观察：卡不在会话、问题仍 open，不得撤回。
+	for i := 0; i < 3; i++ {
+		h.service.observeQuestions(state, dispatch, cardGone)
+		if fresh := findQuestionIn(h.store.Run("run-q"), question.QuestionID); fresh.Status != QuestionStatusOpen {
+			t.Fatalf("回答投递中不得按过期撤回（答案已送达）: %+v", fresh)
+		}
+	}
+	close(release)
+	result := <-done
+	if result.err != nil || result.question == nil || result.question.Status != QuestionStatusAnswered {
+		t.Fatalf("答案已送达应记 answered 而不是 409: %+v err=%v", result.question, result.err)
+	}
+	if withdrawn := h.eventsOf(t, EventQuestionWithdrawn); len(withdrawn) != 0 {
+		t.Fatalf("投递窗口内不应有过期撤回事实: %+v", withdrawn)
+	}
+	if resolved := h.eventsOf(t, EventQuestionResolved); len(resolved) != 1 {
+		t.Fatalf("应恰有一条回答事实: %+v", resolved)
+	}
+	// 投递结束后卡不在会话侧：问题已是 answered 终态，观察不再改写。
+	h.service.observeQuestions(state, dispatch, cardGone)
+	if fresh := findQuestionIn(h.store.Run("run-q"), question.QuestionID); fresh.Status != QuestionStatusAnswered {
+		t.Fatalf("answered 不得被改写: %+v", fresh)
+	}
+}
+
+// 投递以未分类错误失败（问题保持 open 可重试）后，「投递中」标记必须清除：
+// 之后 watcher 看到卡已消失照常按过期撤回。
+func TestAnswerFailureClearsInFlightMark(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	run.PendingQuestions = []PendingQuestion{openQuestionOf("dev1", "req-1", 1)}
+	state := h.saveQuestionRun(t, run)
+	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
+	h.respond.results = []error{errors.New("Agent 进程已退出；操作结果未知")}
+	if _, _, err := h.service.AnswerQuestion("run-q", "dev1:req-1", 1, uuid.NewString(), optionResponse("opt-1")); err == nil {
+		t.Fatal("未分类错误应原样上抛")
+	}
+	h.service.observeQuestions(state, dispatch, questionSnapshot(turnInProgress("任务派发全文")))
+	if fresh := findQuestionIn(h.store.Run("run-q"), "dev1:req-1"); fresh.Status != QuestionStatusWithdrawn {
+		t.Fatalf("投递已结束且卡已消失应照常撤回: %+v", fresh)
+	}
+}
+
+// ---- 上限日志去重 ----
+
+// TestCappedQuestionLogsOnce 同一问题因上限被挡只在首次打一条日志（原先每轮
+// 观察都打，刷屏）；卡片消失后再出现才再打。
+func TestCappedQuestionLogsOnce(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	run.PendingQuestions = []PendingQuestion{
+		openQuestionOf("dev1", "req-1", 1),
+		openQuestionOf("dev1", "req-2", 1),
+		openQuestionOf("dev1", "req-3", 1),
+	}
+	state := h.saveQuestionRun(t, run)
+	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
+	withFourth := questionSnapshot(questionCard("req-1", "一？"), questionCardOnly("req-2", "二？"),
+		questionCardOnly("req-3", "三？"), questionCardOnly("req-4", "第四个问题？"))
+	withoutFourth := questionSnapshot(questionCard("req-1", "一？"), questionCardOnly("req-2", "二？"),
+		questionCardOnly("req-3", "三？"))
+
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	t.Cleanup(func() {
+		log.SetOutput(previous)
+		log.SetFlags(flags)
+	})
+	cappedLines := func() int { return strings.Count(logs.String(), "dev1:req-4 不再登记") }
+	for i := 0; i < 5; i++ {
+		h.service.observeQuestions(state, dispatch, withFourth)
+	}
+	if cappedLines() != 1 {
+		t.Fatalf("同一问题被挡应只打一次日志，实际 %d:\n%s", cappedLines(), logs.String())
+	}
+	// 卡片从会话侧消失后再出现：视为新的一次被挡，再打一次。
+	h.service.observeQuestions(state, dispatch, withoutFourth)
+	h.service.observeQuestions(state, dispatch, withFourth)
+	if cappedLines() != 2 {
+		t.Fatalf("卡片消失后再被挡应再打一次，实际 %d:\n%s", cappedLines(), logs.String())
+	}
+}
+
+// ---- 过期撤回的来源 ----
+
+// TestStaleQuestionWithdrawDistinguishesSource stale 撤回事件带 staleSource：
+// watcher 发现卡消失是 card_gone，回答投递报过期是 respond_expired；旧事件
+// 没有该键，回放仍按 reason 置 withdrawn。
+func TestStaleQuestionWithdrawDistinguishesSource(t *testing.T) {
+	h := newQuestionsHarness(t)
+	run := questionRunFixture()
+	state := h.saveQuestionRun(t, run)
+	dispatch := &taskDispatch{taskID: "dev1", sessionID: "s-dev"}
+	h.service.observeQuestions(state, dispatch, questionSnapshot(questionCard("req-1", "选哪个方案？")))
+	h.service.observeQuestions(state, dispatch, questionSnapshot(turnInProgress("任务派发全文")))
+	watcher := h.eventsOf(t, EventQuestionWithdrawn)
+	if len(watcher) != 1 || payloadString(watcher[0].Payload, "reason") != questionWithdrawStale ||
+		payloadString(watcher[0].Payload, "staleSource") != questionStaleCardGone {
+		t.Fatalf("watcher 发现卡消失的撤回应标明来源: %+v", watcher)
+	}
+
+	// 回答投递报过期：同样 reason=stale，来源是回答投递。
+	run = h.store.Run("run-q")
+	run.PendingQuestions = append(run.PendingQuestions, openQuestionOf("dev1", "req-2", 2))
+	if err := h.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	h.respond.results = []error{acpruntime.ErrRequestExpired}
+	if _, _, err := h.service.AnswerQuestion("run-q", "dev1:req-2", 2, uuid.NewString(), optionResponse("opt-1")); !errors.Is(err, ErrQuestionExpired) {
+		t.Fatalf("过期应 409 ErrQuestionExpired，实际 %v", err)
+	}
+	respond := h.eventsOf(t, EventQuestionWithdrawn)
+	if len(respond) != 2 || payloadString(respond[1].Payload, "reason") != questionWithdrawStale ||
+		payloadString(respond[1].Payload, "staleSource") != questionStaleRespondExpired {
+		t.Fatalf("回答投递报过期的撤回应标明来源: %+v", respond)
+	}
+
+	// 旧事件（无 staleSource）回放兼容。
+	rebuilt := &Run{ID: "run-legacy", TeamID: "team-1", Status: RunDispatching,
+		PendingQuestions: []PendingQuestion{openQuestionOf("dev1", "req-9", 1)}}
+	applyJournalEventToRun(rebuilt, &Event{RunID: rebuilt.ID, Type: EventQuestionWithdrawn, Payload: map[string]any{
+		"questionId": "dev1:req-9", "taskId": "dev1", "reason": questionWithdrawStale,
+	}})
+	if rebuilt.PendingQuestions[0].Status != QuestionStatusWithdrawn {
+		t.Fatalf("旧事件回放应照常置 withdrawn: %+v", rebuilt.PendingQuestions[0])
 	}
 }

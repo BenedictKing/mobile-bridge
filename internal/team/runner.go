@@ -315,6 +315,13 @@ type runState struct {
 	// cappedQuestions 是各任务因未决上限未登记的成员请求数（taskID → 数量，
 	// mu 保护；questions.go observeQuestions 每轮重算）。
 	cappedQuestions map[string]int
+	// cappedLogged 是因上限被挡并已留过日志的问题（questionID → true，mu
+	// 保护）：同一问题只在首次被挡时打日志，卡片从会话侧消失后清除。
+	cappedLogged map[string]bool
+	// answeringQuestions 是回答投递中的问题（questionID → true，mu 保护）：
+	// Respond 送达的瞬间会话卡就消失，而回答记账还在后面——这期间 watcher
+	// 观察到卡不在不得按过期撤回（questions.go AnswerQuestion / observeQuestions）。
+	answeringQuestions map[string]bool
 	// gateLaunched 标记验证闸门 goroutine 在飞（§6.4.1，mu 保护）：RunReducing
 	// 分支据此避免重复启动闸门；settleVerifyGateLocked 收尾（含记账失败）
 	// 复位，resume 复验经 fold 拦截重新启动。
@@ -1871,18 +1878,36 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 		threadID := executionThreadIDForTask(task)
 		sessionKey = runID + "/" + threadID
-		if bound := findThreadIn(run, threadID); bound != nil && bound.ProviderSessionID != "" {
-			providerSessionID = bound.ProviderSessionID // 重派/同工作线后续任务沿用会话
+		bound := findThreadIn(run, threadID)
+		if bound != nil && bound.ProviderSessionID == "" {
+			bound = nil // 没有会话的绑定按未绑定处理
+		}
+		if bound != nil && bound.promptDelivered(bound.ProviderSessionID) {
+			providerSessionID = bound.ProviderSessionID // 会话已有本工作线上下文：重派/同工作线后续任务沿用
 			break
 		}
+		// 绑定不等于送达：首派已记账但会话从未收到 prompt（入队失败后的受限
+		// 重试、停靠后 resume、崩溃在记账与入队之间）时，按首派重新规划连续性
+		// ——续用简报、迁移转录随交接包重新给到。
 		// 会话连续性（continuity.go）：本 Run 首派先找上一轮同能力档的会话，按其
 		// 状态决定续用、迁移或新建；新建会话去做写任务时先侦察（scout.go）。
 		continuity = s.planSessionContinuity(team, run, task, member, executionCwd, time.Now())
 		if scout := s.scoutCandidate(team, run, task, continuity); scout != nil && s.insertScoutTask(state, run, task, scout) {
 			return
 		}
-		if continuity.resumed() {
+		if continuity.resumed() && (bound == nil || continuity.SessionID == bound.ProviderSessionID) {
 			providerSessionID = continuity.SessionID
+			break
+		}
+		if bound != nil {
+			// 工作线已选定会话（只是 prompt 还没送到）：沿用绑定，不另建也不换
+			// 会话。重新规划若转向续用别的会话则不采用，归还对那边的认领；迁移
+			// 来源恰是绑定会话时（它自己是续用来的旧会话）不给自己注入转录。
+			s.releaseSessionClaim(continuity.SessionID, run.ID, threadID)
+			providerSessionID = bound.ProviderSessionID
+			if continuity.resumed() || continuity.SessionID == providerSessionID {
+				continuity = sessionContinuity{}
+			}
 			break
 		}
 		var err error
@@ -1902,12 +1927,13 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			return
 		}
 		// 工作线会话被后端清理：换一个新会话（键带上旧会话 ID，幂等且不与旧
-		// 会话冲突），冷启动交接包由下方 coldSession 判定补发。
+		// 会话冲突），冷启动交接包由下方冷启动判定补发。
 		replacement, err := s.ExecutionSessions.EnsureExecutionSession(teamID, sessionKey+"#"+providerSessionID, member, executionCwd)
 		if err != nil {
 			s.failDispatch(state, runID, taskID, fmt.Sprintf("工作线会话已失效且无法新建：%v", err))
 			return
 		}
+		s.releaseSessionClaim(providerSessionID, run.ID, executionThreadIDForTask(task)) // 打不开的续用会话不再占用认领
 		providerSessionID, continuity = replacement, sessionContinuity{}
 		_, session, resolveErr = s.resolver.Resolve(providerSessionID)
 	}
@@ -1998,14 +2024,16 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 			}
 		}
 	}
-	// 冷启动会话（新建或换新的工作线会话）补交接包：线程已绑定同一
-	// 会话说明不是首派，不重复注入；审查/顾问保持独立判断，不接收前情结论。
+	// 冷启动会话（新建、换新，或绑定过但从未收到本工作线 prompt 的工作线会话）
+	// 补交接包：会话确实收到过本工作线的 prompt 才算热，绑定同一会话不算
+	// （首派记账后入队失败、停靠后 resume、崩溃在记账与入队之间都会留下
+	// 「已绑定未送达」）。审查/顾问保持独立判断，不接收前情结论。
 	// 续用旧会话只补增量简报；迁移在交接包后附旧会话的压缩转录。
 	handoff := ""
+	sessionHasContext := threadPromptDelivered(run, task, providerSessionID)
 	coldSession := false
 	if !leadControl && artifact == nil {
-		thread := findThreadIn(run, executionThreadIDForTask(task))
-		coldSession = thread == nil || thread.ProviderSessionID != providerSessionID
+		coldSession = !sessionHasContext
 	}
 	switch {
 	case continuity.resumed():
@@ -2013,9 +2041,9 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	case coldSession && !IsReviewTask(team, task) && !IsAdvisorTask(team, task):
 		handoff = BuildHandoffPack(run, task, s.handoffSource(run)) + buildMigratedContext(continuity)
 	}
-	// 侦察结果（已校验）随主任务首派冻结；重派时会话已收到过，不再附带。
+	// 侦察结果（已校验）随主任务首派冻结；会话已收到过才不再附带。
 	scoutBrief := scoutBriefing{}
-	if task.ScoutTaskID != "" && task.DispatchSessionID == "" {
+	if task.ScoutTaskID != "" && !sessionHasContext {
 		scoutBrief = renderScoutPack(findTaskIn(run, task.ScoutTaskID), cwd)
 		handoff += scoutBrief.text
 	}
@@ -2996,12 +3024,16 @@ func (s *Service) completeTask(state *runState, runID, taskID string, result *Ta
 				return events, true
 			}
 			fresh.Tasks = append(fresh.Tasks, repair)
+			// 工作线与工作区随事实落账：修复沿用审查任务的工作线，journal 重建
+			// 不得把它退回新工作线。
 			planned := newEvent(fresh.ID, EventTaskPlanned, "watcher", map[string]any{
 				"taskId": repair.ID, "memberId": repair.MemberID,
 				"instructionsHead": repair.InstructionsHead, "prompt": repair.Prompt,
 				"dependsOn": repair.DependsOn, "writeLock": repair.WriteLock,
-				"executionContext": repair.ExecutionContext,
-				"review":           true, "reviewRepairFor": taskID,
+				"executionContext":  repair.ExecutionContext,
+				"executionThreadId": repair.ExecutionThreadID,
+				"workspaceId":       repair.WorkspaceID, "workspaceMode": repair.WorkspaceMode,
+				"review": true, "reviewRepairFor": taskID,
 			})
 			planned.IdempotencyKey = reviewRepairPlannedKey(fresh.TeamID, fresh.ID, repair.ID)
 			addWorkflowTaskPayload(planned.Payload, &repair)
@@ -3859,6 +3891,9 @@ func (s *Service) markRunning(state *runState, runID, taskID, sessionID, turnID 
 			return nil, false
 		}
 		task.Status = TaskRunning
+		// 回合在会话里可见 = 会话确实收到了本工作线的 prompt：记下送达会话，
+		// 之后同工作线的重派不再补交接包（store.go 的 task_running 重建同口径）。
+		markThreadPromptDelivered(fresh, task, sessionID)
 		return []*Event{newEvent(runID, EventTaskRunning, "watcher", map[string]any{
 			"taskId":    taskID,
 			"sessionId": sessionID,
@@ -4682,6 +4717,12 @@ func applyTransitions(run *Run, transitions []Transition, source string) ([]*Eve
 						applyTaskRetryAssignment(task, *transition.Retry)
 					}
 					break
+				}
+				if transition.Status == TaskRunning {
+					// 重启对账的 accepted→running：账本已受理即会话收到过 prompt，
+					// 与 watcher 的 markRunning 同口径记下送达会话（这条迁移不落
+					// journal 事件，快照先行；幂等重入同样补记）。
+					markThreadPromptDelivered(run, task, "")
 				}
 				// 幂等重试保护：目标状态已精确应用则跳过。注意不能按
 				// 「当前已终态」拦截——PlanResume 的未决 unknown→stopped 与
