@@ -266,6 +266,11 @@ func TestExecutionThreadReusedAcrossTasksOfSameMember(t *testing.T) {
 // 血缘——任务的线程归属与线程绑定双载体不漂移。
 func TestExecutionThreadSurvivesSnapshotAndJournalRebuild(t *testing.T) {
 	h := newDispatchHarness(t)
+	dev := memberOf(h.team, "dev")
+	dev.Model, dev.Effort = "test-model", "high"
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
 	run := h.createBroadcastRun(t, RunCollectAll, []string{"lead", "dev"})
 	h.waitForSubmission(t, "s-lead", "draft-lead")
 	h.waitForSubmission(t, "s-dev", "draft-dev")
@@ -324,6 +329,11 @@ func TestExecutionThreadSurvivesSnapshotAndJournalRebuild(t *testing.T) {
 	thread := findThreadByMember(fromJournal, "dev")
 	if thread == nil || thread.ProviderSessionID != "s-dev" || thread.SourceTaskID == "" {
 		t.Fatalf("重建的 dev 线程不符: %+v", thread)
+	}
+	for _, restored := range []*Run{persisted, fromJournal} {
+		if got := findThreadByMember(restored, "dev").ProfileSettings; got == nil || *got != *dev.executionSettings() {
+			t.Fatalf("重载后未保留工作线的模型和强度: %+v", got)
+		}
 	}
 	for _, task := range fromJournal.Tasks {
 		if task.ExecutionThreadID != executionThreadIDForTask(&task) {

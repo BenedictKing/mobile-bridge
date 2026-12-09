@@ -246,12 +246,10 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 			events := []*Event{event}
 			if findThreadIn(run, threadID) == nil {
 				now := time.Now()
-				run.Threads = append(run.Threads, ExecutionThread{ID: threadID, MemberID: member.ID,
-					AgentKind: member.AgentKind, ProviderSessionID: targetSessionID, CreatedAt: now, UpdatedAt: now})
-				events = append(events, newEvent(run.ID, EventThreadBound, "runner", map[string]any{
-					"threadId": threadID, "memberId": member.ID,
-					"providerSessionId": targetSessionID, "agentKind": member.AgentKind,
-				}))
+				bound := ExecutionThread{ID: threadID, MemberID: member.ID, AgentKind: member.AgentKind,
+					ProviderSessionID: targetSessionID, ProfileSettings: member.executionSettings(), CreatedAt: now, UpdatedAt: now}
+				run.Threads = append(run.Threads, bound)
+				events = append(events, bound.bindingEvent(run.ID))
 			}
 			return events, true
 		}); err != nil {

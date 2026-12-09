@@ -51,10 +51,11 @@ type Team struct { …; LeadSessionID string }   // 唯一保留的长期会话�
 ## 4. 会话生命周期与续用
 
 1. **派发前选会话**（统一入口，取代 `member.SessionID` 回退链）：
-   - 工作线已绑定会话 → 重派沿用；
+   - 工作线已绑定会话 → 同档重派沿用；失败分诊换成员则清除任务的旧绑定，下一次派发选择新成员的工作线；
    - 本 Run 内同档有空闲会话、且它做过本任务的依赖 → 续用（任务内续用，最热）；
-   - 跨 Run：沿事项 / 修订链找同档、同工作目录、已空闲的会话，按现有 `decideContinuity` 规则（30 分钟热、5 万 tokens、60% 占用）续用或迁移；
+   - 跨 Run：沿事项 / 修订链找同档、同工作目录、已空闲且绑定时记录的模型与强度都匹配的会话，按现有 `decideContinuity` 规则（30 分钟热、5 万 tokens、60% 占用）续用或迁移；
    - 否则新建：交接包 + 写任务先侦察。
+   - 会话设置随工作线绑定和 journal 保存；旧记录缺少设置时仍可恢复既有绑定，但不参与跨 Run 续用。交接包与增量简报过滤同批无依赖任务的各项任务记录。
 2. **建会话**：`EnsureExecutionSession(team, threadKey, profile, cwd)`，键改为 `team:run:thread`；建好后按能力档 `UpdateSettings(model, effort)`，Codex 走 `Codex.UpdateSettings`。设置失败 → 派发失败并给出“模型不可用”原因，不静默降级。
 3. **会话失效**（被清理 / 进程退出且无法 load）：工作线换新会话 + 交接包，不再有“成员会话恢复”。
 4. **空闲回收**：沿用 `SweepIdle(5min)` 关进程（会话本身仍可 load）；Run 结束后的会话保留给续用，不删除。
@@ -87,9 +88,10 @@ type Team struct { …; LeadSessionID string }   // 唯一保留的长期会话�
 
 ## 7. Lead 规划与派发规则
 
-- **成员表**改为能力档表：`id / Agent / 模型 / 强度 / 角色 / 标签 / 能力说明 / 当前在途数 / 上限`，并明确：
+- **成员表**列出 `id / Agent / 模型 / 强度 / 角色 / 标签 / 能力说明`，并明确：
   - “同一能力档可同时承担多个任务，每个任务独立会话；相互独立的子任务应并行派出”；
   - “按能力说明和标签选档：查找、批量机械改动用便宜档，架构判断、疑难调试用强档”。
+- **名额快照**随可委派的 Lead 回合落盘，包含显式计划的失败分诊。所有档都不单独限额时仍列出在途数，以及有上限时的网关总用量。
 - **委派动作不变**（`delegate member=<profile>`），去掉“成员已有运行中任务”的拒绝；超出上限的任务排队，由调度器在名额空出后派发。
 - **单 Run 任务数上限** `maxTasksPerRun` 默认从 12 提到 40，以容纳 20 路并行 + 返工。
 - **转发 / 追问**（`forward.go`）：目标成员 → 来源任务的工作线（有）或新工作线，不再写 `member.SessionID`。
@@ -101,7 +103,7 @@ type Team struct { …; LeadSessionID string }   // 唯一保留的长期会话�
 - **删除**：成员会话相关的一切（换绑已删、`available` 改为“Agent 未安装 / 未登录”状态、移除确认里的“会话保留”文案）。
 - **团队聊天身份**：`teamForSession`、`openTeamChat`、派发选择器、侧栏团队行全部改用 `team.leadSessionId`。
 - **会话入口**：任务卡 / 实时面板“打开会话”继续用 `task.result.sessionId → dispatchSessionId → thread.providerSessionId`，去掉 `member.sessionId` 兜底。
-- **主聊天列表**过滤团队工作线会话；团队页增加“本 Run 会话”计数（在途 / 上限）。
+- **主聊天列表**过滤团队工作线会话；团队页的“本 Run 会话”计数（在途 / 上限）使用调度的并行上限，Swarm 还受冻结策略和硬上限约束。
 - 演示站 `site/demo-product` 同步。
 
 ## 9. 删除清单

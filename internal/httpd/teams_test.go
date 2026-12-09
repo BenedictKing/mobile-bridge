@@ -1417,16 +1417,21 @@ func TestTeamsWatcherInterruptedTurnNotCompleted(t *testing.T) {
 	env := newTeamTestEnv(t, "accepted", true)
 	teamID, _ := env.createTeam(t)
 	const taskPrompt = "hold 观察中断"
-	// autoPlan Lead 的 sentText 含任务级简报。用生产构造函数取得同一全文，
-	// 先制造运行中 turn，再创建 Run，避免 watcher 与回合创建的时序竞争。
-	teamRow := env.store.Team(teamID)
-	sentText := team.BuildLeadBriefing(teamRow, &team.Run{AutoPlan: true},
-		&team.Task{ID: "lead", MemberID: "lead"}, teamRow.Policy) + "[Assigned task]\n" + taskPrompt
+	runID := env.createRun(t, teamID, `{"goal":"`+taskPrompt+`","mode":"single"}`)
+	// 模拟队列交给 Agent 的回合，使用已落账的派发全文（包括实时名额），不重算。
+	var sentText string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		sentText = env.store.Run(runID).Tasks[0].SentText
+		if sentText != "" {
+			break
+		}
+	}
+	if sentText == "" {
+		t.Fatal("没有收到 Lead 派发文本")
+	}
 	if err := env.session.PromptWithBlocks(sentText, nil, 60*time.Second); err != nil {
 		t.Fatalf("制造运行中 turn 失败: %v", err)
 	}
-	runID := env.createRun(t, teamID, `{"goal":"`+taskPrompt+`","mode":"single"}`)
-	env.waitForRunStatus(t, teamID, runID, "dispatching")
 	// 用户在原会话手动停止（与 run 取消无关的中断）：watcher 应把任务归
 	// stopped（绝不记 completed），Run fold 为 stopped。
 	if err := env.session.Cancel(); err != nil {

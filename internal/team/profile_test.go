@@ -260,8 +260,8 @@ func TestLeadBriefingListsCapabilityProfiles(t *testing.T) {
 // TestRunSessionsCountsWorkLinesAndInFlight：已开会话按工作线去重、不含 Lead
 // 控制会话；在途只在非终态 Run 中计数；上限取 maxParallelTasks。
 func TestRunSessionsCountsWorkLinesAndInFlight(t *testing.T) {
-	policy := DefaultPolicy()
-	policy.MaxParallelTasks = 12
+	team := testTeam()
+	team.Policy.MaxParallelTasks = 12
 	run := &Run{ID: "r", Status: RunDispatching,
 		Threads: []ExecutionThread{
 			{ID: "th_lead_control", ExecutionContext: ExecutionContextLeadControl, ProviderSessionID: "control"},
@@ -272,11 +272,11 @@ func TestRunSessionsCountsWorkLinesAndInFlight(t *testing.T) {
 		},
 		Tasks: []Task{{ID: "a", Status: TaskRunning}, {ID: "b", Status: TaskDispatching}, {ID: "c", Status: TaskCompleted}, {ID: "d", Status: TaskPlanned}},
 	}
-	if got := RunSessions(run, policy); got != (RunSessionUsage{Opened: 2, InFlight: 2, Limit: 12}) {
+	if got := RunSessions(run, team); got != (RunSessionUsage{Opened: 2, InFlight: 2, Limit: 12}) {
 		t.Fatalf("运行中用量不对: %+v", got)
 	}
 	run.Status = RunFailed
-	if got := RunSessions(run, policy); got.InFlight != 0 || got.Opened != 2 {
+	if got := RunSessions(run, team); got.InFlight != 0 || got.Opened != 2 {
 		t.Fatalf("终态 Run 不应再计在途: %+v", got)
 	}
 }
@@ -306,9 +306,6 @@ func TestStoreLiveTaskCountSkipsTerminalRuns(t *testing.T) {
 func TestBuildCapacityBriefingShowsFreeSlots(t *testing.T) {
 	team := testTeam()
 	team.Members = append(team.Members, TeamMember{ID: "scout", AgentKind: "codex", Role: RoleScout, Enabled: true, MaxSessions: 2})
-	if got := BuildCapacityBriefing(team, map[string]int{"dev": 3}, 3, 24); got != "" {
-		t.Fatalf("没有设上限的档时不应输出名额快照:\n%s", got)
-	}
 	for i := range team.Members {
 		switch team.Members[i].ID {
 		case "dev":

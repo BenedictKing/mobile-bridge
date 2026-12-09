@@ -1121,14 +1121,13 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 
 // BuildCapacityBriefing 渲染 Lead 控制回合派发时刻的能力档名额快照：inFlight
 // 为各能力档的团队级在途数（口径同 sessionQuotaGate），live/liveLimit 为网关
-// 所有团队的在途数与上限（liveLimit 0 = 不限）。没有任何列出的档设置上限时
-// 返回空串。快照随首派冻结进 SentText，不进入 BuildLeadBriefing 的确定性重算。
+// 所有团队的在途数与上限（liveLimit 0 = 不限）。即使所有档都不单独设限，
+// 也报告各档在途。快照随派发冻结进 SentText，不进入 BuildLeadBriefing 的确定性重算。
 func BuildCapacityBriefing(team *Team, inFlight map[string]int, live, liveLimit int) string {
 	if team == nil {
 		return ""
 	}
 	var lines strings.Builder
-	capped := false
 	for i := range team.Members {
 		member := &team.Members[i]
 		if !member.Enabled || member.Role == RoleScout && member.ID != team.LeadID {
@@ -1139,7 +1138,6 @@ func BuildCapacityBriefing(team *Team, inFlight map[string]int, live, liveLimit 
 			fmt.Fprintf(&lines, "- id=%s：在途 %d，不限\n", member.ID, used)
 			continue
 		}
-		capped = true
 		free := max(member.MaxSessions-used, 0)
 		fmt.Fprintf(&lines, "- id=%s：在途 %d / 上限 %d，空位 %d", member.ID, used, member.MaxSessions, free)
 		if free == 0 {
@@ -1147,7 +1145,7 @@ func BuildCapacityBriefing(team *Team, inFlight map[string]int, live, liveLimit 
 		}
 		lines.WriteString("\n")
 	}
-	if !capped {
+	if lines.Len() == 0 {
 		return ""
 	}
 	var builder strings.Builder

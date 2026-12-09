@@ -95,11 +95,18 @@ func buildContextPack(run *Run, task *Task, prior []*Run, header, intro, goal st
 	for _, id := range task.DependsOn {
 		skip[id] = true // 依赖结果已由 BuildTaskContext 注入
 	}
-	for _, id := range handoffBatchPeers(run, task) {
-		skip[id] = true
+	// 同批独立任务不属于前情；在取结果正文、文件、失败和命令之前统一过滤。
+	currentRun := *run
+	if peers := handoffBatchPeers(run, task); len(peers) > 0 {
+		currentRun.Tasks = make([]Task, 0, len(run.Tasks))
+		for _, item := range run.Tasks {
+			if !peers[item.ID] {
+				currentRun.Tasks = append(currentRun.Tasks, item)
+			}
+		}
 	}
-	current := handoffRunTasks(run, skip)
-	allRuns := append(append([]*Run{}, prior...), run)
+	current := handoffRunTasks(&currentRun, skip)
+	allRuns := append(append([]*Run{}, prior...), &currentRun)
 	files := handoffFiles(allRuns)
 	if !always && len(current) == 0 && len(files) == 0 && !handoffHasPriorWork(prior) {
 		return ""
@@ -171,10 +178,9 @@ func handoffRunTasks(run *Run, skip map[string]bool) []*Task {
 	return picked
 }
 
-// handoffBatchPeers 返回与 task 出自同一 Lead 动作块（同源任务、同轮）的其它
-// 派生任务。Lead 把它们作为并行同批派出，彼此结果不是对方的前情——需要时
-// Lead 会声明依赖；否则排队较晚的任务会带上无关的兄弟结果，白白多耗 token。
-func handoffBatchPeers(run *Run, task *Task) []string {
+// handoffBatchPeers 返回与 task 出自同一 Lead 动作块（同源任务、同轮）、
+// 又不在其依赖闭包内的其它任务。先完成的无关任务不是排队任务的前情。
+func handoffBatchPeers(run *Run, task *Task) map[string]bool {
 	type batch struct {
 		source string
 		round  int
@@ -190,10 +196,27 @@ func handoffBatchPeers(run *Run, task *Task) []string {
 	if !ok {
 		return nil
 	}
-	var peers []string
+	peers := map[string]bool{}
 	for id, other := range derived {
 		if id != task.ID && other == own {
-			peers = append(peers, id)
+			peers[id] = true
+		}
+	}
+	if len(peers) == 0 {
+		return nil
+	}
+	dependencies := append([]string(nil), task.DependsOn...)
+	seen := map[string]bool{}
+	for len(dependencies) > 0 {
+		id := dependencies[len(dependencies)-1]
+		dependencies = dependencies[:len(dependencies)-1]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		delete(peers, id)
+		if dependency := findTaskIn(run, id); dependency != nil {
+			dependencies = append(dependencies, dependency.DependsOn...)
 		}
 	}
 	return peers

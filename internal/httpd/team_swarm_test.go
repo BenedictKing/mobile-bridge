@@ -239,6 +239,34 @@ func TestSwarmHTTPPolicyDefaultAndRunSnapshot(t *testing.T) {
 	}
 }
 
+func TestSwarmRunDetailReportsDispatchLimit(t *testing.T) {
+	env, teamRow, run, path := swarmHTTPFixture(t, true)
+	teamRow.Policy.MaxParallelTasks = 12
+	if err := env.store.SaveTeam(teamRow); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ configured, want int }{{8, 2}, {1, 1}} {
+		run = env.store.Run(run.ID)
+		policy := teamRow.Policy
+		policy.MaxParallelTasks = tc.configured
+		run.Swarm.Policy = &policy
+		if err := env.store.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+		response := env.request(http.MethodGet, path, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("读取 Run 详情: %d %s", response.Code, response.Body.String())
+		}
+		var detail struct{ Sessions struct{ Limit int } }
+		if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Sessions.Limit != tc.want {
+			t.Fatalf("策略快照为 %d 时，派发上限应显示为 %d，实际 %d", tc.configured, tc.want, detail.Sessions.Limit)
+		}
+	}
+}
+
 // 修订 Run 继承 Swarm 链（预算累计）但不继承已过期的墙钟期限：否则修订一创建就过期、无法推进。
 func TestSwarmAmendRunGetsFreshDeadline(t *testing.T) {
 	env, teamRow, parent, _ := swarmHTTPFixture(t, true)

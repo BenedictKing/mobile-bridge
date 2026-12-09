@@ -847,20 +847,31 @@ func applyJournalEventToRun(run *Run, event *Event) {
 			// team-runs.json 损坏后的 journal 重建会静默丢线程血缘——任务的
 			// 线程归属防护与 UI 原会话跳转从此无从谈起。
 			if threadID := payloadString(event.Payload, "threadId"); threadID != "" {
+				sessionID := payloadString(event.Payload, "providerSessionId")
+				var settings *executionProfileSettings
+				if profile, ok := event.Payload["profileSettings"].(map[string]any); ok {
+					settings = &executionProfileSettings{
+						Model: payloadString(profile, "model"), Effort: payloadString(profile, "effort"),
+					}
+				}
 				if thread := findThreadIn(run, threadID); thread == nil {
 					run.Threads = append(run.Threads, ExecutionThread{
 						ID:                threadID,
 						MemberID:          payloadString(event.Payload, "memberId"),
 						ExecutionContext:  payloadString(event.Payload, "executionContext"),
 						AgentKind:         payloadString(event.Payload, "agentKind"),
-						ProviderSessionID: payloadString(event.Payload, "providerSessionId"),
+						ProviderSessionID: sessionID,
+						ProfileSettings:   settings,
 						SourceTaskID:      payloadString(event.Payload, "sourceTaskId"),
 						ResumedFromRunID:  payloadString(event.Payload, "resumedFromRunId"),
 						CreatedAt:         event.CreatedAt,
 						UpdatedAt:         event.CreatedAt,
 					})
 				} else {
-					thread.ProviderSessionID = payloadString(event.Payload, "providerSessionId")
+					if settings != nil || thread.ProviderSessionID != sessionID {
+						thread.ProfileSettings = settings
+					}
+					thread.ProviderSessionID = sessionID
 					if context := payloadString(event.Payload, "executionContext"); context != "" {
 						thread.ExecutionContext = context
 					}

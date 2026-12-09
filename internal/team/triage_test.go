@@ -155,7 +155,8 @@ func TestRetriageRearmsOriginalTaskAndDependencyBranch(t *testing.T) {
 func TestRetriageJournalRestoresAssignmentAfterCrash(t *testing.T) {
 	run := execRunFixture()
 	run.Tasks = append(run.Tasks,
-		Task{ID: "dev-task", MemberID: "dev", Prompt: "旧说明", Status: TaskFailed, Attempt: 1},
+		Task{ID: "dev-task", MemberID: "dev", Prompt: "旧说明", Status: TaskFailed, Attempt: 1,
+			ExecutionThreadID: "th_dev_dev-task", DispatchSessionID: "s-dev"},
 		Task{ID: "review", MemberID: "rev", Status: TaskStopped,
 			DependsOn: []string{"dev-task"}, StopReason: "依赖分支已终止，任务不再执行"},
 		Task{ID: "lead-triage-1", MemberID: "lead", Status: TaskCompleted, TriageFor: "dev-task"})
@@ -189,6 +190,21 @@ func TestRetriageJournalRestoresAssignmentAfterCrash(t *testing.T) {
 	}
 	if task := findTaskIn(replay, "review"); task.Status != TaskReady || task.StopReason != "" {
 		t.Fatalf("journal 重建丢失下游恢复: %+v", task)
+	}
+	// 旧版本可能已保存接手成员和 attempt，却还没派发到旧会话。
+	stale := run.Clone()
+	staleTask := findTaskIn(stale, "dev-task")
+	staleTask.ExecutionThreadID, staleTask.DispatchSessionID = "th_dev_dev-task", "s-dev"
+	repair, ok := findTransition(ReconcileRun(stale, events, newFakeProbe()), TransitionTaskStatus, staleTask.ID)
+	if !ok || repair.Retry == nil {
+		t.Fatalf("未派发的旧快照应修复改派绑定: %+v", staleTask)
+	}
+	applyTransitions(stale, []Transition{repair}, "test")
+	for _, restored := range []*Run{broken, replay, stale} {
+		task := findTaskIn(restored, "dev-task")
+		if task.DispatchSessionID != "" || executionThreadIDForTask(task) != "th_rev_dev-task" {
+			t.Fatalf("恢复时不应保留旧成员的会话绑定: %+v", task)
+		}
 	}
 }
 
@@ -289,6 +305,36 @@ func TestExplicitPlanTriageLeadReplyRearmsOriginalTask(t *testing.T) {
 	original := findTaskIn(h.store.Run(run.ID), "dev-task")
 	if original == nil || original.MemberID != "rev" || original.Prompt != "换成员重做" || original.Status != TaskReady || original.Attempt != 2 {
 		t.Fatalf("显式计划的分诊改派未生效（Lead 动作可能被 AutoPlan 条件吞掉）: %+v", original)
+	}
+}
+
+func TestExplicitPlanTriageDispatchesOnNewMembersWorkLine(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.team.Policy.AutoDispatch = true
+	memberOf(h.team, "rev").MaxSessions = 2
+	if err := h.store.SaveTeam(h.team); err != nil {
+		t.Fatal(err)
+	}
+	run := h.createRun(t, ModeSingle, []PlanTaskInput{
+		{ID: "work", MemberID: "dev", Prompt: "检查说明", WriteLock: TaskWriteLockNone},
+	})
+	first := h.waitForTaskSession(t, run.ID, "work", "首次派发给 dev")
+	h.queue.setStatus(first.threadID, first.submissionID, SubStatusFailed, "agent 拒绝执行")
+	submission, sent := h.waitForSubmission(t, "s-lead", "显式计划的失败分诊")
+	if !strings.Contains(sent, "[Capacity snapshot]") || !strings.Contains(sent, "- id=rev：在途 0 / 上限 2，空位 2") {
+		t.Fatal("负责改派的分诊回合应收到接手成员的名额快照")
+	}
+	h.completeSubmission("s-lead", submission, sent,
+		`<team-actions>{"actions":[{"type":"delegate","sourceTaskId":"lead-triage-1","round":1,"member":"rev","task":"换成员重新检查说明","writeLock":"none"}]}</team-actions>`)
+	retry, _ := h.waitForSubmission(t, "s-rev", "改派后发给 rev")
+	fresh := h.store.Run(run.ID)
+	task := findTaskIn(fresh, "work")
+	if task.MemberID != "rev" || task.DispatchSessionID != "s-rev" || task.SubmissionID != retry ||
+		task.Attempt != 2 || task.ExecutionThreadID != "th_rev_work" {
+		t.Fatalf("第二次派发未使用接手成员的工作线: %+v", task)
+	}
+	if old := findThreadIn(fresh, "th_dev_work"); old == nil || old.ProviderSessionID != first.threadID {
+		t.Fatal("改派不应改写旧工作线的历史绑定")
 	}
 }
 

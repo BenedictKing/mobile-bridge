@@ -36,7 +36,8 @@ func continuityFixture(t *testing.T, idle time.Duration, used, size int, running
 	prior := &Run{ID: "prior", TeamID: h.team.ID, Goal: "实现上传接口", Status: RunCompleted,
 		CreatedAt: ended.Add(-time.Hour), UpdatedAt: ended, Tasks: []Task{impl},
 		Threads: []ExecutionThread{{ID: "th_lead_execution", MemberID: "lead", ExecutionContext: ExecutionContextLeadRun,
-			AgentKind: "kimi", ProviderSessionID: continuityOldSession, SourceTaskID: "prior-impl", CreatedAt: ended, UpdatedAt: ended}}}
+			AgentKind: "kimi", ProviderSessionID: continuityOldSession, ProfileSettings: memberOf(h.team, "lead").executionSettings(),
+			SourceTaskID: "prior-impl", CreatedAt: ended, UpdatedAt: ended}}}
 	if err := h.store.SaveRun(prior); err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +190,49 @@ func TestContinuityPolicyOffAlwaysCreatesNewSession(t *testing.T) {
 	}
 	if _, entry, sessionID := runContinuation(t, h, prior); sessionID == continuityOldSession || !strings.Contains(entry.text, teamHandoffHeader) {
 		t.Fatalf("关闭续用后应新建会话并发交接包: %s", sessionID)
+	}
+}
+
+func TestContinuityStartsNewSessionIfProfileSettingsDoNotMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*TeamMember, *ExecutionThread)
+	}{
+		{"model changed", func(member *TeamMember, thread *ExecutionThread) {
+			thread.ProfileSettings.Model = "old-model"
+			member.Model = "new-model"
+		}},
+		{"effort changed", func(member *TeamMember, thread *ExecutionThread) {
+			thread.ProfileSettings.Effort = "high"
+			member.Effort = "low"
+		}},
+		{"reset to agent defaults", func(_ *TeamMember, thread *ExecutionThread) {
+			thread.ProfileSettings.Model = "old-model"
+		}},
+		{"legacy binding with unknown settings", func(_ *TeamMember, thread *ExecutionThread) {
+			thread.ProfileSettings = nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, prior := continuityFixture(t, 5*time.Minute, 40000, 200000, false)
+			member := memberOf(h.team, "lead")
+			tc.change(member, &prior.Threads[0])
+			if err := h.store.SaveTeam(h.team); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.store.SaveRun(prior); err != nil {
+				t.Fatal(err)
+			}
+			run, entry, sessionID := runContinuation(t, h, prior)
+			if sessionID == continuityOldSession || !strings.Contains(entry.text, "internal/upload/chunk.go") ||
+				strings.Contains(entry.text, teamResumeHeader) {
+				t.Fatalf("应按新设置创建会话并发送前情，实际会话 %s:\n%s", sessionID, entry.text)
+			}
+			thread := findThreadIn(run, continuityExecutionTask(run).ExecutionThreadID)
+			if thread == nil || thread.ProfileSettings == nil || *thread.ProfileSettings != *member.executionSettings() {
+				t.Fatalf("新会话未记录能力档设置: %+v", thread)
+			}
+		})
 	}
 }
 

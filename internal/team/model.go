@@ -104,6 +104,7 @@ const (
 	// EventThreadBound 是执行线程绑定事实（阶段一执行线程契约，docs/
 	// team-overall-design.md §11）：Run 内某成员的首个任务派发前落账，
 	// payload {threadId, memberId, providerSessionId, agentKind, sourceTaskId}。
+	// 执行会话另记录 profileSettings（模型、推理强度），旧事件可不带。
 	// 工作线会话失效换新后重派按同 threadId
 	// 落新绑定，重建取最新。run 级事件不带 taskId 键（provider_throttled
 	// 同款约定），来源任务用 sourceTaskId。
@@ -291,6 +292,9 @@ type ExecutionThread struct {
 	ExecutionContext  string `json:"executionContext,omitempty"`
 	AgentKind         string `json:"agentKind,omitempty"`
 	ProviderSessionID string `json:"providerSessionId"`
+	// ProfileSettings 记录绑定会话使用的能力档设置。nil 表示历史绑定未记录，
+	// 不同于明确使用 Agent 默认模型和强度。
+	ProfileSettings *executionProfileSettings `json:"profileSettings,omitempty"`
 	// SourceTaskID 是触发线程创建的首个任务（任务来源血缘）：审计与 UI
 	// 定位用，不参与调度判定。
 	SourceTaskID string `json:"sourceTaskId,omitempty"`
@@ -299,6 +303,15 @@ type ExecutionThread struct {
 	ResumedFromRunID string    `json:"resumedFromRunId,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+type executionProfileSettings struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+func (m *TeamMember) executionSettings() *executionProfileSettings {
+	return &executionProfileSettings{Model: m.Model, Effort: m.Effort}
 }
 
 // TeamPolicy 是编排策略（§4.2）。零值不可直接使用，请用 DefaultPolicy。
@@ -1118,6 +1131,9 @@ func (t *ExecutionThread) jsonObject() *jsoncompat.Object {
 		object.Set("agentKind", t.AgentKind)
 	}
 	object.Set("providerSessionId", t.ProviderSessionID)
+	if t.ProfileSettings != nil {
+		object.Set("profileSettings", goValue(t.ProfileSettings))
+	}
 	if t.SourceTaskID != "" {
 		object.Set("sourceTaskId", t.SourceTaskID)
 	}
@@ -1129,12 +1145,16 @@ func (t *ExecutionThread) jsonObject() *jsoncompat.Object {
 	return object
 }
 
-// Clone 深拷贝 ExecutionThread（全值类型字段，结构体直拷即可）。
+// Clone 深拷贝 ExecutionThread。
 func (t *ExecutionThread) Clone() *ExecutionThread {
 	if t == nil {
 		return nil
 	}
 	copied := *t
+	if t.ProfileSettings != nil {
+		settings := *t.ProfileSettings
+		copied.ProfileSettings = &settings
+	}
 	return &copied
 }
 

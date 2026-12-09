@@ -2787,7 +2787,7 @@ func deliveryPlainText(text string) string {
 // 数与 Run 并行上限；gatewayLive/gatewayLimit 是网关所有团队的在途总数与上限
 // （0 = 不限），派发被网关总上限挡住时界面据此说明原因。
 func (h *handler) runSessionsProjection(run *team.Run, teamRow *team.Team) *jsoncompat.Object {
-	usage := team.RunSessions(run, team.PolicyOf(teamRow))
+	usage := team.RunSessions(run, teamRow)
 	sessions := jsoncompat.NewObject()
 	sessions.Set("opened", jsoncompat.Num(usage.Opened))
 	sessions.Set("inFlight", jsoncompat.Num(usage.InFlight))

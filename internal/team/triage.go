@@ -242,18 +242,20 @@ func applyTaskRetryAssignment(task *Task, assignment taskRetryAssignment) {
 	task.StopReason = ""
 	task.SentText = ""
 	if assignment.memberID != "" {
+		// 改派的工作线属于接手成员，旧会话只留在 Run 的历史线程里。
+		task.ExecutionThreadID = assignment.executionThreadID
+		task.DispatchSessionID = ""
 		task.MemberID = assignment.memberID
 		task.Prompt = assignment.prompt
 		task.InstructionsHead = assignment.instructionsHead
 		task.WriteLock = assignment.writeLock
 		task.ExecutionContext = assignment.executionContext
-		if assignment.executionThreadID != "" {
-			task.ExecutionThreadID = assignment.executionThreadID
-		}
 	}
 }
 
 func taskRetryAssignmentApplied(task *Task, assignment taskRetryAssignment) bool {
 	return task.Status == TaskReady && task.Attempt == assignment.attempt &&
-		(assignment.memberID == "" || task.MemberID == assignment.memberID && task.Prompt == assignment.prompt)
+		(assignment.memberID == "" ||
+			task.MemberID == assignment.memberID && task.Prompt == assignment.prompt &&
+				task.ExecutionThreadID == assignment.executionThreadID && task.DispatchSessionID == "")
 }

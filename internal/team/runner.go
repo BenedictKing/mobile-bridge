@@ -1363,8 +1363,8 @@ type RunSessionUsage struct {
 }
 
 // RunSessions 统计 run 的会话用量。
-func RunSessions(run *Run, policy TeamPolicy) RunSessionUsage {
-	usage := RunSessionUsage{Limit: policy.MaxParallelTasks}
+func RunSessions(run *Run, team *Team) RunSessionUsage {
+	usage := RunSessionUsage{Limit: runDispatchPolicy(team, run).MaxParallelTasks}
 	if run == nil {
 		return usage
 	}
@@ -1474,7 +1474,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	}
 	team := s.store.Team(run.TeamID)
 	// 预算闸门（§9，阶段四 cost-stats）：计量=任务派发次数（journal
-	policy := runPolicy(team, run)
+	policy := runDispatchPolicy(team, run)
 	// task_dispatching 计数，可精确重放；token 无法归因到 Run/Task，不做
 	// token 预算——见 stats.go 文件头）。BudgetUnits>0 且已派发数≥
 	// max(BudgetCeiling,BudgetUnits) 时不再选新任务，run 落 waiting_input
@@ -1566,7 +1566,6 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	selectionRun := run
 	if run.Swarm != nil {
 		selectionRun = run.Clone()
-		policy.MaxParallelTasks = min(policy.MaxParallelTasks, 2)
 		for i := range selectionRun.Tasks {
 			task := &selectionRun.Tasks[i]
 			if (task.Status == TaskPlanned || task.Status == TaskReady) && !SwarmReady(run, team, task) {
@@ -1979,19 +1978,21 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	// 读数不漏计；此后本主体的入队/取消收尾不再占窗口额度，取消窗口一的
 	// 等待期由池信号量（容量=MaxParallelTasks）兜底并发上限。
 	leadBriefing := ""
-	if run.AutoPlan && task.MemberID == team.LeadID {
-		if s.LeadBriefing != nil && !task.IssueClassificationOnly {
+	if task.MemberID == team.LeadID && leadControlActionsAllowed(run, task) {
+		if run.AutoPlan && s.LeadBriefing != nil && !task.IssueClassificationOnly {
 			leadBriefing = s.LeadBriefing(team)
 		}
 		if !task.IssueClassificationOnly {
-			// 只有会委派的控制回合需要名额快照：执行回合与汇总不派任务。
-			if task.ExecutionContext != ExecutionContextLeadRun && !task.Reduction {
+			// 目标评估虽带 Reduction 标记，仍可委派下一批；最终汇总不派任务。
+			if task.ExecutionContext != ExecutionContextLeadRun && (!task.Reduction || task.GoalFeedback) {
 				leadBriefing += s.capacityBriefing(team, task)
 			}
-			leadBriefing += s.continuationBriefing(run, task, policy)
-			leadBriefing += s.backgroundTaskBriefing(run, task.ID)
+			if run.AutoPlan {
+				leadBriefing += s.continuationBriefing(run, task, policy)
+				leadBriefing += s.backgroundTaskBriefing(run, task.ID)
+			}
 		}
-		if s.inputs != nil {
+		if run.AutoPlan && s.inputs != nil {
 			if inputID := issueInputIDForLeadTask(run, task); inputID != "" {
 				leadBriefing += s.inputs.IssueAssociationBriefing(team.ID, inputID)
 			}
@@ -4854,6 +4855,15 @@ func runPolicy(team *Team, run *Run) TeamPolicy {
 		return *run.Swarm.Policy
 	}
 	return policyOf(team)
+}
+
+// runDispatchPolicy 是派发选择和用量展示共用的并行上限口径。
+func runDispatchPolicy(team *Team, run *Run) TeamPolicy {
+	policy := runPolicy(team, run)
+	if run != nil && run.Swarm != nil {
+		policy.MaxParallelTasks = min(policy.MaxParallelTasks, 2)
+	}
+	return policy
 }
 
 // PolicyOf 是 policyOf 的导出形式，供 HTTP 投影与运行时使用同一策略口径。

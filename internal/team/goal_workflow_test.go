@@ -124,11 +124,17 @@ func TestGoalWorkflowParallelThenContinueUntilAccepted(t *testing.T) {
 	if strings.Contains(entryA.text, "Goal workflow planning") || strings.Contains(entryB.text, "Goal workflow planning") {
 		t.Fatal("执行成员不能收到主控规划协议")
 	}
+	if strings.Contains(entryA.text, "[Capacity snapshot]") || strings.Contains(entryB.text, "[Capacity snapshot]") {
+		t.Fatal("执行回合不应收到名额快照")
+	}
 	completeGoalEntry(h, a, entryA, "A 已实现，验证通过")
 	completeGoalEntry(h, b, entryB, "")
 	check, entryCheck := waitGoalTaskEntry(t, h, run.ID, "lead-goal-check-1")
 	if !strings.Contains(entryCheck.text, "resultPresent=false") || !strings.Contains(entryCheck.text, run.Goal) {
 		t.Fatal("评估必须包含完整目标与空结果事实")
+	}
+	if !strings.Contains(entryCheck.text, "[Capacity snapshot]") {
+		t.Fatal("可派发下一批的目标评估应收到名额快照")
 	}
 	feedback := &planningFeedback{Status: "continue", Checks: []PlanningCheck{{ID: "all", State: "unmet", EvidenceTaskIDs: []string{a.ID}, Reason: "B 没有交付证据"}}, Remaining: []string{"补齐并验证 B"}}
 	completeGoalEntry(h, check, entryCheck, workflowReply(nil, feedback, workflowAction(check.ID, "b")))

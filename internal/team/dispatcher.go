@@ -176,6 +176,26 @@ type dispatchExtras struct {
 	scout      scoutBriefing
 }
 
+func (t *ExecutionThread) bindingEvent(runID string) *Event {
+	payload := map[string]any{
+		"threadId": t.ID, "memberId": t.MemberID,
+		"providerSessionId": t.ProviderSessionID, "agentKind": t.AgentKind,
+	}
+	if t.SourceTaskID != "" {
+		payload["sourceTaskId"] = t.SourceTaskID
+	}
+	if t.ExecutionContext != "" {
+		payload["executionContext"] = t.ExecutionContext
+	}
+	if t.ResumedFromRunID != "" {
+		payload["resumedFromRunId"] = t.ResumedFromRunID
+	}
+	if settings := t.ProfileSettings; settings != nil {
+		payload["profileSettings"] = map[string]any{"model": settings.Model, "effort": settings.Effort}
+	}
+	return newEvent(runID, EventThreadBound, "runner", payload)
+}
+
 func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, taskID, cwd string, binding *workspaceBinding, leadBriefing, reviewHead, reviewDiff string, extras dispatchExtras, providerSessionID string) (*taskDispatch, error) {
 	task := findTaskIn(run, taskID)
 	if task == nil {
@@ -274,42 +294,37 @@ func (s *Service) accountDispatchLocked(state *runState, team *Team, run *Run, t
 		// 不带 taskId 键（provider_throttled 同款约定），来源任务用 sourceTaskId。
 		threadID := executionThreadIDForTask(current)
 		events := []*Event{}
+		var settings *executionProfileSettings
+		if !isLeadControlTask(current) {
+			settings = member.executionSettings()
+		}
 		if thread := findThreadIn(fresh, threadID); thread == nil {
 			now := time.Now()
-			fresh.Threads = append(fresh.Threads, ExecutionThread{
+			bound := ExecutionThread{
 				ID:                threadID,
 				MemberID:          current.MemberID,
 				ExecutionContext:  current.ExecutionContext,
 				AgentKind:         member.AgentKind,
 				ProviderSessionID: providerSessionID,
+				ProfileSettings:   settings,
 				SourceTaskID:      taskID,
 				CreatedAt:         now,
 				UpdatedAt:         now,
-			})
-			events = append(events, newEvent(fresh.ID, EventThreadBound, "runner", map[string]any{
-				"threadId": threadID, "memberId": current.MemberID,
-				"providerSessionId": providerSessionID, "agentKind": member.AgentKind,
-				"sourceTaskId": taskID,
-			}))
-			if current.ExecutionContext != "" {
-				events[len(events)-1].Payload["executionContext"] = current.ExecutionContext
 			}
 			if extras.continuity.resumed() {
-				fresh.Threads[len(fresh.Threads)-1].ResumedFromRunID = extras.continuity.FromRunID
-				events[len(events)-1].Payload["resumedFromRunId"] = extras.continuity.FromRunID
+				bound.ResumedFromRunID = extras.continuity.FromRunID
 			}
+			fresh.Threads = append(fresh.Threads, bound)
+			events = append(events, bound.bindingEvent(fresh.ID))
 		} else if thread.ProviderSessionID != providerSessionID || thread.AgentKind != member.AgentKind || thread.ExecutionContext != current.ExecutionContext {
+			if thread.ProviderSessionID != providerSessionID {
+				thread.ProfileSettings = settings
+			}
 			thread.ProviderSessionID = providerSessionID
 			thread.AgentKind = member.AgentKind
 			thread.ExecutionContext = current.ExecutionContext
 			thread.UpdatedAt = time.Now()
-			events = append(events, newEvent(fresh.ID, EventThreadBound, "runner", map[string]any{
-				"threadId": threadID, "memberId": current.MemberID,
-				"providerSessionId": providerSessionID, "agentKind": member.AgentKind,
-			}))
-			if current.ExecutionContext != "" {
-				events[len(events)-1].Payload["executionContext"] = current.ExecutionContext
-			}
+			events = append(events, thread.bindingEvent(fresh.ID))
 		}
 		current.ExecutionThreadID = threadID
 		boundThreadID = threadID
@@ -422,7 +437,7 @@ func composeTaskDispatchMessageWithHandoff(team *Team, run *Run, task *Task, pol
 	context := BuildTaskContext(run, task, policy)
 	lead := BuildLeadBriefing(team, run, task, policy)
 	lead += goalPlanningBriefing(team, run, task)
-	leadTask := team != nil && run != nil && task != nil && run.AutoPlan &&
+	leadTask := team != nil && leadControlActionsAllowed(run, task) &&
 		team.LeadID != "" && task.MemberID == team.LeadID && !task.Reduction &&
 		(task.ExecutionContext != ExecutionContextLeadRun || task.IssueClassificationOnly)
 	if lead != "" || (leadTask && leadBriefing != "") {

@@ -3983,7 +3983,8 @@ func TestAutoPlanLeadBriefingDispatchComposition(t *testing.T) {
 	if task.SentText != sentText {
 		t.Fatal("Lead 完整派发文本应随任务落盘")
 	}
-	composed := composeTaskDispatchMessage(h.team, run, &task, h.team.Policy)
+	capacity := BuildCapacityBriefing(h.team, nil, 0, h.service.MaxLiveSessions)
+	composed := composeTaskDispatchMessageWithBriefing(h.team, run, &task, h.team.Policy, capacity)
 	if want := InputHashFor(&task, PolicyDigest(h.team.Policy), composed.hashContext); task.InputHash != want {
 		t.Fatalf("派发期哈希应覆盖 Lead 简报: want %s got %s", want, task.InputHash)
 	}
@@ -4039,7 +4040,8 @@ func TestAutoPlanLeadDynamicBriefingDispatchComposition(t *testing.T) {
 		t.Fatalf("Lead prompt 缺少动态简报:\n%s", sentText)
 	}
 	task := h.taskOf(run.ID, "lead")
-	composed := composeTaskDispatchMessageWithBriefing(h.team, run, &task, h.team.Policy, dynamic)
+	capacity := BuildCapacityBriefing(h.team, nil, 0, h.service.MaxLiveSessions)
+	composed := composeTaskDispatchMessageWithBriefing(h.team, run, &task, h.team.Policy, dynamic+capacity)
 	if want := InputHashFor(&task, PolicyDigest(h.team.Policy), composed.hashContext); task.InputHash != want {
 		t.Fatalf("派发期哈希应覆盖动态简报: want %s got %s", want, task.InputHash)
 	}
@@ -4093,5 +4095,17 @@ func TestAutoPlanLeadDispatchCarriesCapacitySnapshot(t *testing.T) {
 	}
 	if h.taskOf(run.ID, "lead").SentText != sentText {
 		t.Fatal("名额快照应随派发文本落盘")
+	}
+}
+
+func TestAutoPlanLeadDispatchCarriesCapacityWithNoProfileLimits(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.service.MaxLiveSessions = 24
+	h.createAutoPlanRun(t)
+	_, sent := h.waitForSubmission(t, "s-lead", "未设分档上限时的 Lead 名额快照")
+	for _, want := range []string{"[Capacity snapshot]", "- id=dev：在途 0，不限", "网关所有团队在途 0 / 上限 24"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("没有分档上限时，Lead 仍应收到 %q", want)
+		}
 	}
 }

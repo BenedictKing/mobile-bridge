@@ -88,18 +88,19 @@ func continuityEligibleTask(team *Team, run *Run, task *Task) bool {
 	return true
 }
 
-// continuityCandidates 在前情 Run 中找同能力档、同 Agent 的工作线，按亲和度
-// （同 workflow > 同执行上下文 > 其它）再按新近排序。
+// continuityCandidates 在前情 Run 中找同能力档、且 Agent、模型与强度均匹配的
+// 工作线，按亲和度（同 workflow > 同执行上下文 > 其它）再按新近排序。
 func continuityCandidates(team *Team, prior []*Run, task *Task, member *TeamMember) []continuityCandidate {
+	settings := member.executionSettings()
 	var candidates []continuityCandidate
 	for _, previous := range prior {
 		for _, thread := range previous.Threads {
 			if thread.MemberID != task.MemberID || thread.ProviderSessionID == "" ||
-				(thread.AgentKind != "" && thread.AgentKind != member.AgentKind) {
+				thread.AgentKind != member.AgentKind || thread.ProfileSettings == nil || *thread.ProfileSettings != *settings {
 				continue
 			}
 			source := findTaskIn(previous, thread.SourceTaskID)
-			if !continuityEligibleTask(team, previous, source) {
+			if !continuityEligibleTask(team, previous, source) || source.MemberID != thread.MemberID {
 				continue
 			}
 			rank := 0
