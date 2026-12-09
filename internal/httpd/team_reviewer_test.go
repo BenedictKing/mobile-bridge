@@ -12,7 +12,8 @@ func TestTeamDefaultReviewerLifecycle(t *testing.T) {
 	lead := env.createMemberSession(t, "lead-sess", "主控")
 	dev := env.createMemberSession(t, "dev-sess", "执行")
 	rev := env.createMemberSession(t, "rev-sess", "评审")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"member"}]`)
+	// 能力档按 Agent + 模型 + 强度 + 角色查重：rev 的角色就是评审，与 dev 区分。
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"reviewer"}]`)
 	response := env.request(http.MethodPatch, "/api/teams/"+teamID, `{"reviewerId":"rev","version":1}`)
 	if response.Code != http.StatusOK || env.store.Team(teamID).ReviewerID != "rev" {
 		t.Fatalf("设置默认评审失败: %d %s", response.Code, response.Body.String())
@@ -51,8 +52,11 @@ func TestTeamRoleAssignmentsPreserveMemberRoles(t *testing.T) {
 	env := newTeamIntegrationEnv(t, t.TempDir())
 	lead := env.createMemberSession(t, "lead-sess", "主控")
 	dev := env.createMemberSession(t, "dev-sess", "执行")
-	rev := env.createMemberSession(t, "rev-sess", "评审")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"member"}]`)
+	env.createMemberSession(t, "rev-sess", "评审")
+	// 本用例要求 dev 与 rev 都保持 member 角色，rev 还会兼任主控（不能靠模型
+	// 区分——teamAgent 不支持切模型）：用另一种 Agent 区分这两个能力档。
+	env.addTeamAgentKind(t, "kimi2")
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","agent":"kimi2","role":"member"}]`)
 	steps := []struct {
 		name, body, leadID, reviewerID string
 	}{
@@ -107,9 +111,11 @@ func TestTeamRoleAssignmentsPreserveMemberRoles(t *testing.T) {
 func TestTeamDefaultReviewerClearFallsBackToReviewerRole(t *testing.T) {
 	env := newTeamIntegrationEnv(t, t.TempDir())
 	lead := env.createMemberSession(t, "lead-sess", "主控")
-	dev := env.createMemberSession(t, "dev-sess", "执行")
+	env.createMemberSession(t, "dev-sess", "执行")
 	rev := env.createMemberSession(t, "rev-sess", "评审")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"reviewer"}]`)
+	// rev 稍后会从 reviewer 改成 member：能力档按 Agent + 模型 + 强度 + 角色查重，
+	// dev 用另一个模型与之区分（dev 不被派发）。
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","agent":"kimi","model":"m-dev","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"reviewer"}]`)
 	if got := env.store.Team(teamID).ReviewerMemberID(); got != "rev" {
 		t.Fatalf("未设置默认评审时应回退 reviewer 角色成员: %q", got)
 	}

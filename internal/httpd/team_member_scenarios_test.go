@@ -25,7 +25,10 @@ func TestTeamMemberOfflineAndRestore(t *testing.T) {
 	dataDir := t.TempDir()
 	env := newTeamIntegrationEnv(t, dataDir)
 	env.createMemberSession(t, "lead-sess", "主控")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"kimi","role":"lead"},{"id":"dev","agent":"kimi","role":"member"},{"id":"rev","agent":"kimi","role":"member"}]`)
+	// dev 与 rev 同模型、同角色：能力档按 Agent + 模型 + 强度 + 角色查重，
+	// 两个可派发的同规格成员用不同 Agent 区分（kimi2 是另一组伪 Agent 进程）。
+	env.addTeamAgentKind(t, "kimi2")
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"kimi","role":"lead"},{"id":"dev","agent":"kimi","role":"member"},{"id":"rev","agent":"kimi2","role":"member"}]`)
 	response := env.request(http.MethodPatch, "/api/teams/"+teamID, `{"reviewerId":"rev","version":1}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("设置默认评审失败: %d %s", response.Code, response.Body.String())
@@ -189,7 +192,9 @@ func TestTeamProfileEditsAndOfflineSurviveGatewayRestart(t *testing.T) {
 	dataDir := t.TempDir()
 	env := newTeamIntegrationEnv(t, dataDir)
 	env.createMemberSession(t, "lead-sess", "主控")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"kimi","role":"lead"},{"id":"rev","agent":"kimi","role":"member"},{"id":"spare","agent":"kimi","role":"member"}]`)
+	// spare 从不被派发：用另一个模型与 rev 区分（能力档查重看 Agent + 模型 +
+	// 强度 + 角色）。
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","agent":"kimi","role":"lead"},{"id":"rev","agent":"kimi","role":"member"},{"id":"spare","agent":"kimi","role":"member","model":"m-spare"}]`)
 	response := env.request(http.MethodPatch, "/api/teams/"+teamID, `{"reviewerId":"rev","version":1}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("设置默认评审失败: %d %s", response.Code, response.Body.String())
@@ -360,7 +365,10 @@ func TestTeamMemberConcurrentEditRequiresRefreshAndPreservesOtherChanges(t *test
 	lead := env.createMemberSession(t, "lead-sess", "主控")
 	dev := env.createMemberSession(t, "dev-sess", "执行")
 	rev := env.createMemberSession(t, "rev-sess", "评审")
-	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","sessionId":"`+rev+`","role":"member"}]`)
+	// rev 不被派发：用另一个模型与 dev 区分（能力档查重看 Agent + 模型 + 强度 +
+	// 角色）。
+	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+lead+`","role":"lead"},{"id":"dev","sessionId":"`+dev+`","role":"member"},{"id":"rev","agent":"kimi","model":"m-rev","role":"member"}]`)
+	_ = rev
 
 	response := env.request(http.MethodPatch, "/api/teams/"+teamID, `{"reviewerId":"rev","version":1}`)
 	if response.Code != http.StatusOK {

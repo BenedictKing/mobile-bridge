@@ -999,3 +999,88 @@ test('a selected issue reference rides along with team messages until cleared',(
   chat.clearTeamIssueReference('team-ref','issue-1');
   assert.equal(teamSubmissionFields('team-ref').teamIssueId,undefined);
 });
+
+// zcode 等懒物化 Agent 的主控会话物化后，主列表行改用后端 sess_ id：团队投影
+// 带 leadSessionAliases，按别名打开的会话仍是团队聊天（否则会被当普通聊天发送）。
+test('team directory resolves the lead session through lazy-agent aliases',()=>{
+  const {controller}=setup({tasks:[]});
+  controller.setTeams([{...teams[0],leadSessionAliases:['sess_materialized-lead']}]);
+  assert.equal(controller.teamForSession('sess_materialized-lead').id,'team-1');
+  assert.equal(controller.teamForSession('sess-lead').id,'team-1');
+  assert.equal(controller.teamForSession('sess_other'),null);
+  // 别名撞上另一个团队的主控会话：归属不唯一，仍不认。
+  controller.setTeams([{...teams[0],leadSessionAliases:['sess-shared']},
+    {...teams[0],id:'team-2',leadSessionId:'sess-shared',leadSessionAliases:[]}]);
+  assert.equal(controller.teamForSession('sess-shared'),null);
+});
+
+// 已下线的能力档不能设为主控或默认评审：选了之后 Lead / 评审回合会全部停靠。
+test('team settings lead and reviewer pickers skip offline members',async()=>{
+  const team={...teams[0],project:'acp:project',version:2,members:[
+    {id:'lead',agentKind:'kimi',name:'负责人'},
+    {id:'dev',agentKind:'kimi',name:'开发',enabled:false},
+    {id:'coder',agentKind:'zcode',name:'实现'},
+  ]};
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[]};
+    if(options.method)throw new Error('should not send');
+    return{models:[]};
+  }});
+  await settings.open(team);
+  const [leadSelect,reviewerSelect]=find(settings.body,'team-role-select');
+  assert.deepEqual(leadSelect.children.map(option=>option.value),['lead','coder']);
+  assert.deepEqual(reviewerSelect.children.map(option=>option.value),['','lead','coder']);
+});
+
+// Lead 能力档保存成功但主控会话没同步上：响应带 warning，界面展示并给出
+// 「重试同步」；重试把同一份模型/强度再存一次（值没变也重新同步）。
+test('lead profile sync failure shows the server warning and retries the same settings',async()=>{
+  const team={...teams[0],project:'acp:project',version:2,members:[{id:'lead',agentKind:'kimi',name:'负责人'}]};
+  const patches=[];let failing=true;
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[]};
+    if(path==='/api/teams/team-1/members/lead'&&options.method==='PATCH'){
+      patches.push(options.body);
+      const saved={...team,version:team.version+1,members:team.members.map(member=>member.id==='lead'?{...member,model:options.body.model??member.model}:member)};
+      if(failing)return{...saved,warning:'能力档已保存，但未同步到主控会话（k2 / 默认强度）：模型暂时不可用。可点「重试同步」再试一次'};
+      return saved;
+    }
+    return{models:[{id:'k2',name:'K2',efforts:['low','high']}]};
+  },onChange(){}});
+  const notices=[];
+  globalThis.BridgeFeedback={ok:text=>notices.push(text)};
+  try{
+    await settings.open(team);
+    const [leadModel]=find(settings.body,'team-member-model');
+    leadModel.value='k2';leadModel.onchange();
+    await settings.saveProfile('lead');
+    assert.equal(settings.error,'','同步失败不是保存失败');
+    assert.match(text(find(settings.body,'team-settings-warning')[0]),/未同步.*k2.*重试同步/);
+    assert.deepEqual(notices,[],'带告警时不报「已更新」');
+    assert.equal(settings.team.members[0].model,'k2','服务端已保存的值要落到界面上');
+
+    failing=false;
+    find(settings.body,'team-settings-retry-sync')[0].onclick();await flush();
+    assert.deepEqual(patches,[{version:2,model:'k2'},{version:3,model:'k2',effort:''}]);
+    assert.equal(find(settings.body,'team-settings-warning').length,0);
+    assert.deepEqual(notices,['团队设置已更新']);
+  }finally{delete globalThis.BridgeFeedback;}
+});
+
+// 重复添加同一能力档（Agent + 模型 + 强度 + 角色都相同）：服务端拒绝，原因
+// 显示在设置面板里。
+test('adding a duplicate profile shows the server rejection',async()=>{
+  const team={...teams[0],project:'acp:project',version:2,members:[{id:'lead',agentKind:'kimi',name:'负责人'}]};
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/projects')return{agents:[{kind:'kimi',label:'Kimi'}]};
+    if(options.method==='POST')throw Object.assign(new Error('能力档重复：与「负责人」的 Agent、模型、推理强度和角色都相同'),{status:400});
+    return{models:[]};
+  }});
+  await settings.open(team);
+  await settings.addMember('kimi','member');
+  assert.match(text(settings.body),/能力档重复：与「负责人」/);
+  assert.equal(settings.team.members.length,1);
+});

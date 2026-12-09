@@ -217,9 +217,12 @@ func (e *teamIntegrationEnv) amend(t *testing.T, teamID, runID, body string) (ma
 // 独立执行任务直接汇总两份结果，不在执行回合再次输出编排动作。
 func TestTeamPhase3AutoPlanDelegatesAndSummarize(t *testing.T) {
 	env := newTeamIntegrationEnv(t, t.TempDir())
+	// 能力档按 Agent + 模型 + 强度 + 角色查重：两个都会被派发的同规格成员
+	// （reviewer / tester）用不同 Agent 区分，tester 走 kimi2。
+	env.addTeamAgentKind(t, "kimi2")
 	sessionLead := env.createMemberSession(t, "lead-sess", "主线 Lead")
 	sessionRev := env.createMemberSession(t, "rev-sess", "审阅成员")
-	sessionTest := env.createMemberSession(t, "test-sess", "测试成员")
+	env.createMemberSession(t, "test-sess", "测试成员")
 	// maxParallelTasks=1：ReadyTasks 单 pass 会同时放行多条无依赖派生任务，
 	// 派发池对写锁的竞争跨会话不定序；并发 1 使派生任务严格按 ordinal 串行
 	//（R→T→Lead 执行→自动收尾），汇总的依赖集（执行时刻的全部已完成任务）
@@ -227,7 +230,7 @@ func TestTeamPhase3AutoPlanDelegatesAndSummarize(t *testing.T) {
 	response := env.request(http.MethodPost, "/api/teams", `{"name":"阶段三主线团队","policy":{"autoDispatch":true,"maxParallelTasks":1},
 		"members":[{"id":"lead","sessionId":"`+sessionLead+`","role":"lead"},
 		{"id":"reviewer","sessionId":"`+sessionRev+`","role":"member"},
-		{"id":"tester","sessionId":"`+sessionTest+`","role":"member"}]}`)
+		{"id":"tester","agent":"kimi2","role":"member"}]}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("创建团队失败: %d %s", response.Code, response.Body.String())
 	}

@@ -1403,6 +1403,8 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 			if agent != "" && agent != kind {
 				continue
 			}
+			// 别名（懒物化占位 ↔ 后端 id）每次刷新只解析一遍，见 teamWorkAliases。
+			kindWork := teamWorkAliases(teamWork, manager)
 			rows, err := manager.List(15 * time.Second)
 			if err != nil {
 				entry := jsoncompat.NewObject()
@@ -1426,7 +1428,7 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 					// protocol text; clean before search filtering and the 未命名聊天 fallback.
 					title = textutil.CleanTitle(title)
 					cwd, _ := row.MustGet("cwd").(string)
-					if id == "" || h.server.hiddenSession(id) || teamWorkRow(teamWork, manager, id) || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
+					if id == "" || h.server.hiddenSession(id) || kindWork[id] || (text != "" && !strings.Contains(strings.ToLower(title+" "+cwd), strings.ToLower(text))) {
 						continue
 					}
 					if title == "" {

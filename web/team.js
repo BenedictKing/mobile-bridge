@@ -152,15 +152,25 @@ function teamTaskSessionId(task,detail){
 }
 
 // Run 的会话用量标签：运行中显示「会话 在途 M / 上限 L · 已开 N」，结束后只显示
-// 已开会话数；悬停说明上限含义与网关全部团队的在途总数。没有会话时不显示。
+// 已开会话数；悬停说明上限含义与团队、网关的在途总数。没有会话时不显示。
+// 在途是在途任务数（与并行上限的准入口径一致），含 Lead 控制回合；已开只数
+// 工作线会话。纯主控回合在途而已开为 0，写成「0 + 主控」而不是「在途 1 ·
+// 已开 0」。leadInFlight / teamInFlight 是新网关字段，旧响应没有时按原样显示。
 function teamRunSessionsLabel(sessions,running){
   const t=BridgeI18n.t;
   if(!sessions)return null;
   const opened=Number(sessions.opened)||0,inFlight=Number(sessions.inFlight)||0,limit=Number(sessions.limit)||0;
   if(!opened&&!inFlight)return null;
-  const text=running?t('会话 在途 ')+inFlight+(limit?' / '+limit:'')+t(' · 已开 ')+opened:t('已开 ')+opened+t(' 个会话');
-  const title=[t('每个任务一个会话；同一能力档可同时开多个。')];
-  if(limit)title.push(t('本 Run 同时在途上限 ')+limit);
+  const leadInFlight=sessions.leadInFlight==null?0:Math.min(Number(sessions.leadInFlight)||0,inFlight);
+  const inFlightText=leadInFlight?(inFlight-leadInFlight)+t(' + 主控'):String(inFlight);
+  const text=running?t('会话 在途 ')+inFlightText+(limit?' / '+limit:'')+t(' · 已开 ')+opened:t('已开 ')+opened+t(' 个会话');
+  const title=[t('每个任务一个会话；同一能力档可同时开多个。'),t('在途含主控回合；已开只数工作线会话，不含主控会话。')];
+  if(limit){
+    // 并行上限按团队内各 Run 的在途合计准入：多个 Run 并行时，单个 Run 的
+    // 在途数解释不了名额为什么没放出来。
+    if(sessions.teamInFlight==null)title.push(t('本 Run 同时在途上限 ')+limit);
+    else title.push(t('并行上限 ')+limit+t('，按团队内各 Run 的在途合计：当前 ')+sessions.teamInFlight);
+  }
   if(sessions.gatewayLive!=null){
     const gatewayLimit=Number(sessions.gatewayLimit)||0;
     title.push(t('网关所有团队在途 ')+sessions.gatewayLive+(gatewayLimit?' / '+gatewayLimit:t('（不限）')));

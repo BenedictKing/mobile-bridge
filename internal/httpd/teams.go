@@ -300,6 +300,10 @@ func (h *handler) handleTeamsCreate() {
 			h.fail(http.StatusBadRequest, errorBody("成员 ID 已存在："+member.ID))
 			return
 		}
+		if other, duplicate := duplicateProfile(members, member, member.ID); duplicate {
+			h.fail(http.StatusBadRequest, errorBody(duplicateProfileMessage(other)))
+			return
+		}
 		seen[member.ID] = true
 		members = append(members, member)
 	}
@@ -313,6 +317,10 @@ func (h *handler) handleTeamsCreate() {
 	}
 	if leadID == "" {
 		h.fail(http.StatusBadRequest, errorBody("团队至少需要一名负责人"))
+		return
+	}
+	if lead := members[teamMemberIndex(&team.Team{Members: members}, leadID)]; !lead.Enabled {
+		h.fail(http.StatusBadRequest, errorBody(disabledLeadMessage("主控", lead)))
 		return
 	}
 	teamID := requestID
@@ -413,6 +421,12 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		}
 		teamRow.Name = name
 	}
+	var newLeadSession string
+	defer func() {
+		if newLeadSession != "" {
+			h.server.retireLeadControlSession(newLeadSession)
+		}
+	}()
 	if raw, exists := body.Get("leadId"); exists {
 		leadID := objectString(raw)
 		if leadID != "" {
@@ -423,6 +437,11 @@ func (h *handler) handleTeamUpdate(teamID string) {
 			}
 			if teamRow.Members[index].AgentKind == "codex" {
 				h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+				return
+			}
+			// 已下线的能力档设为主控后，Lead 回合会全部停靠等待处理。
+			if !teamRow.Members[index].Enabled {
+				h.fail(http.StatusBadRequest, errorBody(disabledLeadMessage("主控", teamRow.Members[index])))
 				return
 			}
 		}
@@ -438,13 +457,20 @@ func (h *handler) handleTeamUpdate(teamID string) {
 				}
 			}
 			// 新 Lead 的能力档可能是另一种 Agent：换一个 Lead 控制会话。
+			creationID := leadControlCreationID(teamID, leadID, teamRow.Version)
+			freshLeadSession := h.server.Creations == nil || h.server.Creations.lookup(creationID) == nil
 			teamRow.LeadID = leadID
-			leadSession, status, leadErr := h.server.createLeadControlSession(teamRow, leadControlCreationID(teamID, leadID, teamRow.Version))
+			leadSession, status, leadErr := h.server.createLeadControlSession(teamRow, creationID)
 			if leadErr != nil {
 				h.fail(status, errorBody(leadErr.Error()))
 				return
 			}
 			teamRow.LeadSessionID = leadSession
+			if freshLeadSession {
+				// 存档被拒（版本冲突、磁盘错误）时这个控制会话没有被任何团队
+				// 认领：回收，不在主列表里留一条孤儿会话。
+				newLeadSession = leadSession
+			}
 		}
 	}
 	if raw, exists := body.Get("reviewerId"); exists {
@@ -457,6 +483,10 @@ func (h *handler) handleTeamUpdate(teamID string) {
 			}
 			if teamRow.Members[index].AgentKind == "codex" {
 				h.fail(http.StatusBadRequest, errorBody(codexTeamMemberOnly))
+				return
+			}
+			if !teamRow.Members[index].Enabled {
+				h.fail(http.StatusBadRequest, errorBody(disabledLeadMessage("默认评审", teamRow.Members[index])))
 				return
 			}
 		}
@@ -482,6 +512,7 @@ func (h *handler) handleTeamUpdate(teamID string) {
 		h.failTeamStoreError(err)
 		return
 	}
+	newLeadSession = "" // 存档成功：控制会话归团队所有，不回收
 	if autoDispatchEnabled && h.server.Teams != nil {
 		h.server.Teams.ResumeActionApprovalParks(teamRow.ID)
 	}
@@ -515,6 +546,10 @@ func (h *handler) handleTeamDelete(teamID string) {
 		h.failTeamStoreError(err)
 		return
 	}
+	// Lead 控制会话是网关为这个团队建的；团队没了它就不再是团队聊天，一并移出
+	// 列表（隐藏，Agent 侧记录保留）。必须在 DeleteTeam 之后：删除保护按现存
+	// 团队判定，团队已删就不再拦。
+	h.server.retireLeadControlSession(teamRow.LeadSessionID)
 	// 输入账本随之清理（阶段 1）：journal 原件保留（清理事实另落一条事件），
 	// 投影不再跟随团队复活。
 	if h.server.TeamInputs != nil {
@@ -566,6 +601,10 @@ func (h *handler) handleMemberAdd(teamID string) {
 		h.fail(http.StatusBadRequest, errorBody("成员 ID 已存在："+member.ID))
 		return
 	}
+	if other, duplicate := duplicateProfile(teamRow.Members, member, member.ID); duplicate {
+		h.fail(http.StatusBadRequest, errorBody(duplicateProfileMessage(other)))
+		return
+	}
 	teamRow.Members = append(teamRow.Members, member)
 	teamRow.UpdatedAt = time.Now()
 	if err := h.server.TeamStore.SaveTeam(teamRow); err != nil {
@@ -603,6 +642,9 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		return
 	}
 	member := &teamRow.Members[index]
+	// profileKeyChanged：Agent、模型、强度、角色这组「能力」是否被改动；只有改了
+	// 才需要查重（编辑自身的备注、标签不算重复，历史遗留的重复档也仍可改名）。
+	profileKeyChanged := false
 	if raw, exists := body.Get("name"); exists {
 		name := strings.TrimSpace(objectString(raw))
 		if len([]rune(name)) > 120 {
@@ -627,6 +669,7 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		}
 		switch role {
 		case team.RoleLead, team.RoleMember, team.RoleReviewer, team.RoleAdvisor, team.RoleScout:
+			profileKeyChanged = profileKeyChanged || role != member.Role
 			member.Role = role
 		default:
 			h.fail(http.StatusBadRequest, errorBody("成员角色无效："+role))
@@ -657,14 +700,17 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		h.fail(http.StatusBadRequest, errorBody("能力档的 Agent 不可修改，请移除后重新添加"))
 		return
 	}
-	settingsChanged := false
+	settingsTouched := false
+	resetToDefault := false
 	if raw, exists := body.Get("model"); exists {
 		model := strings.TrimSpace(objectString(raw))
 		if len(model) > 200 || !h.server.agentModels.knownModel(member.AgentKind, model) {
 			h.fail(http.StatusBadRequest, errorBody("Agent "+member.AgentKind+" 的模型目录里没有 "+model))
 			return
 		}
-		settingsChanged = settingsChanged || model != member.Model
+		settingsTouched = true
+		profileKeyChanged = profileKeyChanged || model != member.Model
+		resetToDefault = resetToDefault || (model == "" && member.Model != "")
 		member.Model = model
 	}
 	if raw, exists := body.Get("effort"); exists {
@@ -673,7 +719,9 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 			h.fail(http.StatusBadRequest, errorBody("Agent "+member.AgentKind+" 不支持推理强度 "+effort))
 			return
 		}
-		settingsChanged = settingsChanged || effort != member.Effort
+		settingsTouched = true
+		profileKeyChanged = profileKeyChanged || effort != member.Effort
+		resetToDefault = resetToDefault || (effort == "" && member.Effort != "")
 		member.Effort = effort
 	}
 	if raw, exists := body.Get("note"); exists {
@@ -692,19 +740,63 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 		}
 		member.MaxSessions = limit
 	}
-	// Lead 的模型或强度变化：尽力同步到当前控制会话（不在线时下次 /new 生效）；
-	// 普通能力档只影响之后新开的工作线会话。
-	if settingsChanged && member.ID == teamRow.LeadID && teamRow.LeadSessionID != "" {
-		if err := h.server.applyProfileSettings(member, teamRow.LeadSessionID); err != nil {
-			log.Printf("team %s Lead 控制会话设置未同步: %v", teamRow.ID, err)
+	if profileKeyChanged {
+		if other, duplicate := duplicateProfile(teamRow.Members, *member, member.ID); duplicate {
+			h.fail(http.StatusBadRequest, errorBody(duplicateProfileMessage(other)))
+			return
 		}
 	}
+	// 先存档、后同步：存档被拒（版本冲突）时团队和控制会话都不变，不会出现
+	// 「会话已换成新模型、能力档还是旧的」。
 	teamRow.UpdatedAt = time.Now()
 	if err := h.server.TeamStore.SaveTeam(teamRow); err != nil {
 		h.failTeamStoreError(err)
 		return
 	}
-	h.output(http.StatusOK, h.teamProject(teamRow), contentTypeJSON, "")
+	result := h.teamProject(teamRow)
+	// Lead 的模型或强度只要出现在请求里就同步一次（值没变也同步）：上一次同步
+	// 失败后，把同一份设置再存一次就是重试。控制会话不在线时不拉起进程，
+	// 下次打开按最新能力档补上；同步失败把原因带回前端。普通能力档只影响
+	// 之后新开的工作线会话。
+	if settingsTouched && member.ID == teamRow.LeadID && teamRow.LeadSessionID != "" {
+		if warning := h.server.syncLeadControlSettings(member, teamRow.LeadSessionID, resetToDefault); warning != "" {
+			log.Printf("team %s Lead 控制会话设置未同步: %s", teamRow.ID, warning)
+			result.Set("warning", warning)
+		}
+	}
+	h.output(http.StatusOK, result, contentTypeJSON, "")
+}
+
+// duplicateProfile 返回与 member 能力相同的另一个成员：Agent、模型、推理
+// 强度、角色都相同即重复（docs/team-member-profiles-design.md §3——同一能力档
+// 可以同时承担多个任务，无需添加两份）。skip 是正在编辑的成员自身。
+func duplicateProfile(members []team.TeamMember, member team.TeamMember, skip string) (team.TeamMember, bool) {
+	for _, other := range members {
+		if other.ID == skip || other.ID == member.ID {
+			continue
+		}
+		if other.AgentKind == member.AgentKind && strings.TrimSpace(other.Model) == strings.TrimSpace(member.Model) &&
+			other.Effort == member.Effort && other.Role == member.Role {
+			return other, true
+		}
+	}
+	return team.TeamMember{}, false
+}
+
+func profileLabel(member team.TeamMember) string {
+	if name := strings.TrimSpace(member.Name); name != "" {
+		return name
+	}
+	return member.ID
+}
+
+func duplicateProfileMessage(other team.TeamMember) string {
+	return "能力档重复：与「" + profileLabel(other) + "」的 Agent、模型、推理强度和角色都相同。同一能力档可以同时承担多个任务，无需再添加一份"
+}
+
+// disabledLeadMessage 是把已下线能力档设为主控/默认评审时的拒绝原因。
+func disabledLeadMessage(role string, member team.TeamMember) string {
+	return "不能把已下线的能力档设为" + role + "（" + profileLabel(member) + "）：它的任务会全部停靠。请先在团队设置中让它重新上线"
 }
 
 func (h *handler) handleMemberDelete(teamID, memberID string) {
@@ -793,14 +885,16 @@ func (h *handler) teamConversation(threadID, teamID string) (*team.Team, error) 
 		if teamRow == nil {
 			return nil, errors.New("团队不存在，请刷新后重试")
 		}
-		if teamLeadSessionID(teamRow) != threadID {
+		// 懒物化 Agent 的主控会话有两个名字（占位 id 与物化后的后端 id），
+		// 从主列表按任一个打开都必须仍是团队聊天。
+		if !h.server.sameLeadSession(teamRow, threadID) {
 			return nil, errors.New("当前会话不是该团队的负责人会话")
 		}
 		return teamRow, nil
 	}
 	var matched *team.Team
 	for _, candidate := range h.server.TeamStore.Teams() {
-		if teamLeadSessionID(candidate) != threadID {
+		if !h.server.sameLeadSession(candidate, threadID) {
 			continue
 		}
 		if matched != nil {
@@ -2647,6 +2741,21 @@ func (h *handler) teamProject(teamRow *team.Team) *jsoncompat.Object {
 			member.Set("available", h.server.teamAgentAvailable(objectString(member.MustGet("agentKind"))))
 		}
 	}
+	// leadSessionAliases：主控会话的别名（懒物化 Agent 物化后的后端 id）。前端
+	// 用它识别团队聊天——主列表里这一行用的是后端 id，不等于 leadSessionId。
+	if lead := teamLeadMember(teamRow); lead != nil && teamRow.LeadSessionID != "" {
+		if manager := h.server.acpAgentSet()[lead.AgentKind]; manager != nil {
+			aliases := &jsoncompat.Array{}
+			for _, alias := range manager.Aliases(teamRow.LeadSessionID) {
+				if alias != "" && alias != teamRow.LeadSessionID {
+					aliases.Items = append(aliases.Items, alias)
+				}
+			}
+			if len(aliases.Items) > 0 {
+				object.Set("leadSessionAliases", aliases)
+			}
+		}
+	}
 	return object
 }
 
@@ -2786,12 +2895,37 @@ func deliveryPlainText(text string) string {
 // runSessionsProjection 是运行详情的会话用量：本 Run 开过的执行会话数、在途
 // 数与 Run 并行上限；gatewayLive/gatewayLimit 是网关所有团队的在途总数与上限
 // （0 = 不限），派发被网关总上限挡住时界面据此说明原因。
+//
+// inFlight 是在途任务数，按调度准入的同款状态（dispatching/running）统计，
+// 因此包含 Lead 控制回合——它占并行名额，但 opened 只数工作线会话。纯主控
+// 回合会显示「在途 1 · 已开 0」，界面用 leadInFlight 把主控回合单列。
+// teamInFlight 是团队内各未结束 Run 的在途合计：并行上限按这个合计准入
+// （多个 Run 并行时单个 Run 的在途数说明不了名额为什么没放出）。它按快照
+// 统计，不含派发窗口里尚未落 dispatching 的任务（gatewayLive 含派发窗口），
+// 派发刚登记的那一刻可能比准入看到的数字偏小。
 func (h *handler) runSessionsProjection(run *team.Run, teamRow *team.Team) *jsoncompat.Object {
 	usage := team.RunSessions(run, teamRow)
 	sessions := jsoncompat.NewObject()
 	sessions.Set("opened", jsoncompat.Num(usage.Opened))
 	sessions.Set("inFlight", jsoncompat.Num(usage.InFlight))
 	sessions.Set("limit", jsoncompat.Num(usage.Limit))
+	leadInFlight, teamInFlight := 0, 0
+	for _, sibling := range h.server.TeamStore.RunsByTeam(run.TeamID) {
+		if team.RunTerminal(sibling.Status) {
+			continue
+		}
+		for i := range sibling.Tasks {
+			switch sibling.Tasks[i].Status {
+			case team.TaskDispatching, team.TaskRunning:
+				teamInFlight++
+				if sibling.ID == run.ID && sibling.Tasks[i].ExecutionContext == team.ExecutionContextLeadControl {
+					leadInFlight++
+				}
+			}
+		}
+	}
+	sessions.Set("leadInFlight", jsoncompat.Num(leadInFlight))
+	sessions.Set("teamInFlight", jsoncompat.Num(teamInFlight))
 	if h.server.Teams != nil {
 		live, limit := h.server.Teams.LiveSessionUsage()
 		sessions.Set("gatewayLive", jsoncompat.Num(live))

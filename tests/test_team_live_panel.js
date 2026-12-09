@@ -186,6 +186,14 @@ test('run sessions label shows in-flight usage while running and opened count af
     assert.match(teamRunSessionsLabel({...sessions,gatewayLimit:0},true).title,/网关所有团队在途 10（不限）/);
     assert.equal(teamRunSessionsLabel({opened:0,inFlight:0,limit:12},true),null,'还没开会话时不显示');
     assert.equal(teamRunSessionsLabel(undefined,true),null,'旧响应没有 sessions 字段时不显示');
+    // 在途是在途任务数（与并行上限同口径），含 Lead 控制回合；已开只数工作线
+    // 会话。纯主控回合不能显示成「在途 1 · 已开 0」这种自相矛盾的样子。
+    const leadRound=teamRunSessionsLabel({opened:0,inFlight:1,leadInFlight:1,limit:8,teamInFlight:3},true);
+    assert.equal(leadRound.text,'会话 在途 0 + 主控 / 8 · 已开 0');
+    assert.match(leadRound.title,/在途含主控回合/);
+    assert.match(leadRound.title,/并行上限 8，按团队内各 Run 的在途合计：当前 3/);
+    assert.equal(teamRunSessionsLabel({opened:5,inFlight:4,leadInFlight:1,limit:8,teamInFlight:4},true).text,'会话 在途 3 + 主控 / 8 · 已开 5');
+    assert.equal(teamRunSessionsLabel({opened:12,inFlight:10,leadInFlight:0,limit:12,teamInFlight:10},true).text,'会话 在途 10 / 12 · 已开 12','没有主控回合在途时不加后缀');
   }finally{global.BridgeI18n=saved;}
 });
 

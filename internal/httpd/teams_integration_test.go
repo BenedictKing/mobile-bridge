@@ -1267,9 +1267,12 @@ func TestTeamIntegrationWriteLockMutualExclusion(t *testing.T) {
 	leadSession := env.createMemberSession(t, "lead-sess", "主控")
 	sessionA := env.createMemberSession(t, "dev1-sess", "写者一")
 	sessionB := env.createMemberSession(t, "dev2-sess", "写者二")
+	// 能力档按 Agent + 模型 + 强度 + 角色查重：两个可派发的同规格写者得有
+	// 一处不同。这里用角色区分（reviewer 角色只影响默认评审的回退，不影响写锁
+	// 与派发顺序）；换一种 Agent 会让两条派发落在不同 manager 上、持锁先后不定序。
 	teamID := env.createTeamWithMembers(t, `[{"id":"lead","sessionId":"`+leadSession+
 		`","role":"lead"},{"id":"dev1","sessionId":"`+sessionA+
-		`","role":"member"},{"id":"dev2","sessionId":"`+sessionB+`","role":"member"}]`)
+		`","role":"member"},{"id":"dev2","sessionId":"`+sessionB+`","role":"reviewer"}]`)
 	runID := env.createRun(t, teamID, `{"goal":"写锁互斥","mode":"pipeline","plan":[
 		{"id":"w1","memberId":"dev1","prompt":"首任务 hold 独占写入 ONE","writeLock":"exclusive"},
 		{"id":"w2","memberId":"dev2","prompt":"次任务 hold 独占写入 TWO","writeLock":"exclusive"}]}`)

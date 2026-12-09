@@ -8,8 +8,10 @@ package httpd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +36,10 @@ type profileSessionRequest struct {
 }
 
 // createProfileSession 按能力档创建会话并应用模型与推理强度。账本已有同键
-// 记录时返回原会话（并对在线会话补一次设置，覆盖上次设置失败后的重试）。
-// 设置失败返回错误：能力档声明的模型不可用时不静默退回默认模型。
+// 记录时返回原会话并补一次设置：续用的会话可能已被空闲回收或网关刚重启，
+// 多数 Agent 只在进程内保留模型选择，不补就会带着默认模型执行。
+// 设置失败返回错误：能力档声明的模型不可用时不静默退回默认模型；本次新建
+// 的会话随即回收，不在列表里留下孤儿。
 func (s *Server) createProfileSession(req profileSessionRequest) (string, int, error) {
 	member := req.member
 	if member == nil || req.cwd == "" {
@@ -67,12 +71,31 @@ func (s *Server) createProfileSession(req profileSessionRequest) (string, int, e
 		if entry.ID == "" {
 			return "", http.StatusConflict, errors.New("上次会话创建结果尚不确定，请稍后重试")
 		}
+		if s.hiddenSession(entry.ID) {
+			// 账本记下的会话已被删除（例如项目默认团队被删时主控会话随团队移出
+			// 列表，之后同一固定键再建团）：隐藏的会话打不开，不能让团队绑上去。
+			// 撤回这条记录后按新请求重新创建。
+			if err := ledger.forget(req.creationID); err != nil {
+				return "", http.StatusServiceUnavailable, err
+			}
+			return s.createProfileSession(req)
+		}
 		if !isCodex {
+			// 会话不在线时先打开：设置只能下发给在线句柄。打不开（Agent 侧已
+			// 清理）不在这里报错，交给派发端的会话失效重建路径换新会话。
+			if manager.Get(entry.ID) == nil && entry.ProjectCwd != "" {
+				if _, openErr := manager.Open(entry.ID, entry.ProjectCwd, manager.InitializeTimeout); openErr != nil {
+					log.Printf("team 会话 %s（%s）续用前打开失败: %v", entry.ID, agent, openErr)
+				}
+			}
 			if live := manager.Get(entry.ID); live != nil {
 				if err := s.applyProfileSettings(member, entry.ID); err != nil {
 					return "", http.StatusConflict, err
 				}
 			}
+		} else if err := s.applyProfileSettings(member, entry.ID); err != nil {
+			// Codex 线程设置随线程下发，不依赖本网关是否正持有进程。
+			return "", http.StatusConflict, err
 		}
 		return entry.ID, 0, nil
 	}
@@ -93,7 +116,11 @@ func (s *Server) createProfileSession(req profileSessionRequest) (string, int, e
 			}
 			return "", http.StatusConflict, createErr
 		}
-		if err := ledger.complete(req.creationID, session.ID); err != nil {
+		// 账本记下能力档快照（重新打开时补回设置）与 Agent 新会话的默认设置
+		// （能力档改回「默认」时显式下发）。账本写不进去就无法幂等，回收会话。
+		if err := ledger.completeProfile(req.creationID, session.ID, &creationProfile{Agent: agent, Model: member.Model, Effort: member.Effort},
+			freshSessionDefaults(agent, session)); err != nil {
+			s.discardNewProfileSession(agent, session.ID, req.creationID)
 			return "", http.StatusServiceUnavailable, err
 		}
 		sessionID = session.ID
@@ -103,19 +130,254 @@ func (s *Server) createProfileSession(req profileSessionRequest) (string, int, e
 		}
 	}
 	if err := s.applyProfileSettings(member, sessionID); err != nil {
+		s.discardNewProfileSession(agent, sessionID, req.creationID)
 		return "", http.StatusConflict, err
 	}
 	return sessionID, 0, nil
 }
 
-// applyProfileSettings 把能力档的模型与推理强度应用到会话；能力档未指定时
-// 保持 Agent 默认。错误文案面向团队设置：提示用户更换能力档的模型。
+// freshSessionDefaults 读取新会话建立时 Agent 自报的模型与推理强度，即该
+// Agent 的「默认」。两者都没有（Agent 不提供这两个选项）时返回 nil。
+func freshSessionDefaults(agent string, session *acpruntime.Session) *creationProfile {
+	snapshot := session.Snapshot()
+	model, _ := snapshot.MustGet("model").(string)
+	effort, _ := snapshot.MustGet("effort").(string)
+	if model == "" && effort == "" {
+		return nil
+	}
+	return &creationProfile{Agent: agent, Model: model, Effort: effort}
+}
+
+// discardNewProfileSession 回收本次请求刚建、却没能用上的会话（账本写入失败
+// 或能力档设置下发失败）：关闭句柄并从列表隐藏（Agent 侧记录保留，与普通
+// 删除一致），再撤回创建记录，重试时重新创建而不是复用带错模型的会话。
+func (s *Server) discardNewProfileSession(agent, sessionID, creationID string) {
+	if agent == "codex" {
+		if s.Codex != nil {
+			if err := s.Codex.DeleteThread(sessionID); err != nil {
+				log.Printf("team Codex 会话 %s 回收失败，改为隐藏: %v", sessionID, err)
+				s.hideSessions(sessionID)
+			}
+		}
+	} else if manager := s.acpAgentSet()[agent]; manager != nil {
+		if _, err := manager.Drop(sessionID, s.hideFunc()); err != nil {
+			log.Printf("team 会话 %s（%s）回收失败: %v", sessionID, agent, err)
+			_, _ = manager.Drop(sessionID, nil)
+		}
+	}
+	if s.Creations != nil {
+		if err := s.Creations.forget(creationID); err != nil {
+			log.Printf("team 会话 %s 的创建记录撤回失败: %v", sessionID, err)
+		}
+	}
+}
+
+func (s *Server) hideFunc() func(...string) error {
+	if s.Hidden == nil {
+		return nil
+	}
+	return s.Hidden.hide
+}
+
+func (s *Server) hideSessions(ids ...string) {
+	if s.Hidden == nil {
+		return
+	}
+	if err := s.Hidden.hide(ids...); err != nil {
+		log.Printf("会话隐藏记录保存失败（%v）: %v", ids, err)
+	}
+}
+
+// syncLeadControlSettings 在 Lead 能力档的模型或强度保存后同步到当前控制
+// 会话，返回需要展示给用户的告警（空串表示无需提示）。控制会话不在线时
+// 不为一次设置请求拉起 Agent 进程：下次打开会话时由 restoreProfileSettings
+// 按最新能力档补上。resetToDefault 表示这次保存把原先显式指定的模型或强度
+// 改回了「默认」。
+func (s *Server) syncLeadControlSettings(member *team.TeamMember, sessionID string, resetToDefault bool) string {
+	if member == nil || sessionID == "" {
+		return ""
+	}
+	manager := s.acpAgentSet()[member.AgentKind]
+	if manager == nil || manager.Get(sessionID) == nil {
+		return ""
+	}
+	if resetToDefault {
+		if _, defaults := s.Creations.profileFor(sessionID); defaults == nil {
+			return "能力档已保存，但这个主控会话没有记录 Agent 的默认模型与强度，仍沿用上次的设置；请在团队设置中「重置主控会话」后生效"
+		}
+	}
+	if err := s.applyProfileSettings(member, sessionID); err != nil {
+		model, effort := member.Model, member.Effort
+		if model == "" {
+			model = "默认模型"
+		}
+		if effort == "" {
+			effort = "默认强度"
+		}
+		return fmt.Sprintf("能力档已保存，但未同步到主控会话（%s / %s）：%s。可点「重试同步」再试一次", model, effort, err.Error())
+	}
+	return ""
+}
+
+// profileForSession 找出会话绑定的能力档：主控会话取团队当前的 Lead 能力档；
+// 工作线会话取创建时记在账本里的能力档快照（团队设置后来改了也不套用到
+// 已绑定的旧会话）。与团队无关的会话返回 nil。
+func (s *Server) profileForSession(kind, sessionID string) *team.TeamMember {
+	if sessionID == "" {
+		return nil
+	}
+	if s.TeamStore != nil {
+		for _, teamRow := range s.TeamStore.Teams() {
+			if lead := teamLeadMember(teamRow); lead != nil && lead.AgentKind == kind && s.sameLeadSession(teamRow, sessionID) {
+				return lead
+			}
+		}
+	}
+	if s.Creations == nil {
+		return nil
+	}
+	if entry, ok := s.Creations.entryForSession(sessionID); ok && entry.Profile.Agent == kind {
+		return profileMember(entry)
+	}
+	// 懒物化 Agent 的工作线会话按占位 id 登记，重新打开后句柄是物化出的后端
+	// id：按别名再找一遍。
+	manager := s.acpAgentSet()[kind]
+	for _, entry := range s.Creations.profileEntries() {
+		if entry.Profile.Agent == kind && sameACPSession(manager, entry.ID, sessionID) {
+			return profileMember(entry)
+		}
+	}
+	return nil
+}
+
+// profileMember 把创建记录里的能力档快照还原成可下发的成员设置。
+func profileMember(entry creationEntry) *team.TeamMember {
+	name := "能力档"
+	if entry.Title != "" {
+		name = strings.TrimPrefix(entry.Title, "团队执行 · ")
+	}
+	return &team.TeamMember{ID: "profile", AgentKind: entry.Profile.Agent, Model: entry.Profile.Model,
+		Effort: entry.Profile.Effort, Name: name, Enabled: true}
+}
+
+// restoreProfileSettings 在团队会话被重新打开后补回能力档设置。多数 Agent
+// 只在进程内保留模型选择，被空闲回收或网关重启后重新打开的会话回到 Agent
+// 默认；不补的话 Lead 回合和工作线任务会静默换回默认模型。失败只记日志：
+// 打开会话的请求可能只是查看，派发前的补设置由 createProfileSession 报错。
+func (s *Server) restoreProfileSettings(kind string, session *acpruntime.Session) {
+	if session == nil {
+		return
+	}
+	member := s.profileForSession(kind, session.ID)
+	if member == nil {
+		return
+	}
+	if err := s.applyProfileSettings(member, session.ID); err != nil {
+		log.Printf("team 会话 %s 重新打开后未恢复能力档设置（%s）: %v", session.ID, member.Name, err)
+	}
+}
+
+// sameACPSession 判断两个 id 是否指向同一会话：懒物化 Agent（zcode、
+// workbuddy）的占位 id 在首条消息后物化为后端 sess_ id，两者是同一会话的
+// 两个名字。
+func sameACPSession(manager *acpruntime.Manager, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if manager == nil {
+		return false
+	}
+	return manager.CanonicalID(a) == b || manager.CanonicalID(b) == a
+}
+
+// sameLeadSession 判断 sessionID 是否就是团队当前的 Lead 控制会话（含别名）。
+func (s *Server) sameLeadSession(teamRow *team.Team, sessionID string) bool {
+	lead := teamLeadSessionID(teamRow)
+	if lead == "" || sessionID == "" {
+		return false
+	}
+	if lead == sessionID {
+		return true
+	}
+	leadMember := teamLeadMember(teamRow)
+	if leadMember == nil {
+		return false
+	}
+	return sameACPSession(s.acpAgentSet()[leadMember.AgentKind], lead, sessionID)
+}
+
+// teamOwningLeadSession 返回以 sessionID 作为 Lead 控制会话的团队（含别名）。
+func (s *Server) teamOwningLeadSession(sessionID string) *team.Team {
+	if s.TeamStore == nil || sessionID == "" {
+		return nil
+	}
+	for _, teamRow := range s.TeamStore.Teams() {
+		if s.sameLeadSession(teamRow, sessionID) {
+			return teamRow
+		}
+	}
+	return nil
+}
+
+// retireLeadControlSession 把不再属于任何团队的主控会话移出列表（团队删除
+// 后它既不能当团队聊天，也不该在主列表里留一条孤儿行）。Agent 侧记录保留。
+func (s *Server) retireLeadControlSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	manager := s.lookupACPOwner(sessionID, true).manager
+	if manager == nil {
+		s.hideSessions(sessionID)
+		return
+	}
+	if _, err := manager.Drop(sessionID, s.hideFunc()); err != nil {
+		log.Printf("team 主控会话 %s 移除失败: %v", sessionID, err)
+		_, _ = manager.Drop(sessionID, nil)
+		s.hideSessions(sessionID)
+	}
+}
+
+// effortWordFor 把 Agent 侧的思考强度原值反查成网关八档词表里的词；原值本身
+// 是词表里的词时原样返回，查不到返回空串（该 Agent 没有对应档位）。
+func effortWordFor(manager *acpruntime.Manager, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if manager != nil && manager.EffortMap[raw] != "" {
+		return raw
+	}
+	words := []string{}
+	if manager != nil {
+		for word, mapped := range manager.EffortMap {
+			if mapped == raw {
+				words = append(words, word)
+			}
+		}
+	}
+	sort.Strings(words)
+	if len(words) == 0 {
+		return ""
+	}
+	return words[0]
+}
+
+// applyProfileSettings 把能力档的模型与推理强度应用到会话。能力档未指定
+// （空串）即「Agent 默认」：对 ACP 会话，空串在 UpdateSettings 里表示「不改」，
+// 所以这里换算成该会话建立时 Agent 自报的默认值显式下发，改回默认才能真正
+// 恢复；没有记录默认值的旧会话保持现状。错误文案面向团队设置：提示用户更换
+// 能力档的模型。
 func (s *Server) applyProfileSettings(member *team.TeamMember, sessionID string) error {
-	if member == nil || (member.Model == "" && member.Effort == "") {
+	if member == nil {
 		return nil
 	}
 	var err error
 	if member.AgentKind == "codex" {
+		if member.Model == "" && member.Effort == "" {
+			return nil
+		}
 		if s.Codex == nil {
 			return errors.New("Codex 未接入，无法设置能力档模型")
 		}
@@ -129,7 +391,21 @@ func (s *Server) applyProfileSettings(member *team.TeamMember, sessionID string)
 		if session == nil {
 			return errors.New("会话不在线，无法设置能力档模型")
 		}
-		_, err = manager.UpdateSettings(session, member.Model, member.Effort, nil)
+		model, effort := member.Model, member.Effort
+		if model == "" || effort == "" {
+			if _, defaults := s.Creations.profileFor(sessionID); defaults != nil {
+				if model == "" {
+					model = defaults.Model
+				}
+				if effort == "" {
+					effort = effortWordFor(manager, defaults.Effort)
+				}
+			}
+		}
+		if model == "" && effort == "" {
+			return nil
+		}
+		_, err = manager.UpdateSettings(session, model, effort, nil)
 	}
 	if err != nil {
 		label := member.Name

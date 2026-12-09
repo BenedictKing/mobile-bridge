@@ -152,6 +152,15 @@ func (h *handler) handleSessionDelete(threadID string) {
 	result.Set("id", threadID)
 	result.Set("host", "local")
 
+	// 团队的 Lead 控制会话是团队聊天的身份（Team.LeadSessionID）：当普通聊天
+	// 删掉后绑定悬空，团队聊天整条失效。要换会话走团队设置的「重置主控会话」，
+	// 要连团队一起结束走删除团队（那里会一并清理它）。
+	if owner := h.server.teamOwningLeadSession(threadID); owner != nil {
+		body := errorBody("这是团队「" + owner.Name + "」的主控会话，删除后团队聊天会失效。要更换请在团队设置中「重置主控会话」")
+		body.Set("code", "team_lead_session")
+		h.fail(http.StatusConflict, body)
+		return
+	}
 	hidden := h.server.hiddenSession(threadID)
 	manager := h.server.lookupACPOwner(threadID, true).manager
 	ids := []string{threadID}

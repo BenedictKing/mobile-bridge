@@ -42,9 +42,24 @@ type creationEntry struct {
 	SourceID        string `json:"sourceId,omitempty"`
 	SourceNotice    string `json:"sourceNotice,omitempty"`
 	SourceOperation string `json:"sourceOperation,omitempty"`
+	// Profile / Defaults 只在按团队能力档创建的会话上有值（team_profiles.go）：
+	// 前者是创建时的能力档快照，会话被空闲回收或网关重启后重新打开时据此补回
+	// 模型与强度；后者是该会话建立时 Agent 自报的模型与强度（即「默认」），
+	// 能力档改回默认时显式下发，因为空串在 UpdateSettings 里表示「不改」。
+	Profile  *creationProfile `json:"profile,omitempty"`
+	Defaults *creationProfile `json:"defaults,omitempty"`
 
 	dispatchInFlight bool
 	dispatchAccepted bool
+}
+
+// creationProfile 是一份模型设置：Agent kind、模型 id 与推理强度。Defaults
+// 里的 Effort 是 Agent 侧原值（configOptions 的 currentValue），应用前须经
+// Manager.EffortMap 反查成网关词表。
+type creationProfile struct {
+	Agent  string `json:"agent,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // creations deduplicates create retries by the phone's request id: the same
@@ -113,21 +128,40 @@ func (c *creations) teamWorkSessionIDs() map[string]bool {
 	return ids
 }
 
-// teamWorkRow 判断列表行是否团队工作线会话（按别名匹配）：创建记录登记的是
-// Agent 返回的会话 id，列表行可能用网关占位 id（zcode 的 sess_ 占位）。
-func teamWorkRow(teamWork map[string]bool, manager *acpruntime.Manager, id string) bool {
-	if teamWork[id] {
-		return true
-	}
+// teamWorkAliases 把团队工作线会话的别名一并计入集合：懒物化 Agent（zcode、
+// workbuddy）的创建记录登记占位 id，物化后列表行改用后端 sess_ id，两个方向
+// 都要命中。别名解析每个候选 id 读一次映射文件，逐行调用 Manager.Aliases 会让
+// 一次列表刷新做「行数 × 已创建会话数」次解析且全部在 manager 锁内；这里每次
+// 刷新每种 Agent 只解析「工作线会话 + 已创建会话 + 在线会话」一遍。
+func teamWorkAliases(teamWork map[string]bool, manager *acpruntime.Manager) map[string]bool {
 	if len(teamWork) == 0 || manager == nil {
-		return false
+		return teamWork
 	}
-	for _, alias := range manager.Aliases(id) {
-		if teamWork[alias] {
-			return true
+	expanded := make(map[string]bool, len(teamWork)*2)
+	for id := range teamWork {
+		expanded[id] = true
+		if canonical := manager.CanonicalID(id); canonical != "" {
+			expanded[canonical] = true
 		}
 	}
-	return false
+	adopt := func(id string) {
+		if expanded[id] {
+			return
+		}
+		if canonical := manager.CanonicalID(id); canonical != "" && teamWork[canonical] {
+			expanded[id] = true
+		}
+	}
+	for _, row := range manager.Created.Rows(manager.Kind) {
+		id, _ := row.MustGet("sessionId").(string)
+		if id != "" {
+			adopt(id)
+		}
+	}
+	for _, session := range manager.Active() {
+		adopt(session.ID)
+	}
+	return expanded
 }
 
 // begin atomically claims a request id or returns its existing entry.
@@ -149,6 +183,74 @@ func (c *creations) begin(requestID string, entry *creationEntry) (*creationEntr
 
 func (c *creations) complete(requestID, id string) error {
 	return c.update(requestID, func(entry *creationEntry) { entry.ID = id })
+}
+
+// completeProfile 记录一个按团队能力档创建的会话：会话 id、能力档快照与
+// Agent 新会话的默认设置，一次写入。
+func (c *creations) completeProfile(requestID, id string, profile, defaults *creationProfile) error {
+	return c.update(requestID, func(entry *creationEntry) {
+		entry.ID = id
+		entry.Profile = profile
+		entry.Defaults = defaults
+	})
+}
+
+// forget 撤销一条创建记录。只在会话已被网关确认丢弃后调用（能力档设置下发
+// 失败时回收刚建的会话）：下次同一请求重新创建，而不是复用被丢弃的会话。
+func (c *creations) forget(requestID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[requestID]
+	if entry == nil {
+		return nil
+	}
+	delete(c.entries, requestID)
+	if err := c.saveLocked(); err != nil {
+		c.entries[requestID] = entry
+		return err
+	}
+	return nil
+}
+
+// profileFor 返回会话对应的能力档快照与默认设置（按创建记录登记的会话 id
+// 匹配）。普通聊天没有创建记录或记录不带能力档时返回 nil。
+func (c *creations) profileFor(sessionID string) (profile, defaults *creationProfile) {
+	entry, ok := c.entryForSession(sessionID)
+	if !ok {
+		return nil, nil
+	}
+	return entry.Profile, entry.Defaults
+}
+
+// profileEntries 返回所有带能力档快照的创建记录副本（按会话别名再查一遍时用）。
+func (c *creations) profileEntries() []creationEntry {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries := make([]creationEntry, 0, len(c.entries))
+	for _, entry := range c.entries {
+		if entry.Profile != nil {
+			entries = append(entries, *entry)
+		}
+	}
+	return entries
+}
+
+// entryForSession 返回登记了该会话、且带能力档快照的创建记录副本。
+func (c *creations) entryForSession(sessionID string) (creationEntry, bool) {
+	if c == nil || sessionID == "" {
+		return creationEntry{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.entries {
+		if entry.ID == sessionID && entry.Profile != nil {
+			return *entry, true
+		}
+	}
+	return creationEntry{}, false
 }
 
 // release removes an id-less claim after the target definitively failed to

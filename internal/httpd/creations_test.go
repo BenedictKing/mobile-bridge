@@ -3,6 +3,7 @@ package httpd
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
@@ -170,27 +171,68 @@ func TestCloseUncertainMigrationAllowsHandoffWithoutMarkingSent(t *testing.T) {
 	}
 }
 
-// TestTeamWorkRowMatchesAliases：创建记录登记的是 session/new 返回的占位 id，
-// 侧栏列表行可能用物化后的后端 id（zcode），过滤必须按别名命中。
-func TestTeamWorkRowMatchesAliases(t *testing.T) {
+// TestTeamWorkAliasesMatchesAliases：创建记录登记的是 session/new 返回的占位
+// id，侧栏列表行可能用物化后的后端 id（zcode），过滤必须按别名命中。
+func TestTeamWorkAliasesMatchesAliases(t *testing.T) {
 	manager := acpruntime.NewCommand([]string{"/usr/bin/false"})
 	manager.Kind = "zcode"
 	manager.Created = acpruntime.LoadCreated(filepath.Join(t.TempDir(), "created-sessions.json"))
 	manager.Created.Remember("zcode", "placeholder-1", "/tmp", "工作线", 1)
+	manager.Created.Remember("zcode", "placeholder-2", "/tmp", "普通会话", 2)
 	manager.Canonical = func(id string) string {
-		if id == "placeholder-1" {
+		switch id {
+		case "placeholder-1":
 			return "sess_backend-1"
+		case "placeholder-2":
+			return "sess_backend-2"
 		}
 		return ""
 	}
-	teamWork := map[string]bool{"placeholder-1": true}
-	if !teamWorkRow(teamWork, manager, "placeholder-1") {
-		t.Fatal("记录里的 id 应直接命中")
+	teamWork := map[string]bool{"placeholder-1": true, "sess_backend-2": true}
+	expanded := teamWorkAliases(teamWork, manager)
+	for _, id := range []string{"placeholder-1", "sess_backend-1", "sess_backend-2", "placeholder-2"} {
+		if !expanded[id] {
+			t.Fatalf("%s 应按别名命中团队工作线会话", id)
+		}
 	}
-	if !teamWorkRow(teamWork, manager, "sess_backend-1") {
-		t.Fatal("物化后的后端 id 应按别名命中团队工作线会话")
-	}
-	if teamWorkRow(teamWork, manager, "sess_other") {
+	if expanded["sess_other"] {
 		t.Fatal("无关会话不应被过滤")
+	}
+	// 没有团队工作线会话时不解析任何别名，原集合直接透传。
+	plain := teamWorkAliases(map[string]bool{}, manager)
+	if len(plain) != 0 {
+		t.Fatalf("空集合不应展开: %v", plain)
+	}
+}
+
+// 一次列表刷新里别名解析的次数只与「团队工作线会话数 + 已创建会话数」有关，
+// 不随列表行数相乘：逐行调用 Manager.Aliases 会让 100 行 × 512 条创建记录
+// 触发五万多次映射文件解析，且全部发生在 manager 锁内。
+func TestTeamWorkAliasesLookupsDoNotScaleWithRows(t *testing.T) {
+	manager := acpruntime.NewCommand([]string{"/usr/bin/false"})
+	manager.Kind = "zcode"
+	manager.Created = acpruntime.LoadCreated(filepath.Join(t.TempDir(), "created-sessions.json"))
+	for index := 0; index < 512; index++ {
+		manager.Created.Remember("zcode", "created-"+strconv.Itoa(index), "/tmp", "会话", int64(index))
+	}
+	lookups := 0
+	manager.Canonical = func(id string) string {
+		lookups++
+		return ""
+	}
+	teamWork := map[string]bool{"placeholder-team": true}
+	expanded := teamWorkAliases(teamWork, manager)
+	perRefresh := lookups
+	// 一页 100 行的列表刷新：每行一次集合查询，不再逐行解析别名。
+	for index := 0; index < 100; index++ {
+		if expanded["created-"+strconv.Itoa(index)] {
+			t.Fatal("普通会话被误判为团队工作线会话")
+		}
+	}
+	if lookups != perRefresh {
+		t.Fatalf("按行查询又触发 %d 次别名解析", lookups-perRefresh)
+	}
+	if limit := len(teamWork) + 512 + 2; perRefresh > limit {
+		t.Fatalf("一次刷新解析 %d 次别名，超过 %d", perRefresh, limit)
 	}
 }

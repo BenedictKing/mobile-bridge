@@ -2481,9 +2481,19 @@ function deleteChatMessage(result,native){
   if(result.warning)return t('原生删除失败，已从列表移除；电脑端记录可能仍保留');
   return native?t('已从列表移除；电脑端记录可能仍保留'):t('已从列表移除；Agent 侧记录仍保留');
 }
+// 团队主控会话是团队聊天的身份，不能当普通聊天删除（服务端同样拒绝）：删掉后
+// 团队绑定悬空、团队聊天整条失效。要换会话去团队设置「重置主控会话」。
+function chatDetailsDeleteBlocked(){return currentHost==='local'&&!!teamChat?.teamForSession(currentId);}
+function syncChatDetailsDelete(){
+  const blocked=chatDetailsDeleteBlocked();
+  $('delete-chat').hidden=blocked;
+  $('delete-chat-hint').hidden=!blocked;
+  if(blocked)$('delete-chat-hint').textContent=t('团队主控会话不能删除：要更换请在团队设置中「重置主控会话」，要结束请删除团队');
+}
 let deleteChatBusy=false;
 $('delete-chat').onclick=async()=>{
   if(!currentId||deleteChatBusy)return;
+  if(chatDetailsDeleteBlocked()){toast(t('团队主控会话不能删除：要更换请在团队设置中「重置主控会话」，要结束请删除团队'));return;}
   const target={id:currentId,host:currentHost};
   const native=target.host==='local'&&(state?.agent==='codex'||!state);
   if(!window.confirm(deleteChatConfirmation(native)))return;
@@ -2558,7 +2568,7 @@ const teamChat=typeof TeamChatController==='undefined'?null:new TeamChatControll
     const fallback=resolveDefaultCompact();
     compactMethod=fallback.kind;compactScope=fallback.scope;
     $('compact-instructions').value='';$('compact-error').textContent='';renderCompactState();
-    closeSettings?.();$('chat-details-dialog').showModal();
+    closeSettings?.();syncChatDetailsDelete();$('chat-details-dialog').showModal();
   }catch(error){toast(error.message);}
 },onResetLead:async(team,closeSettings)=>{
   if(!team.leadSessionId){toast('团队缺少主控会话');return;}

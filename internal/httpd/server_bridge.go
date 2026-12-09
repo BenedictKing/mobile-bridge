@@ -199,9 +199,15 @@ func (s *Server) openACP(kind string, manager *acpruntime.Manager, threadID stri
 		return acpResolution{kind: kind, manager: manager,
 			err: errors.New("找不到这个会话的工作目录，请稍后刷新列表")}
 	}
+	// Open 对已在线的会话原样返回句柄；只有真的重新加载（空闲回收、网关重启
+	// 之后）才需要补回团队能力档的模型设置。
+	reopened := manager.Peek(threadID) == nil
 	session, err := manager.Open(threadID, cwd, manager.InitializeTimeout)
 	if err != nil {
 		return acpResolution{kind: kind, manager: manager, err: err}
+	}
+	if reopened {
+		s.restoreProfileSettings(kind, session)
 	}
 	return acpResolution{kind: kind, manager: manager, session: session}
 }

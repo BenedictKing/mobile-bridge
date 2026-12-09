@@ -26,3 +26,57 @@ test('delete result distinguishes native deletion and each hidden mode',()=>{
   assert.equal(deleteChatMessage({mode:'hidden'},true),'已从列表移除；电脑端记录可能仍保留');
   assert.equal(deleteChatMessage({mode:'hidden'},false),'已从列表移除；Agent 侧记录仍保留');
 });
+
+// 团队主控会话是团队聊天的身份，不能当普通聊天删除：详情里隐藏删除入口并
+// 说明去处，点击也被拦下（服务端同样拒绝）。
+function loadDeleteGuard({session,teamForSession}){
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function chatDetailsDeleteBlocked'),end=source.indexOf('function initializeAccounts',start);
+  assert.ok(start>0&&end>start,'delete guard slice exists');
+  const nodes={},calls=[];
+  const context={t:value=>value,toasted:[],
+    $:id=>nodes[id]||(nodes[id]={hidden:false,disabled:false,textContent:''}),
+    currentHost:'local',currentId:session,state:{agent:'kimi'},listRevision:null,
+    teamChat:teamForSession?{teamForSession}:null,
+    toast:text=>context.toasted.push(text),
+    window:{confirm:()=>true},
+    api:async(...args)=>{calls.push(args);return{mode:'hidden'};},
+  };
+  vm.runInNewContext(source.slice(start,end),context);
+  return{context,nodes,calls};
+}
+
+test('team lead session hides the delete entry and explains where to change it',()=>{
+  const {context,nodes}=loadDeleteGuard({session:'sess-lead',teamForSession:id=>id==='sess-lead'?{id:'team-1'}:null});
+  assert.equal(context.chatDetailsDeleteBlocked(),true);
+  context.syncChatDetailsDelete();
+  assert.equal(nodes['delete-chat'].hidden,true);
+  assert.equal(nodes['delete-chat-hint'].hidden,false);
+  assert.match(nodes['delete-chat-hint'].textContent,/主控会话.*团队设置/);
+});
+
+test('plain chats keep the delete entry, including rotated-out lead sessions',()=>{
+  const {context,nodes}=loadDeleteGuard({session:'sess-plain',teamForSession:id=>id==='sess-lead'?{id:'team-1'}:null});
+  assert.equal(context.chatDetailsDeleteBlocked(),false);
+  context.syncChatDetailsDelete();
+  assert.equal(nodes['delete-chat'].hidden,false);
+  assert.equal(nodes['delete-chat-hint'].hidden,true);
+  // 远端会话不做团队判定。
+  context.currentHost='ssh-box';context.currentId='sess-lead';
+  assert.equal(context.chatDetailsDeleteBlocked(),false);
+});
+
+test('clicking delete on a team lead session never reaches the API',async()=>{
+  const {context,calls}=loadDeleteGuard({session:'sess-lead',teamForSession:id=>id==='sess-lead'?{id:'team-1'}:null});
+  await context.$('delete-chat').onclick();
+  assert.deepEqual(calls,[],'no delete request is sent');
+  assert.equal(context.toasted.length,1);
+  assert.match(context.toasted[0],/主控会话/);
+});
+
+test('opening chat details syncs the delete entry with the current session',()=>{
+  const source=readFileSync(require.resolve('../web/presentation.js'),'utf8');
+  assert.match(source,/chat-details-button'\)\.onclick=\(\)=>\{[^}]*?window\.syncChatDetailsDelete\?\.\(\);[^}]*?showModal\(\)/);
+  const html=readFileSync(require.resolve('../web/index.html'),'utf8');
+  assert.match(html,/id="delete-chat-hint"[^>]*hidden/);
+});

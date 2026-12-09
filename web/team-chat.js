@@ -297,8 +297,11 @@ class TeamChatController{
       ||this.teams.find(team=>team.project===key||(cwd&&team.projectCwd===cwd))||null;
   }
   teamForSession(sessionId){
-    // 团队聊天入口是 Lead 控制会话（成员是能力档，不绑定会话）。
-    const matches=this.teams.filter(team=>sessionId&&team.leadSessionId===sessionId);
+    // 团队聊天入口是 Lead 控制会话（成员是能力档，不绑定会话）。懒物化 Agent
+    // （zcode）物化后主列表行改用后端 sess_ id：leadSessionAliases 是主控会话的
+    // 别名，按别名打开的也必须认成团队聊天，否则会被当普通聊天发送。
+    const matches=this.teams.filter(team=>sessionId&&(team.leadSessionId===sessionId||
+      (Array.isArray(team.leadSessionAliases)&&team.leadSessionAliases.includes(sessionId))));
     return matches.length===1?matches[0]:null;
   }
   queueMode(){return teamQueueModeEnabled(this.current?.id);}
@@ -673,7 +676,7 @@ const TEAM_EFFORT_LEVELS=['none','minimal','low','medium','high','xhigh','max','
 const TEAM_CODEX_EFFORT_LEVELS=['low','medium','high','xhigh','ultra'];
 const TEAM_MEMBER_MAX_SESSIONS=64;
 class TeamSettingsDialog{
-  constructor({request,onChange,onCompactLead,onResetLead}){this.request=request;this.onChange=onChange;this.onCompactLead=onCompactLead;this.onResetLead=onResetLead;this._dialog=null;this.team=null;this.agents=[];this.busy=false;this.error='';this.draftTags=new Map();this.draftText=new Map();this.draftProfiles=new Map();this.catalogs=new Map();}
+  constructor({request,onChange,onCompactLead,onResetLead}){this.request=request;this.onChange=onChange;this.onCompactLead=onCompactLead;this.onResetLead=onResetLead;this._dialog=null;this.team=null;this.agents=[];this.busy=false;this.error='';this.warning='';this.draftTags=new Map();this.draftText=new Map();this.draftProfiles=new Map();this.catalogs=new Map();}
   node(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
   button(text,fn){const node=this.node('button',text);node.type='button';node.onclick=fn;return node;}
   dialog(){
@@ -685,7 +688,7 @@ class TeamSettingsDialog{
     this.body=this.node('div',undefined,'picker-body');dialog.append(head,this.body);document.body.append(dialog);this._dialog=dialog;return dialog;
   }
   async open(team){
-    const dialog=this.dialog();this.team=team;this.agents=[];this.error='';this.draftTags.clear();this.draftText.clear();this.draftProfiles.clear();this.catalogs.clear();this.render();dialog.showModal();
+    const dialog=this.dialog();this.team=team;this.agents=[];this.error='';this.warning='';this.draftTags.clear();this.draftText.clear();this.draftProfiles.clear();this.catalogs.clear();this.render();dialog.showModal();
     try{
       const detail=await this.request('/api/teams/'+encodeURIComponent(team.id));this.team=detail;
       if(detail.project){
@@ -716,14 +719,15 @@ class TeamSettingsDialog{
     const leadField=this.node('label',undefined,'team-role-card');
     leadField.append(this.node('span',t_safe('主控 Agent'),'team-role-label'));
     const leadSelect=document.createElement('select');leadSelect.className='team-role-select';leadSelect.disabled=this.busy;
-    for(const member of members.filter(member=>member.agentKind!=='codex'))leadSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
+    // 已下线的能力档不能当主控（服务端同样拒绝）：选了之后 Lead 回合全部停靠。
+    for(const member of members.filter(member=>member.agentKind!=='codex'&&member.enabled!==false))leadSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
     leadSelect.value=team.leadId||'';leadSelect.onchange=()=>this.changeLead(leadSelect.value);
     leadField.append(leadSelect);
     const reviewerField=this.node('label',undefined,'team-role-card');
     reviewerField.append(this.node('span',t_safe('默认评审 Agent'),'team-role-label'));
     const reviewerSelect=document.createElement('select');reviewerSelect.className='team-role-select';reviewerSelect.disabled=this.busy;
     reviewerSelect.append(new Option(t_safe('不设置默认评审'),''));
-    for(const member of members.filter(member=>member.agentKind!=='codex'))reviewerSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
+    for(const member of members.filter(member=>member.agentKind!=='codex'&&member.enabled!==false))reviewerSelect.append(new Option(teamSettingsMemberLabel(member),member.id));
     reviewerSelect.value=reviewerID;
     reviewerSelect.onchange=()=>this.changeReviewer(reviewerSelect.value);
     reviewerField.append(reviewerSelect);roles.append(leadField,reviewerField);this.body.append(roles);
@@ -869,7 +873,25 @@ class TeamSettingsDialog{
     add.disabled=this.busy||!candidates.length;
     const addRow=this.node('div',undefined,'team-settings-add');addRow.append(select,role,add);memberSection.append(addRow);
     this.body.append(memberSection);
+    // Lead 能力档已保存、但主控会话没同步上（模型暂时不可用等）：服务端在响应
+    // 里带 warning。不是保存失败，所以单独展示并给出重试，不混进 error。
+    if(this.warning){
+      const notice=this.node('p',undefined,'team-settings-warning');
+      notice.append(this.node('span',this.warning));
+      const retry=this.button(t_safe('重试同步'),()=>this.retryLeadSync());
+      retry.className='team-settings-retry-sync';retry.disabled=this.busy;
+      notice.append(retry);
+      this.body.append(notice);
+    }
     if(this.error)this.body.append(this.node('p',this.error,'error'));
+  }
+  // 把 Lead 当前的模型与强度原样再存一次：服务端只要看到这两个字段就会重新
+  // 同步控制会话，是上一次同步失败后的重试路径。
+  async retryLeadSync(){
+    const team=this.team,member=(team?.members||[]).find(item=>item.id===team.leadId);
+    if(!team||!member)return;
+    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(team.id)+'/members/'+encodeURIComponent(member.id),
+      {method:'PATCH',body:{version:team.version,model:member.model||'',effort:member.effort||''}}));
   }
   async changeLead(memberID){
     if(memberID===this.team.leadId)return;
@@ -983,8 +1005,15 @@ class TeamSettingsDialog{
   }
   async mutate(operation){
     if(this.busy)return;
-    this.busy=true;this.error='';this.render();
-    try{this.team=await operation();this.onChange&&this.onChange(this.team);globalThis.BridgeFeedback?.ok('团队设置已更新');}
+    this.busy=true;this.error='';this.warning='';this.render();
+    try{
+      this.team=await operation();
+      this.onChange&&this.onChange(this.team);
+      // 响应带 warning（如 Lead 设置已保存但控制会话未同步）：保留给用户看，
+      // 不报「已更新」。
+      this.warning=typeof this.team?.warning==='string'?this.team.warning:'';
+      if(!this.warning)globalThis.BridgeFeedback?.ok('团队设置已更新');
+    }
     catch(error){this.error=error.message;await this.syncConflict(error);}
     finally{this.busy=false;this.render();}
   }
