@@ -3,6 +3,8 @@
 const BridgeI18n=(()=>{
 const en={
 "批准派发":"Approve delegation",
+"重试同步":"Retry sync",
+"团队主控会话不能删除：要更换请在团队设置中「重置主控会话」，要结束请删除团队":"The team lead session cannot be deleted. To replace it, use Reset lead session in team settings; to finish, delete the team",
 "权限确认":"Permission",
 "计划审阅":"Plan review",
 "Agent 提问":"Agent question",
@@ -2028,6 +2030,10 @@ const en={
   " 个会话": " sessions",
   "每个任务一个会话；同一能力档可同时开多个。": "One session per task; a profile can run several at once.",
   "本 Run 同时在途上限 ": "Run in-flight limit ",
+  " + 主控": " + lead",
+  "在途含主控回合；已开只数工作线会话，不含主控会话。": "In flight includes the lead's turn; opened counts work-line sessions only, not the lead session.",
+  "并行上限 ": "Parallel limit ",
+  "，按团队内各 Run 的在途合计：当前 ": ", enforced on the team-wide in-flight total across runs: now ",
   "网关所有团队在途 ": "In flight across all teams on this gateway ",
   "（不限）": " (no limit)",
   "结果未知任务已核查，不再重发；继续可继续的分支。": "Outcome-unknown tasks are treated as verified and will not be resent; the remaining branches continue.",
