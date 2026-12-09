@@ -99,7 +99,7 @@ class TeamLivePanelController{
   memberLabel(memberId){
     const member=this.member(memberId);
     if(typeof teamWorkflowMemberLabel==='function')return teamWorkflowMemberLabel(member,{memberId});
-    return member?.name||member?.id||memberId||this.t('成员');
+    return(member&&typeof teamMemberAgentLabel==='function'?teamMemberAgentLabel(member):member?.id)||memberId||this.t('成员');
   }
   open({team,run,issue=null,selection=null}){
     if(!run){this.close();return Promise.resolve();}

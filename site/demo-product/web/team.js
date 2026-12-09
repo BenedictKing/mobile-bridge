@@ -73,15 +73,17 @@ const TEAM_FORWARD_SCOPES=[
    detail 即权威。 */
 const TEAM_ACTION_TYPE_LABELS={delegate:'委派任务',request_context:'请求上下文',summarize:'请求汇总'};
 const TEAM_ACTION_STATUS_BADGES={proposed:{cls:'planned',label:'待执行'},executed:{cls:'completed',label:'已执行'},rejected:{cls:'failed',label:'已拒绝'}};
-function teamMemberAgentLabel(member,agentFirst=false){
+/* 成员（能力档）展示名：Agent · 模型 · 强度，由配置派生、随配置更新；与后端
+   internal/team/member_label.go 同口径。旧数据里的备注名 name 不再参与。 */
+function teamShortModel(model){
+  const value=String(model||'').trim();
+  return value.slice(Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1);
+}
+function teamMemberAgentLabel(member){
   if(!member)return '';
   const kind=String(member.agentKind||'').trim();
-  const agent=kind?BridgeI18n.agentLabel(kind):'';
-  const name=String(member.name||member.id||'').trim();
-  if(!name)return agent;
-  if(!agent)return name;
-  if(name.toLowerCase()===agent.toLowerCase()||name.toLowerCase()===kind.toLowerCase())return agent;
-  return agentFirst?agent+' · '+name:name+' · '+agent;
+  const parts=[kind?BridgeI18n.agentLabel(kind):'',teamShortModel(member.model),String(member.effort||'').trim()].filter(Boolean);
+  return parts.length?parts.join(' · '):String(member.id||'');
 }
 /* 客户端幂等键（Run 创建与成员转发）：crypto.randomUUID 不可用时降级；
    app.js 的 uuid() 属其模块内部，这里独立实现避免加载顺序耦合。 */
@@ -692,7 +694,7 @@ class TeamRunDialogHost{
       const preview=this.node('ol',undefined,'team-plan-preview');
       const memberName=memberId=>{
         const member=(state.team.members||[]).find(m=>m.id===memberId);
-        return member?(member.name||member.id):memberId;
+        return member?teamMemberAgentLabel(member):memberId;
       };
       if(state.schedule){
         const trigger=state.schedule.kind==='interval'
@@ -705,7 +707,7 @@ class TeamRunDialogHost{
       if(state.mode==='single'){
         const lead=(state.team.members||[]).find(m=>m.id===state.team.leadId)||((state.team.members||[])[0]||null);
         const item=this.node('li');
-        item.append(this.node('strong',t('单任务')+' · '+(lead?(lead.name||lead.id):t('未指定'))));
+        item.append(this.node('strong',t('单任务')+' · '+(lead?teamMemberAgentLabel(lead):t('未指定'))));
         item.append(this.node('p',t('将为负责人自动合成一条任务，提示词即目标内容。'),'muted'));
         preview.append(item);
       }else if(state.mode==='broadcast'){
@@ -992,7 +994,7 @@ class TeamsPanel{
     refresh.disabled=this.loading||this.busy||this._runsLoading;
     refresh.classList.toggle('spinning',!!this._runsLoading);
     const create=this.button(this.create?t('收起新建'):t('新建团队'),()=>{
-      this.create=this.create?null:{name:'',project:'',autoDispatch:false,error:'',requestId:teamUUID(),attempt:'',members:[{agent:'',role:'lead',name:''}]};
+      this.create=this.create?null:{name:'',project:'',autoDispatch:false,error:'',requestId:teamUUID(),attempt:'',members:[{agent:'',role:'lead'}]};
       if(this.create)this.loadProjects();
       this.render();
     });
@@ -1603,19 +1605,13 @@ class TeamsPanel{
       roleSelect.onchange=()=>{row.role=roleSelect.value;this.render();};
       roleLabel.append(roleSelect);box.append(roleLabel);
       box.append(this.node('p',roleHelp[row.role],'muted member-role-help'));
-      const nameLabel2=this.node('label');
-      nameLabel2.append(this.node('span',t('备注名（可选）')));
-      const nameField=document.createElement('input');
-      nameField.value=row.name||'';nameField.maxLength=120;nameField.placeholder=t('例如：后端开发');
-      nameField.oninput=()=>{row.name=nameField.value;};
-      nameLabel2.append(nameField);box.append(nameLabel2);
       rowsBox.append(box);
     }
     form.append(rowsBox);
     if(create.error)form.append(this.node('p',create.error,'error'));
     const actions=this.node('div',undefined,'team-create-actions');
     const add=this.button(t('＋ 添加成员'),()=>{
-      create.members.push({agent:agents.length===1?agents[0].kind:'',role:'member',name:''});
+      create.members.push({agent:agents.length===1?agents[0].kind:'',role:'member'});
       this.render();
     });
     add.className='team-add-member';
@@ -1634,7 +1630,6 @@ class TeamsPanel{
       for(const [i,item] of create.members.entries()){
         if(!item.agent){create.error=t('请为每位成员选择执行 Agent。');this.render();return;}
         const member={id:'member-'+(i+1),project:create.project,agent:item.agent,role:item.role};
-        if(item.name.trim())member.name=item.name.trim();
         members.push(member);
       }
       const lead=members.find(m=>m.role==='lead')||members.find(m=>m.agent!=='codex');
@@ -2213,11 +2208,11 @@ class TeamRunScreen{
     const kinds=Array.isArray(node.agentKinds)?node.agentKinds:[],memberIds=Array.isArray(node.memberIds)?node.memberIds:[];
     const memberLabels=memberIds.length?memberIds.map(memberId=>{
       const member=this.teamMember(memberId);
-      return typeof teamWorkflowMemberLabel==='function'?teamWorkflowMemberLabel(member,{memberId}):(member?(member.name||member.id):memberId);
+      return member?teamMemberAgentLabel(member):memberId;
     }):kinds.map(kind=>BridgeI18n.agentLabel(kind));
     const expandedMemberLabels=aggregate&&this.graphOpen.has(node.id)?memberIds.map(memberId=>{
       const member=this.teamMember(memberId);
-      return(member?(member.name||member.id):memberId)+(member?' · '+BridgeI18n.agentLabel(member.agentKind):'');
+      return member?teamMemberAgentLabel(member):memberId;
     }):[];
     return appendTeamGraphNodeContent(card,node,{title,status,memberLabels,expandedMemberLabels});
   }
@@ -2470,7 +2465,7 @@ class TeamRunScreen{
         if(hint)box.append(this.node('span',hint,'muted team-resume-hint'));
         // 下线成员导致的停靠：就地让成员重新上线（PATCH members/:id {enabled}）。
         for(const member of this.disabledBlockingMembers()){
-          box.append(this.button(t('让成员重新上线')+' · '+(member.name||member.id),()=>this.enableMember(member)));
+          box.append(this.button(t('让成员重新上线')+' · '+teamMemberAgentLabel(member),()=>this.enableMember(member)));
         }
         // 验证闸门失败停靠（stopReason 以 verify_failed 开头）时，resume 即重跑闸门。
         const verifyFailed=stopReason.startsWith('verify_failed');
@@ -2818,7 +2813,7 @@ class TeamRunScreen{
     else if(action.status)head.append(teamStatusBadge(action.status,{[action.status]:action.status}));
     if(action.member){
       const member=this.teamMember(action.member);
-      head.append(this.node('span',member?(member.name||member.id):action.member,'task-member'));
+      head.append(this.node('span',member?teamMemberAgentLabel(member):action.member,'task-member'));
     }
     if(action.round)head.append(this.node('span',t('第 ')+action.round+t(' 轮'),'task-member'));
     card.append(head);
