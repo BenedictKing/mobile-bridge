@@ -218,10 +218,10 @@ test('chat details allow transcript operations while only native compaction wait
   assert(source.includes("enabled:()=>transcriptMaintenanceAvailable()&&!compactChat.busy"));
   const start=source.indexOf('function transcriptMaintenanceAvailable'),end=source.indexOf('// leadContextAction',start);
   const node=()=>({hidden:false,disabled:false,dataset:{},classList:{toggle(){}}});
-  const nodes=Object.fromEntries(['compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
+  const nodes=Object.fromEntries(['compact-control','compact-instructions-field','compact-confirm','compact-native-hint','compact-native-scopes','compact-gateway'].map(id=>[id,node()]));
   const methods=[node()],nativeScopes=[node()],gatewayScopes=[node()];
   const context={
-    currentId:'source',currentHost:'local',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',
+    currentId:'source',currentHost:'local',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',currentTeam:null,teamCompactOpen:false,
     compactChat:{busy:false},migrateControl:{busy:false,render(){}},$:id=>nodes[id],
     document:{querySelectorAll:selector=>selector==='[data-compact-method]'?methods:selector==='[data-compact]'?nativeScopes:gatewayScopes},
   };
@@ -238,6 +238,23 @@ test('chat details allow transcript operations while only native compaction wait
   context.state.loadingHistory=true;
   context.renderCompactState();
   assert.equal(gatewayScopes[0].disabled,true);
+  assert.equal(nodes['compact-control'].hidden,false);
+  // 团队主控：「···」详情不重复提供压缩，只有团队设置入口打开时才显示。
+  context.currentTeam={id:'team'};context.renderCompactState();
+  assert.equal(nodes['compact-control'].hidden,true);
+  context.teamCompactOpen=true;context.renderCompactState();
+  assert.equal(nodes['compact-control'].hidden,false);
+});
+
+test('team lead details never offer cross-agent migration',()=>{
+  let team=true;
+  const {control}=loadControl({allowed:()=>!team});
+  control.view={agent:'claude',agents:[{kind:'claude'},{kind:'kimi'}]};
+  assert.equal(control.targets().length,0);
+  team=false;
+  assert.equal(control.targets().map(agent=>agent.kind).join(),'kimi');
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  assert(source.includes("allowed:()=>!currentTeam"));
 });
 
 test('offline notice keeps reconnect without duplicating migration or compaction entries',()=>{
