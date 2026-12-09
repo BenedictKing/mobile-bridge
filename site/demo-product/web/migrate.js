@@ -12,8 +12,10 @@ function migrationNotice(migration){
   return text('迁移尚未发送，正文已保存。')+(warning?' '+text(warning):'');
 }
 class MigrateControl {
-  constructor({root,request,onMigrated=()=>{},onError=()=>{},onBusy=()=>{},enabled=()=>true}){
-    Object.assign(this,{root,request,onMigrated,onError,onBusy,enabled});
+  // allowed=false 时不提供迁移目标（团队主控：迁走会脱离团队，换主控走团队设置）；
+  // 同 Agent 的网关转录压缩走 migrate()，不受影响。
+  constructor({root,request,onMigrated=()=>{},onError=()=>{},onBusy=()=>{},enabled=()=>true,allowed=()=>true}){
+    Object.assign(this,{root,request,onMigrated,onError,onBusy,enabled,allowed});
     this.view=null;this.busy=false;this.picked=null;
     this.prepared=null;this.choice={model:'',effort:''};  // Settings step: {id,kind,scope,catalog}.
     this.instructions='';this.epoch=0;this.confirming=false;this.uncertain=null;
@@ -22,7 +24,7 @@ class MigrateControl {
   locale(){return typeof BridgeI18n==='undefined'?'zh-CN':BridgeI18n.locale();}
   label(kind){return typeof BridgeI18n==='undefined'?kind:BridgeI18n.agentLabel(kind);}
   node(tag,text,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;}
-  targets(){return (this.view?.agents||[]).filter(agent=>agent&&agent.kind&&agent.kind!==this.view?.agent);}
+  targets(){return this.allowed()?(this.view?.agents||[]).filter(agent=>agent&&agent.kind&&agent.kind!==this.view?.agent):[];}
   render(view){
     if(view){
       if(this.view&&view.id!==this.view.id){this.cancel();this.picked=null;this.instructions='';}  // Another chat's details.

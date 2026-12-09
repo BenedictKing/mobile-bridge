@@ -88,7 +88,7 @@ const workModes=new WorkModes({select:$('work-mode'),control:$('work-mode-button
   onContinue:payload=>goalAction('continue',payload),onComplete:payload=>goalAction('complete',payload),onReview:payload=>goalAction('review',payload)});
 let accountPanel=null,accountsPanel=null,poolTabSections=[],activePool=0,accountsLoading=false;
 $('account-details').ontoggle=()=>{if($('account-details').open)accountPanel?.refresh();};
-const migrateControl=typeof MigrateControl==='undefined'?null:new MigrateControl({root:$('migrate-control'),enabled:()=>transcriptMaintenanceAvailable()&&!compactChat.busy,
+const migrateControl=typeof MigrateControl==='undefined'?null:new MigrateControl({root:$('migrate-control'),enabled:()=>transcriptMaintenanceAvailable()&&!compactChat.busy,allowed:()=>!currentTeam,
   request:body=>api(sessionUrl(currentId,'migrate',currentHost),body),
   onBusy:()=>renderCompactState(),
   onMigrated:async(result,label,body,operation)=>{$('chat-details-dialog').close();
@@ -114,7 +114,7 @@ const migrateControl=typeof MigrateControl==='undefined'?null:new MigrateControl
     toast(result.sent?(operation==='compact'?t('网关转录压缩已完成，正在打开新会话'):t('已迁移到 ')+label+t('，正在打开新会话')):t('目标会话已创建，正在等待 ')+label+t(' 加载：')+(result.warning||''));
     if(currentId!==result.id)openChat(result.id,result.host||'local').catch(e=>toast(e.message));},
   onError:(error,operation)=>{if(operation==='compact')$('compact-error').textContent=t(error.message);else toast(error.message);}});
-$('chat-details-dialog').addEventListener('close',()=>{migrateControl?.dismiss();compactMethod='';compactScope='';$('compact-instructions').value='';renderCompactState();});
+$('chat-details-dialog').addEventListener('close',()=>{migrateControl?.dismiss();teamCompactOpen=false;compactMethod='';compactScope='';$('compact-instructions').value='';renderCompactState();});
 window.addEventListener('focus',()=>{if(!$('app').hidden)accountsPanel?.refresh();});
 function chatKey(id=currentId,host=currentHost){return host+'|'+id;}
 function sessionUrl(id,action='',host=currentHost){return '/api/sessions/'+id+(action?'/'+action:'')+'?host='+encodeURIComponent(host);}
@@ -261,7 +261,8 @@ function renderDefaultTeam(project,team){
   const selected=team&&currentTeam?.id===team.id;
   const button=el('button','session default-team'+(selected?' selected':''));
   button.dataset.project=project.key;if(team)button.dataset.teamId=team.id;
-  const title=el('strong','',t('项目团队'));
+  // 已建团队显示团队名，与团队聊天标题、团队侧栏一致；未建时才用通用占位名。
+  const title=el('strong','',team?.name||t('项目团队'));
   title.append(' ',el('span','team-inline-badge',t('默认')));
   const meta=el('small');
   meta.append(el('span','session-project',project.name+' · '+t('主控 ')+defaultTeamLeadLabel(team,project)));
@@ -1114,7 +1115,9 @@ const COMPACT_PROMPTS={
   main:'/compact 保留主要历史、当前目标、关键决策和最新结果，重点压缩执行过程与工具输出。',
   latest:'/compact 只保留最新提问和结果，其余历史尽量压缩。'
 };
-let compactMethod='',compactScope='';
+// teamCompactOpen：团队主控的压缩只从团队设置「压缩主控上下文」进入（带 Run/输入
+// 守卫），「···」聊天详情里不重复提供；关闭详情时复位。
+let compactMethod='',compactScope='',teamCompactOpen=false;
 function formatTokenCount(value){if(value<1000)return String(value);if(value<1000000)return (value/1000).toFixed(value<10000?1:0).replace(/\.0$/,'')+'k';return (value/1000000).toFixed(value<10000000?1:0).replace(/\.0$/,'')+'M';}
 function renderContextUsage(view){
   const node=$('context-usage'),used=Number(view.usage?.used),size=Number(view.usage?.size),valid=Number.isFinite(used)&&used>=0&&Number.isFinite(size)&&size>0;
@@ -1139,6 +1142,7 @@ function compactAvailable(){return transcriptMaintenanceAvailable()&&state.conne
 function selectCompactMethod(method){if(!['native','gateway'].includes(method))return;if(compactMethod!==method){compactScope='';$('compact-instructions').value='';}compactMethod=method;$('compact-error').textContent='';renderCompactState();}
 function selectCompactScope(scope){if(!COMPACT_PROMPTS[scope]||!compactMethod)return;compactScope=scope;$('compact-error').textContent='';renderCompactState();}
 function renderCompactState(){
+  $('compact-control').hidden=!!currentTeam&&!teamCompactOpen;
   const busy=compactChat.busy||migrateControl?.busy,nativeDisabled=busy||!compactAvailable(),gatewayDisabled=busy||!transcriptMaintenanceAvailable();
   $('compact-instructions-field').hidden=!compactScope;
   $('compact-confirm').hidden=!compactScope;
@@ -1368,7 +1372,7 @@ function usesDesktopRuntime(view){return view?.agent==='codex'&&(view.executionT
 function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
   if($('model-dialog').open&&modelTarget===chatKey()){fastModeControl.sync(view);syncModelSave();}
   acknowledgeVisibleActivity();
-  $('chat-title').textContent=view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
+  $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
 const desktopQueue=view.desktopQueueAvailable&&desktopRuntime&&view.host==='local'&&!readOnly&&!view.connected;
 const terminal=view.executionTarget==='terminal'&&!readOnly;
 $('open-desktop-chat').hidden=!desktopQueue;
@@ -1380,7 +1384,7 @@ const migrationText=migrationNotice(view.migration);$('notice').hidden=(view.con
   renderExecutionState(view);
   const sendMode=view.status==='active'?'queue':'send';$('send-mode').value=sendMode;syncTeamQueueMode($('send-mode').value);
   // Skill 能力常在接入后才出现（历史视图首次发送），此时重新拉取打开聊天时缓存的空目录。
-  syncSendButton();const skillsHidden=!caps.has('skills')||readOnly;if(!skillsHidden&&$('skills-button').hidden&&!catalogData.skills?.length&&!catalogTasks.skills){resetSkillCatalog();loadSkills().catch(()=>{});}$('skills-button').hidden=skillsHidden;renderPermissionState();syncSendButton();$('rename-chat').hidden=!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
+  syncSendButton();const skillsHidden=!caps.has('skills')||readOnly;if(!skillsHidden&&$('skills-button').hidden&&!catalogData.skills?.length&&!catalogTasks.skills){resetSkillCatalog();loadSkills().catch(()=>{});}$('skills-button').hidden=skillsHidden;renderPermissionState();syncSendButton();$('rename-chat').hidden=!!currentTeam||!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
 function syncTeamQueueMode(mode){
   if(currentTeam&&(mode==='send'||mode==='queue'))teamChat?.setQueueMode(mode==='queue');
 }
@@ -2584,6 +2588,7 @@ const teamChat=typeof TeamChatController==='undefined'?null:new TeamChatControll
     const fallback=resolveDefaultCompact();
     compactMethod=fallback.kind;compactScope=fallback.scope;
     $('compact-instructions').value='';$('compact-error').textContent='';renderCompactState();
+    teamCompactOpen=true;renderCompactState();
     closeSettings?.();syncChatDetailsDelete();$('chat-details-dialog').showModal();
   }catch(error){toast(error.message);}
 },onResetLead:async(team,closeSettings)=>{
