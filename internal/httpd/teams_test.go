@@ -1953,9 +1953,19 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 func TestTeamsRunForward(t *testing.T) {
 	// 建团要创建 Lead 控制会话，需要可用的 Agent。
 	env := newTeamTestEnv(t, "queued", true)
+	env.server.Teams.SetWaitSlice(10 * time.Millisecond)
 	teamID := env.seedForwardTeam(t)
-	runID := env.createRun(t, teamID, `{"goal":"转发","mode":"pipeline","plan":[
-		{"id":"t1","memberId":"lead","prompt":"甲"},{"id":"t2","memberId":"helper","prompt":"乙"}]}`)
+	// 转发测试不需要调度器：直接落静态 Run，避免真实 watcher 仍持 t1 写锁时
+	// 用 forceRunUpdate 改快照造成人工锁泄漏（旧夹具曾因此绕过写锁转发）。
+	runID := "run-forward"
+	run := &team.Run{ID: runID, TeamID: teamID, Goal: "转发", Mode: "pipeline", Status: team.RunDispatching,
+		Round: 1, PlanHash: "hash", Tasks: []team.Task{
+			{ID: "t1", MemberID: "lead", Prompt: "甲", Ordinal: 0},
+			{ID: "t2", MemberID: "helper", Prompt: "乙", Ordinal: 1, Status: team.TaskPlanned},
+		}}
+	if err := env.store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
 	// t1 标记 completed（转发来源要求已完成的任务）；t2 保持 planned——
 	// exclusive 任务无 cwd 不会被派发，Run 停在非终态。
 	env.forceRunUpdate(t, runID, func(run *team.Run) {
@@ -2052,6 +2062,25 @@ func TestTeamsRunForward(t *testing.T) {
 		`{"id":"`+requestID+`","sourceTaskId":"t1","targetMemberId":"lead"}`)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "同一转发请求不能用于不同内容") {
 		t.Fatalf("同 id 异内容应 400: %d %s", response.Code, response.Body.String())
+	}
+
+	// 第一条转发现在真实占用项目写锁；本测试不驱动 Agent 回合，按队列取消
+	// 收尾并等租约归还后，再验证下一条会话源转发。
+	env.queue.mu.Lock()
+	forwardKey := helperSession + ":" + forwarded.SubmissionID
+	entry := env.queue.entries[forwardKey]
+	entry.status = team.SubStatusCancelled
+	env.queue.entries[forwardKey] = entry
+	env.queue.mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if live, _ := env.server.Teams.LiveSessionUsage(); live == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("取消后的转发未归还并发名额")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 会话源转发（装配桩后）：scope 裁剪经 TranscriptSource。

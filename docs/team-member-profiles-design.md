@@ -70,10 +70,13 @@ type Team struct { …; LeadSessionID string }   // 唯一保留的长期会话�
 |---|---|---|---|
 | Run | `maxParallelTasks` | 8（可调到 32） | 单个 Run 同时在途任务数 |
 | 能力档 | `member.maxSessions` | 0（不限） | 用户想限制某个贵模型时用 |
-| 供应商桶 | `maxProviderConcurrency` + AIMD | 6 | 键 `agentKind:model`，直接取能力档，不再读会话快照；遇限流自动收紧 |
+| 供应商桶 | `maxProviderConcurrency` + AIMD | 6 | 键 `agentKind:model`，直接取能力档，不再读会话快照；遇限流自动收紧。空模型与显式默认模型经内存目录规范化为同桶；默认模型未知时按 Agent 保守聚桶，不得产生双倍上限 |
 | 网关 | `GATEWAY_TEAM_MAX_LIVE_SESSIONS` | 24 | 所有团队同时在途会话总数，防止进程 / 内存失控 |
 
-- **准入先于建会话**：先过 Run / 档 / 桶 / 网关四层准入并预留名额，再建会话，避免建了会话却派不出去。
+- **准入先于建会话**：先过 Run / 档 / 桶 / 网关四层准入并预留名额，再建会话，避免建了会话却派不出去。重启收养在途任务时补登记桶键与 AIMD 在途；watcher 启动前先记在途，退出时对称收尾。
+- **AIMD 空闲重置**：5 分钟无活动表示旧限流信号已过期，窗口回到初始 ceiling（不低于当前在途+预留）并清冷却/lastGood，不回到 floor。空闲重置与同原因准入拒绝按状态变化打日志，包含桶键、window、inFlight、reserved。
+- **阻塞归因**：能力档满、供应商桶满/冷却、网关满分别使用 `profile_capacity`、`provider_bucket`、`gateway_capacity`；工作线占用为 `thread_busy`。原因变化（含解除）落 `dispatch_block_changed` 审计事件与一行日志，相同原因不重复记录，不参与 Run 投影。
+- **转发同样受限**：显式转发与 `request_context` 不创建 Task，但入队前仍取得四层名额与共享项目写锁；名额/写锁不足时动作保持 proposed 延后重试。缺省指派语为只读分析，转发回合终态后归还名额与锁，Run 不提前 fold。
 - **占位键改为工作线**：成员级“同一成员单活动任务”删除；写锁（共享工作区独占写）保持不变——并行写需要 worktree 模式。
 - **资源事实**（见调研）：ACP 每个会话一个子进程（kimi 经 agent-host 共享一个子进程）；claude 每个会话约两个进程。网关上限是这里的保险丝。
 

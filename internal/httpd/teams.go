@@ -2892,45 +2892,23 @@ func deliveryPlainText(text string) string {
 // （§12 工作项 5）+ 每任务 result:{sessionId,turnId,result,resultChars,
 // truncated}|null（§6.5，由 TaskResult 组装；无结果为 null）+ delivery
 // 交付证据块（§8 阶段三，按 Run 所属团队解析评审维度）。
-// runSessionsProjection 是运行详情的会话用量：本 Run 开过的执行会话数、在途
-// 数与 Run 并行上限；gatewayLive/gatewayLimit 是网关所有团队的在途总数与上限
-// （0 = 不限），派发被网关总上限挡住时界面据此说明原因。
-//
-// inFlight 是在途任务数，按调度准入的同款状态（dispatching/running）统计，
-// 因此包含 Lead 控制回合——它占并行名额，但 opened 只数工作线会话。纯主控
-// 回合会显示「在途 1 · 已开 0」，界面用 leadInFlight 把主控回合单列。
-// teamInFlight 是团队内各未结束 Run 的在途合计：并行上限按这个合计准入
-// （多个 Run 并行时单个 Run 的在途数说明不了名额为什么没放出）。它按快照
-// 统计，不含派发窗口里尚未落 dispatching 的任务（gatewayLive 含派发窗口），
-// 派发刚登记的那一刻可能比准入看到的数字偏小。
+// runSessionsProjection 是运行详情的会话用量。全部计数直接取 team 包的
+// RunSessionUsage：inFlight 与派发准入同口径（dispatching/running + 派发窗口，
+// 不含 Lead 控制回合），leadInFlight 单列主控，teamInFlight/gatewayLive 分别
+// 为团队与网关的总在途；HTTP 侧不自行重算，避免名额口径漂移。
 func (h *handler) runSessionsProjection(run *team.Run, teamRow *team.Team) *jsoncompat.Object {
 	usage := team.RunSessions(run, teamRow)
+	if h.server.Teams != nil {
+		usage = h.server.Teams.RunSessionUsage(run, teamRow)
+	}
 	sessions := jsoncompat.NewObject()
 	sessions.Set("opened", jsoncompat.Num(usage.Opened))
 	sessions.Set("inFlight", jsoncompat.Num(usage.InFlight))
 	sessions.Set("limit", jsoncompat.Num(usage.Limit))
-	leadInFlight, teamInFlight := 0, 0
-	for _, sibling := range h.server.TeamStore.RunsByTeam(run.TeamID) {
-		if team.RunTerminal(sibling.Status) {
-			continue
-		}
-		for i := range sibling.Tasks {
-			switch sibling.Tasks[i].Status {
-			case team.TaskDispatching, team.TaskRunning:
-				teamInFlight++
-				if sibling.ID == run.ID && sibling.Tasks[i].ExecutionContext == team.ExecutionContextLeadControl {
-					leadInFlight++
-				}
-			}
-		}
-	}
-	sessions.Set("leadInFlight", jsoncompat.Num(leadInFlight))
-	sessions.Set("teamInFlight", jsoncompat.Num(teamInFlight))
-	if h.server.Teams != nil {
-		live, limit := h.server.Teams.LiveSessionUsage()
-		sessions.Set("gatewayLive", jsoncompat.Num(live))
-		sessions.Set("gatewayLimit", jsoncompat.Num(limit))
-	}
+	sessions.Set("leadInFlight", jsoncompat.Num(usage.LeadInFlight))
+	sessions.Set("teamInFlight", jsoncompat.Num(usage.TeamInFlight))
+	sessions.Set("gatewayLive", jsoncompat.Num(usage.GatewayLive))
+	sessions.Set("gatewayLimit", jsoncompat.Num(usage.GatewayLimit))
 	return sessions
 }
 

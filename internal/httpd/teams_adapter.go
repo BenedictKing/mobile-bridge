@@ -158,6 +158,15 @@ func (r teamSessionResolver) EnsureExecutionSession(teamID, key string, member *
 	return provisioner.EnsureExecutionSession(teamID, key, member, cwd)
 }
 
+// DefaultProviderModel 让 NewService 在构造期取得内存默认模型查询，派发热路径
+// 不再读取 ExecutionSessions 端口。
+func (r teamSessionResolver) DefaultProviderModel(kind string) string {
+	if r.executionSessions == nil {
+		return ""
+	}
+	return r.executionSessions.DefaultProviderModel(kind)
+}
+
 // teamExecutionSessionProvisioner 为工作线创建会话（team.ExecutionSessionProvisioner）。
 // 同一工作线键串行（同一请求的重试不能看到创建中的空认领），不同工作线
 // 并行创建——20 路并行派发不会被一把全局锁串成排队。
@@ -188,6 +197,21 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, key str
 		cwd: cwd, title: truncateSubText("团队执行 · "+memberName+" · "+label, 120),
 	})
 	return id, err
+}
+
+// DefaultProviderModel 从既有模型目录缓存读取 Agent 默认模型，供团队供应商桶
+// 规范化桶键。只做内存查询；缓存未命中时返回空串，由 team 包保守聚桶。
+func (p *teamExecutionSessionProvisioner) DefaultProviderModel(kind string) string {
+	if p == nil || p.server == nil {
+		return ""
+	}
+	catalog := p.server.agentModels.get(kind)
+	if catalog == nil {
+		return ""
+	}
+	value, _ := catalog.Get("defaultModel")
+	model, _ := value.(string)
+	return model
 }
 
 // Resolve 返回成员会话归属事实、当前 ACP Session 和打开错误。只读历史必须
