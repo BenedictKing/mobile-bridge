@@ -2731,8 +2731,9 @@ function createTeamDashboardShell(root){
   return page;
 }
 function syncWorkspaceNavigation(){
+  // 团队聊天也属于「团队」Tab：侧栏保持团队列表并高亮当前团队，不跳回聊天列表。
   const teamOpen=(!!teamDashboardPage&&!teamDashboardPage.hidden)
-    ||(!$('team-run').hidden&&!!openRunRoute);
+    ||(!$('team-run').hidden&&!!openRunRoute)||!!currentTeam;
   const teamsButton=$('teams-button'),chatsButton=$('chats-button');
   teamsButton?.classList.toggle('active',teamOpen);
   chatsButton?.classList.toggle('active',!teamOpen);
