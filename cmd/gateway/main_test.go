@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/artifacts"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -345,5 +346,47 @@ func TestClaudeArtifactRootsFollowsConfigDir(t *testing.T) {
 	}
 	if roots := claudeArtifactRoots(""); roots != nil {
 		t.Fatalf("empty cwd roots=%v", roots)
+	}
+}
+
+func TestSessionArtifactRootsServeTempScreenshots(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	shot := filepath.Join(temp, "team-review", "01-team-chat.png")
+	if err := os.MkdirAll(filepath.Dir(shot), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shot, []byte("\x89PNG\r\n\x1a\nshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"cwd":"","turns":[{"id":"t1","messages":[{"id":"m1","role":"assistant","text":"![截图](` + shot + `)"}]}]}`
+	value, err := jsoncompat.Unmarshal([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := value.(*jsoncompat.Object)
+	cwd := t.TempDir()
+	if files := artifacts.Collect(view, cwd); len(files) != 0 {
+		t.Fatalf("temp file outside default roots collected: %v", files)
+	}
+	files := artifacts.Collect(view, cwd, sessionArtifactRoots(cwd)...)
+	if len(files) != 1 {
+		t.Fatalf("temp screenshot not collected: %v", files)
+	}
+	for _, entry := range files {
+		if !entry.Image || entry.Reference != shot {
+			t.Fatalf("entry=%+v", entry)
+		}
+	}
+	if filepath.Separator == '/' {
+		roots := sessionArtifactRoots(cwd)
+		found := false
+		for _, root := range roots {
+			found = found || root == "/tmp"
+		}
+		if !found {
+			t.Fatalf("roots=%v missing /tmp", roots)
+		}
 	}
 }

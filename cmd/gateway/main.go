@@ -502,7 +502,7 @@ func runGateway(args []string) {
 	authenticator := auth.NewAuth(config)
 	authenticator.EnablePersistence(dataDir)
 	server := httpd.New(authenticator, gateway.WebFS, port, instanceID)
-	server.ArtifactRoots = claudeArtifactRoots
+	server.ArtifactRoots = sessionArtifactRoots
 	commands, commandsErr := command.Open(filepath.Join(dataDir, "command-receipts.json"))
 	if commandsErr != nil {
 		log.Fatalf("command receipts: %v", commandsErr)
@@ -1601,6 +1601,23 @@ func backfillTeamRunNotifications(ledger *notifications.RunNotificationLedger, s
 	if recorded := ledger.Backfill(now, notifications.RunBackfillMargin, candidates); recorded > 0 {
 		log.Printf("team run 通知补发扫描：%d 条待发通知已入账", recorded)
 	}
+}
+
+// sessionArtifactRoots extends a session's artifact roots with Claude Code's
+// memory directory and the system temp directories: agents routinely save
+// screenshots and scratch output under /tmp (or $TMPDIR), and a reply linking
+// them should render instead of degrading to plain text. Only files a reply
+// actually references are exposed; nonexistent roots are skipped by Roots.
+func sessionArtifactRoots(cwd string) []string {
+	return append(claudeArtifactRoots(cwd), tempArtifactRoots()...)
+}
+
+func tempArtifactRoots() []string {
+	roots := []string{os.TempDir()}
+	if filepath.Separator == '/' && filepath.Clean(os.TempDir()) != "/tmp" {
+		roots = append(roots, "/tmp")
+	}
+	return roots
 }
 
 // claudeArtifactRoots lets a chat link Claude Code's own auto-memory notes for
