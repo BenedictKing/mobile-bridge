@@ -1277,8 +1277,10 @@ class TeamsPanel{
     const chips=this.node('div',undefined,'team-members');
     for(const m of members){
       const chip=this.node('span',undefined,'team-member'+(m.available===false?' unavailable':'')+(m.enabled===false?' disabled':''));
-      const role=t(TEAM_ROLE_LABELS[m.role||'member']||m.role);
-      chip.textContent=(m.id===team.leadId?'★ ':'')+role+' · '+teamMemberAgentLabel(m)
+      // 主控以 leadId 为准（与团队设置一致）；旧数据里换主控后残留的 role=lead 按成员显示。
+      const roleKey=m.id===team.leadId?'lead':m.role==='lead'?'member':m.role||'member';
+      const role=t(TEAM_ROLE_LABELS[roleKey]||roleKey);
+      chip.textContent=(roleKey==='lead'?'★ ':'')+role+' · '+teamMemberAgentLabel(m)
         +(m.available===false?' · '+t('不可用'):'')+(m.enabled===false?' · '+t('已停用'):'');
       chip.title=[m.model||t('默认模型'),m.effort,m.note].filter(Boolean).join(' · ');
       chips.append(chip);
