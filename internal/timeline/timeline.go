@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 const (
@@ -238,6 +239,14 @@ func (t *Timeline) Update(view *jsoncompat.Object) {
 					text += outputValue
 				}
 				role, _ := message.MustGet("role").(string)
+				if role == "assistant" {
+					text = textutil.StripLeadingModeMarker(text)
+					// A reply block that was only the leaked marker has
+					// nothing to show; attachments still keep the row.
+					if text == "" && !jsoncompat.Truthy(message.MustGet("attachments")) && textValue != "" {
+						continue
+					}
+				}
 				activity := role == "activity"
 				version := hash24Text(text)
 				record := jsoncompat.NewObject()

@@ -91,6 +91,21 @@ func transcriptTitle(text string) (string, bool) {
 	return text, false
 }
 
+// leadingModeMarker matches a `<thinking_mode>…</thinking_mode>` control tag
+// that Claude occasionally echoes as the first text of a reply. While the reply
+// is still streaming the closing tag may be missing, so the end of text also
+// terminates it; a newline does not, so real prose after it is never eaten.
+var leadingModeMarker = regexp.MustCompile(`^\s*<thinking_mode>[^<\n]*(?:</thinking_mode>|$)\s*`)
+
+// StripLeadingModeMarker removes a leaked mode marker from the start of an
+// assistant reply for display. Mentions elsewhere in the text are kept.
+func StripLeadingModeMarker(text string) string {
+	if !strings.Contains(text, "<thinking_mode>") {
+		return text
+	}
+	return leadingModeMarker.ReplaceAllString(text, "")
+}
+
 // StripInternalReminders removes harness-only reminder envelopes from the
 // phone timeline. It never changes prompts sent to an agent.
 func StripInternalReminders(text string) string {

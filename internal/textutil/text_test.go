@@ -179,3 +179,19 @@ func TestStripInternalRemindersAgentsInstructions(t *testing.T) {
 		t.Fatalf("unclosed block changed: %q", got)
 	}
 }
+
+func TestStripLeadingModeMarker(t *testing.T) {
+	cases := map[string]string{
+		"<thinking_mode>interactive</thinking_mode>":       "",
+		"\n<thinking_mode>interactive</thinking_mode>\n正文": "正文",
+		"<thinking_mode>inter":                             "",
+		"<thinking_mode>interactive\n正文":                   "<thinking_mode>interactive\n正文",
+		"正文提到 <thinking_mode>x</thinking_mode>":            "正文提到 <thinking_mode>x</thinking_mode>",
+		"普通回复": "普通回复",
+	}
+	for input, want := range cases {
+		if got := StripLeadingModeMarker(input); got != want {
+			t.Errorf("StripLeadingModeMarker(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
