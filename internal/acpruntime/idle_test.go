@@ -159,3 +159,35 @@ func TestSweepIdlePreservesManagedBackgroundGoal(t *testing.T) {
 		t.Fatal("background Goal session was evicted")
 	}
 }
+
+// A main agent waiting on a long child agent can stay silent for minutes
+// while no client watches; the sweeper must not cancel that turn or kill
+// the process — awaitPrompt's own idle timeout bounds wedged turns.
+func TestSweepIdleKeepsRunningTurn(t *testing.T) {
+	argv, cancelLog := silentAgent(t)
+	manager := NewCommand(argv)
+	defer manager.Close()
+	session, err := manager.Open("sess-busy", "/work", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Prompt("long subagent work", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if !session.PromptRunning() {
+		t.Fatal("前置：回合应在执行中")
+	}
+	session.mu.Lock()
+	session.touched = time.Now().Add(-10 * time.Minute)
+	session.mu.Unlock()
+	if closed := manager.SweepIdle(5 * time.Minute); closed != 0 {
+		t.Fatalf("running turn was swept: closed=%d", closed)
+	}
+	if manager.Peek("sess-busy") != session || !session.PromptRunning() {
+		t.Fatal("running session was evicted or its turn ended")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if raw, _ := os.ReadFile(cancelLog); len(raw) > 0 {
+		t.Fatalf("agent received cancel: %q", raw)
+	}
+}
