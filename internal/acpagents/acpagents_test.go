@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 )
 
 func emptyEnv(string) string { return "" }
@@ -490,5 +492,103 @@ func TestDiscoverOpencodeRejectsIncompleteInstall(t *testing.T) {
 	t.Setenv("PATH", validDir)
 	if profile := opencodeProfile(emptyEnv, home); len(profile.Command) != 2 || profile.Command[0] != valid {
 		t.Fatalf("valid PATH fallback was not used: %v", profile.Command)
+	}
+}
+
+// 懒会话映射按文件 mtime + size 缓存：会话列表对每一行、每个已创建会话都会
+// 解析一次别名（Manager.Aliases → openKey → Canonical），不缓存时一次列表
+// 刷新要读盘解析该文件成百上千次，且发生在 manager 锁内。
+func TestLazySessionIndexCachesUntilFileChanges(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".zcode", "v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lazy := filepath.Join(home, ".zcode", "v2", "acp-lazy-sessions.json")
+	write := func(content string, mod time.Time) {
+		t.Helper()
+		if err := os.WriteFile(lazy, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(lazy, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	write(`{"a": {"zcodeSid": "sess-1"}}`, base)
+
+	index := newLazySessionIndex(lazy)
+	for call := 0; call < 512; call++ {
+		if got := index.lookup("a"); got != "sess-1" {
+			t.Fatalf("lookup #%d = %q", call, got)
+		}
+		if got := index.lookup("missing"); got != "" {
+			t.Fatalf("missing id resolved to %q", got)
+		}
+	}
+	if loads := index.loads(); loads != 1 {
+		t.Fatalf("unchanged file was parsed %d times, want 1", loads)
+	}
+
+	// 文件变化（内容长度不同）后必须重新读取。
+	write(`{"a": {"zcodeSid": "sess-2"}}`, base.Add(2*time.Second))
+	if got := index.lookup("a"); got != "sess-2" {
+		t.Fatalf("stale mapping after file change: %q", got)
+	}
+	if loads := index.loads(); loads != 2 {
+		t.Fatalf("loads after change = %d, want 2", loads)
+	}
+	// 长度相同、mtime 不同同样失效。
+	write(`{"a": {"zcodeSid": "sess-3"}}`, base.Add(4*time.Second))
+	if got := index.lookup("a"); got != "sess-3" {
+		t.Fatalf("stale mapping after same-size change: %q", got)
+	}
+	// 文件被删：映射清空，重新出现后恢复。
+	if err := os.Remove(lazy); err != nil {
+		t.Fatal(err)
+	}
+	if got := index.lookup("a"); got != "" {
+		t.Fatalf("removed file still resolves to %q", got)
+	}
+	write(`{"a": {"zcodeSid": "sess-4"}}`, base.Add(6*time.Second))
+	if got := index.lookup("a"); got != "sess-4" {
+		t.Fatalf("mapping not restored after recreate: %q", got)
+	}
+	// 损坏文件不 panic、不缓存坏结果。
+	write(`{not json`, base.Add(8*time.Second))
+	if got := index.lookup("a"); got != "" {
+		t.Fatalf("corrupt file resolved to %q", got)
+	}
+	write(`{"a": {"zcodeSid": "sess-5"}}`, base.Add(10*time.Second))
+	if got := index.lookup("a"); got != "sess-5" {
+		t.Fatalf("mapping not recovered after corruption: %q", got)
+	}
+}
+
+// 并发查找只触发一次解析（列表刷新与删除别名解析会并发调用）。
+func TestLazySessionIndexConcurrentLookup(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".zcode", "v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lazy := filepath.Join(home, ".zcode", "v2", "acp-lazy-sessions.json")
+	if err := os.WriteFile(lazy, []byte(`{"a": {"zcodeSid": "sess-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := newLazySessionIndex(lazy)
+	var wg sync.WaitGroup
+	for worker := 0; worker < 16; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for call := 0; call < 64; call++ {
+				if got := index.lookup("a"); got != "sess-1" {
+					t.Errorf("lookup = %q", got)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if loads := index.loads(); loads != 1 {
+		t.Fatalf("concurrent lookups parsed the file %d times, want 1", loads)
 	}
 }

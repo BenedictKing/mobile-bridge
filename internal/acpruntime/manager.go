@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +40,9 @@ type Session struct {
 	// handle is registered under the request id, which the agent replaces with
 	// its own id on session/new, so the pending list must not surface it yet.
 	creating bool
+	// deferred (guarded by mu) holds reverse requests that arrived while
+	// creating: they are replayed once the handshake set the agent's own id.
+	deferred []func()
 
 	mu               sync.Mutex
 	promptRunning    bool
@@ -1148,6 +1152,7 @@ func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session
 	session.creating = false
 	session.signalLocked()
 	session.mu.Unlock()
+	session.replayDeferredRequests()
 	// The agent only lists this session after its first turn; remember it so
 	// the chat stays in the phone list and resolvable until then.
 	m.Created.Remember(m.Kind, session.ID, cwd, title, createdAt)
@@ -1628,6 +1633,7 @@ func (s *Session) flushResponders() {
 		}
 		queue = append(queue, responder{rawID: rawID, kind: s.pendingKinds[requestID]})
 	}
+	dropped, sessionID := len(s.pendingIDs), s.ID
 	s.pending = map[string]*jsoncompat.Object{}
 	s.pendingIDs = map[string]any{}
 	s.pendingKinds = map[string]string{}
@@ -1635,6 +1641,10 @@ func (s *Session) flushResponders() {
 	s.View.Requests = nil
 	s.signalLocked()
 	s.mu.Unlock()
+	if dropped > 0 {
+		// 批量作废只记一条汇总，不逐请求刷屏。
+		log.Printf("acp 待处理请求作废: session=%s count=%d source=%s", sessionID, dropped, requestSourceFlush)
+	}
 	for _, item := range queue {
 		result := jsoncompat.NewObject()
 		if item.kind == "input" {
@@ -1949,6 +1959,24 @@ func (s *Session) RequestParams(requestID string) *jsoncompat.Object {
 }
 
 func (s *Session) Respond(requestID string, response *jsoncompat.Object, commandIDs ...string) error {
+	return s.respond(requestID, response, requestSourceUser, commandIDs...)
+}
+
+// 待处理请求被移除的来源，用于生命周期日志（见 logPendingRequest）。
+const (
+	requestSourceUser        = "user"         // 手机端或团队界面的人工回答
+	requestSourceJev         = "jev"          // Jev 自动放行
+	requestSourceAgentCancel = "agent_cancel" // Agent 发来 $/cancel_request
+	requestSourceFlush       = "turn_cancel"  // 回合被取消或会话被回收，批量作废
+)
+
+// logPendingRequest 记录待处理请求（权限卡 / 输入卡）的一次生命周期事件，
+// 供排查「卡片卡住 / 消失 / 回答没送到」。只带标识与类别，不带请求正文。
+func logPendingRequest(event, sessionID, requestID, kind, source string) {
+	log.Printf("acp 待处理请求%s: session=%s request=%s kind=%s source=%s", event, sessionID, requestID, kind, source)
+}
+
+func (s *Session) respond(requestID string, response *jsoncompat.Object, source string, commandIDs ...string) error {
 	commandID := ""
 	if len(commandIDs) > 0 {
 		commandID = commandIDs[0]
@@ -2033,6 +2061,9 @@ func (s *Session) Respond(requestID string, response *jsoncompat.Object, command
 		return err
 	}
 	relay := kimiPlanFeedback(s.kind, s.pendingKinds[requestID], params, response)
+	// 日志在解锁后写：标识与类别先在锁内取出，避免与读协程对 pending 表的
+	// 增删形成数据竞争。
+	kind, sessionID := s.pendingKinds[requestID], s.ID
 	delete(s.pending, requestID)
 	delete(s.pendingIDs, requestID)
 	delete(s.pendingKinds, requestID)
@@ -2040,6 +2071,7 @@ func (s *Session) Respond(requestID string, response *jsoncompat.Object, command
 	s.View.RemovePermission(requestID)
 	s.signalLocked()
 	s.mu.Unlock()
+	logPendingRequest("已回答", sessionID, requestID, kind, source)
 	if relay != "" && delivered {
 		return s.relayFeedback(relay)
 	}
@@ -2588,8 +2620,10 @@ func (m *Manager) Get(id string) *Session {
 }
 
 // SweepIdle closes live sessions nobody has read or signaled for longer
-// than idle (mirroring the Python maintain loop's 300s eviction). A running
-// turn is cancelled first so the agent side is not left wedged. Returns the
+// than idle (mirroring the Python maintain loop's 300s eviction). A session
+// with a turn in flight is never evicted: a main agent waiting on a long
+// child agent can stay silent for minutes while nobody watches, and a wedged
+// turn is already bounded by awaitPrompt's own idle timeout. Returns the
 // number of closed sessions.
 func (m *Manager) SweepIdle(idle time.Duration) int {
 	m.mu.Lock()
@@ -2603,12 +2637,8 @@ func (m *Manager) SweepIdle(idle time.Duration) int {
 		if m.KeepAlive != nil && m.KeepAlive(session.ID) {
 			continue
 		}
-		if session.IdleFor() < idle {
+		if session.IdleFor() < idle || session.PromptRunning() {
 			continue
-		}
-		if session.PromptRunning() {
-			_ = session.Cancel()
-			session.flushResponders()
 		}
 		session.Close()
 		m.mu.Lock()
@@ -3242,6 +3272,9 @@ func (s *Session) markProcessClosed() {
 	}
 	s.closed = true
 	s.active = false
+	// 进程退出后未答的请求再也送不回去：留一行记录，方便对照「卡片还在但
+	// 回答无效」的反馈。
+	sessionID, pending := s.ID, len(s.pendingIDs)
 	s.View.FailTurn("Agent 进程已退出；操作结果未知")
 	if s.nativeStop != nil {
 		close(s.nativeStop)
@@ -3251,6 +3284,9 @@ func (s *Session) markProcessClosed() {
 	// restamp the list recency as if the session had just been used.
 	s.signalViewLocked()
 	s.mu.Unlock()
+	if pending > 0 {
+		log.Printf("acp 待处理请求随进程退出失效: session=%s count=%d", sessionID, pending)
+	}
 }
 
 func (s *Session) IsClosed() bool {
@@ -3286,7 +3322,9 @@ func (s *Session) onNotification(message *jsoncompat.Object) {
 	if method == "$/cancel_request" {
 		requestID := jsoncompat.PyStr(params.MustGet("id"))
 		s.mu.Lock()
-		if _, exists := s.pendingIDs[requestID]; exists {
+		cancelled, sessionID := "", s.ID
+		if kind, exists := s.pendingKinds[requestID]; exists {
+			cancelled = kind
 			delete(s.pending, requestID)
 			delete(s.pendingIDs, requestID)
 			delete(s.pendingKinds, requestID)
@@ -3294,6 +3332,9 @@ func (s *Session) onNotification(message *jsoncompat.Object) {
 			s.signalLocked()
 		}
 		s.mu.Unlock()
+		if cancelled != "" {
+			logPendingRequest("已撤销", sessionID, requestID, cancelled, requestSourceAgentCancel)
+		}
 		return
 	}
 	if method != "session/update" {
@@ -3348,7 +3389,29 @@ func (s *Session) onNotification(message *jsoncompat.Object) {
 	}
 }
 
+// replayDeferredRequests 在握手完成后处理创建期间到达的反向请求（见
+// onRequest 里的搁置逻辑）。
+func (s *Session) replayDeferredRequests() {
+	s.mu.Lock()
+	deferred := s.deferred
+	s.deferred = nil
+	s.mu.Unlock()
+	for _, replay := range deferred {
+		replay()
+	}
+}
+
 func (s *Session) onRequest(message *jsoncompat.Object, respond func(any)) {
+	// session/new 的响应与紧跟其后的反向请求由读协程连续派发：握手还没走完时
+	// 会话 id 可能仍是网关的请求 id（尚未换成 Agent 返回的原生 id），此刻按 id
+	// 判归属会把自己的请求当成兄弟会话的丢掉。先搁置，握手完成后再处理。
+	s.mu.Lock()
+	if s.creating {
+		s.deferred = append(s.deferred, func() { s.onRequest(message, respond) })
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
 	method, _ := message.MustGet("method").(string)
 	requestID := jsoncompat.PyStr(message.MustGet("id"))
 	params, _ := message.MustGet("params").(*jsoncompat.Object)
@@ -3395,7 +3458,9 @@ func (s *Session) onRequest(message *jsoncompat.Object, respond func(any)) {
 		return
 	}
 	s.signalLocked()
+	kind, sessionID := s.pendingKinds[requestID], s.ID
 	s.mu.Unlock()
+	logPendingRequest("新增", sessionID, requestID, kind, "agent")
 	if s.autoApprove != nil && (method == "session/request_permission" || method == "session/requestPermission") {
 		go s.runAutoApprove(requestID, method, params)
 	}
@@ -3412,7 +3477,7 @@ func (s *Session) runAutoApprove(requestID, method string, params *jsoncompat.Ob
 		if verdict == nil {
 			return
 		}
-		if verdict.Response != nil && s.Respond(requestID, verdict.Response) == nil {
+		if verdict.Response != nil && s.respond(requestID, verdict.Response, requestSourceJev) == nil {
 			return
 		}
 		s.annotateRequest(requestID, verdict)

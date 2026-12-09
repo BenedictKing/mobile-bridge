@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -492,27 +493,86 @@ func ZcodeDBPath(env func(string) string, home string) string {
 // zcodeCanonicalFactory resolves zcode's lazy session placeholders: the
 // wrapper records placeholder → backend sess_* in
 // <zcode-home>/v2/acp-lazy-sessions.json once the first prompt materializes
-// the backend session. Re-read per call like Python's _read_json.
+// the backend session. The map is cached per file version (see
+// lazySessionIndex) instead of being re-read on every call.
 func zcodeCanonicalFactory(env func(string) string, home string) func(string) string {
-	return func(id string) string {
-		path := filepath.Join(zcodeHome(env, home), "v2", "acp-lazy-sessions.json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return ""
-		}
-		value, err := jsoncompat.Unmarshal(raw)
-		if err != nil {
-			return ""
-		}
-		object, _ := value.(*jsoncompat.Object)
-		if object == nil {
-			return ""
-		}
-		entry, _ := object.MustGet(id).(*jsoncompat.Object)
-		if entry == nil {
-			return ""
-		}
-		sid, _ := entry.MustGet("zcodeSid").(string)
-		return sid
+	index := newLazySessionIndex(filepath.Join(zcodeHome(env, home), "v2", "acp-lazy-sessions.json"))
+	return index.lookup
+}
+
+// lazySessionIndex caches the parsed placeholder → backend id map keyed by the
+// file's mtime and size. The chat list resolves aliases for every row against
+// every created session and live handle (acpruntime.Manager.Aliases → openKey
+// → Canonical), so an uncached read meant hundreds of disk reads and JSON
+// parses per list refresh, all under the manager lock. A changed mtime or size
+// invalidates the entry; a vanished or unreadable file yields no mapping and
+// is retried on the next call.
+type lazySessionIndex struct {
+	mu      sync.Mutex
+	path    string
+	size    int64
+	modTime time.Time
+	loaded  bool
+	entries map[string]string
+	reads   int
+}
+
+func newLazySessionIndex(path string) *lazySessionIndex {
+	return &lazySessionIndex{path: path}
+}
+
+// loads reports how many times the file was read and parsed (tests).
+func (x *lazySessionIndex) loads() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.reads
+}
+
+func (x *lazySessionIndex) lookup(id string) string {
+	if id == "" {
+		return ""
 	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	// Stat before reading: a write landing between the two is seen as a
+	// mismatch on the next lookup and re-read, never cached as fresh.
+	info, err := os.Stat(x.path)
+	if err != nil {
+		x.loaded, x.entries = false, nil
+		return ""
+	}
+	if !x.loaded || info.Size() != x.size || !info.ModTime().Equal(x.modTime) {
+		x.reads++
+		x.entries = readLazySessionMap(x.path)
+		x.size, x.modTime, x.loaded = info.Size(), info.ModTime(), true
+	}
+	return x.entries[id]
+}
+
+// readLazySessionMap parses the wrapper's lazy-session file into placeholder →
+// backend id. Entries without a materialized backend id are omitted.
+func readLazySessionMap(path string) map[string]string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	value, err := jsoncompat.Unmarshal(raw)
+	if err != nil {
+		return nil
+	}
+	object, _ := value.(*jsoncompat.Object)
+	if object == nil {
+		return nil
+	}
+	entries := map[string]string{}
+	for _, key := range object.Keys() {
+		entry, _ := object.MustGet(key).(*jsoncompat.Object)
+		if entry == nil {
+			continue
+		}
+		if sid, _ := entry.MustGet("zcodeSid").(string); sid != "" {
+			entries[key] = sid
+		}
+	}
+	return entries
 }
