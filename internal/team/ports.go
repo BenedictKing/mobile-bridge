@@ -83,6 +83,13 @@ type ExecutionSessionProvisioner interface {
 	EnsureExecutionSession(teamID, key string, member *TeamMember, cwd string) (sessionID string, err error)
 }
 
+// ProviderModelDefaults 是 ExecutionSessionProvisioner 的可选扩展：从既有
+// 内存缓存返回 Agent 默认模型，未知返回空串。实现不得创建会话、读盘或做 I/O；
+// team 用它把空模型与显式默认模型规范化到同一个供应商桶。
+type ProviderModelDefaults interface {
+	DefaultProviderModel(agentKind string) string
+}
+
 // TranscriptSource 提取成员会话的有界转录（§7.1「用户可以选择注入最近 N 条
 // 消息」的阶段二实现：按 scope 裁剪，绝不静默注入完整 transcript）。实现方
 // 只读会话快照，不产生任何会话副作用。

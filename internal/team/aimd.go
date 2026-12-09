@@ -9,27 +9,29 @@ package team
 //     回传时只是消息文本，无 HTTP 状态码（dispatchOutcome 把 PromptWithBlocks
 //     的一切非「任务正在运行」错误归 unknown，internal/httpd/queue.go）。
 //   - AIMD 桶（aimdRegistry）：provider/model 级共享并发桶，跨 Team 共用
-//     （多个 Team 打同一模型时共用一个桶）。桶键 = agentKind:latestModel，
-//     会话快照取不到 latestModel（冷会话/会话不可达）时降级 kind 级，防
-//     空键误聚桶。规则严格按计划 §6.3：
+//     （多个 Team 打同一模型时共用一个桶）。桶键取能力档的 agentKind:model；
+//     默认模型只能经内存注入口解析，未知时按 Agent 保守聚桶。规则严格按计划 §6.3：
 //       (a) 限流响应当 epoch（冷却期内）只减一次窗口，冷却延至
 //           now+Retry-After，冷却内拒绝准入；
 //       (b) 连续 4 次成功后窗口增长——先探回 lastGood（一次探测恢复），
 //           再继续向 ceiling 逐档 +1；未探回 lastGood 又撞限流则 lastGood
 //           减半（防反复撞墙）；window 刷新 lastGood=max(lastGood,window)；
-//       (c) 5 分钟无活动回 floor 并清 lastGood（旧的限流状态不永久影响
-//           新 Run）；
+//       (c) 5 分钟无活动回初始窗口并清 lastGood/冷却（旧限流信号已过期；
+//           窗口不低于当前在途+预留，长任务不会因空闲重置而锁死桶）；
 //       (d) quota/auth/not_configured 永不减桶、不冷却——只停靠受影响的
 //           Run（§6.3「不冻结共享桶」；也规避与 accpool AutoSwitcher 的
 //           桶级双重反应：quota 错误已由 poolhooks 切账号续跑）。
 //
-// 纯内存不落盘：空闲 5 分钟自然回 floor，网关重启重置可接受（桶只影响
+// 纯内存不落盘：空闲 5 分钟回初始窗口，网关重启重置可接受（桶只影响
 // 准入节奏，不影响事实账本）。时钟经 now 注入供测试推进 epoch/冷却/空闲。
 
 import (
+	"fmt"
+	"log"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -126,7 +128,7 @@ const (
 	// aimdSuccessStreakTarget 是窗口增长所需的连续成功数（§6.3「连续 4 次
 	// 成功后并发窗口增加 1」）。
 	aimdSuccessStreakTarget = 4
-	// aimdIdleReset 是空闲回 floor 的阈值（§6.3「5 分钟无活动」）。
+	// aimdIdleReset 是空闲回初始窗口的阈值（§6.3「5 分钟无活动」）。
 	aimdIdleReset = 5 * time.Minute
 	// Retry-After 的默认值与上限。
 	aimdDefaultRetryAfter = 30 * time.Second
@@ -146,6 +148,7 @@ type aimdBucket struct {
 	lastDecreaseAt time.Time // 最近一次窗口减小时刻（epoch 锚点）
 	successStreak  int       // 连续成功计数
 	lastActivity   time.Time // 最近活动（Touch/Admit/OnDispatch/OnSettle/成败记账）
+	lastDenial     string    // 最近一次准入拒绝原因；变化时才打日志
 }
 
 // aimdRegistry 是 Service 级共享的 AIMD 桶集合：跨 Team 共桶（同 kind/model
@@ -180,14 +183,30 @@ func stopOutcomeFreshSubmission(outcome string) bool {
 	return false
 }
 
-// ProviderBucketKey 计算 AIMD 桶键（§6.3 provider/model 级）：直接取能力档的
-// "kind:model"（模型为空即 Agent 默认模型，记 "kind:"）。不依赖会话快照，
-// 准入因此可以在建会话之前完成，被拒时不会留下空闲会话。
+// ProviderBucketKey 计算 AIMD 桶键（§6.3 provider/model 级）。能力档模型为空表示
+// Agent 默认模型；team 包没有不依赖 I/O 的默认模型目录，未注入默认值时把同一
+// Agent 的全部档保守地聚到 "kind:" 桶——可能少算不同模型间的并行度，但不会再
+// 让「空模型 / 显式默认模型」得到两倍上限。
 func ProviderBucketKey(member *TeamMember) string {
+	return ProviderBucketKeyWithDefault(member, "")
+}
+
+// ProviderBucketKeyWithDefault 是默认模型已解析时的桶键：空模型与显式默认模型
+// 规范化为同一个 "kind:<默认模型>"；非默认模型仍独立成桶。defaultModel 为空
+// 时回退 ProviderBucketKey 的保守聚桶，绝不探测会话或读取磁盘。
+func ProviderBucketKeyWithDefault(member *TeamMember, defaultModel string) string {
 	if member == nil {
 		return ""
 	}
-	return member.AgentKind + ":" + member.Model
+	defaultModel = strings.TrimSpace(defaultModel)
+	model := strings.TrimSpace(member.Model)
+	if defaultModel == "" {
+		return member.AgentKind + ":"
+	}
+	if model == "" || model == defaultModel {
+		return member.AgentKind + ":" + defaultModel
+	}
+	return member.AgentKind + ":" + model
 }
 
 // Touch 登记桶的团队策略边界：ceiling 取触碰过该桶的 Team 的
@@ -231,10 +250,10 @@ func (r *aimdRegistry) Touch(key string, ceiling, floor int) {
 // Team 上限 MaxParallelTasks 个、跨 Team 无上限）可同时通过只读检查后全部
 // 派出，实际在途超过窗口；预留让上限在检查点即生效。预留必须经 OnDispatch
 // （转记为 watcher 在途）或 Abandon（归还）收尾，否则窗口被永久占用。
-// 附带惰性 IdleReset（规则 c）：距上次活动超过 5 分钟时窗口回 floor、清
-// lastGood 与冷却——旧的限流状态不永久影响新 Run。registry 不主动唤醒：
-// 准入被拒的任务保持 planned，由调度循环按等待片（≤25s，测试可缩）重新
-// 决策；主动唤醒会形成「拒绝→唤醒→再投递→再拒绝」的自持热循环。
+// 附带惰性 IdleReset（规则 c）：距上次活动超过 5 分钟时窗口回初始 ceiling、清
+// lastGood/冷却/连续成功，且不低于当前在途+预留——旧限流信号已过期，长任务
+// 不应让同桶新任务被压到 floor 后长期饥饿。registry 不主动唤醒：准入被拒的
+// 任务保持 planned，由调度循环按等待片（≤25s，测试可缩）重新决策。
 func (r *aimdRegistry) Admit(key string) bool {
 	if r == nil || key == "" {
 		return true // 未登记的桶不设限（nil registry 同理：AIMD 关闭）
@@ -247,20 +266,64 @@ func (r *aimdRegistry) Admit(key string) bool {
 	}
 	now := r.now()
 	if now.Sub(bucket.lastActivity) > aimdIdleReset {
-		bucket.window = bucket.floor
+		previous := bucket.window
+		bucket.window = max(bucket.ceiling, bucket.inFlight+bucket.reserved)
 		bucket.lastGood = 0
 		bucket.successStreak = 0
 		bucket.cooldownUntil = time.Time{}
+		bucket.lastDecreaseAt = time.Time{}
+		bucket.lastDenial = ""
+		log.Printf("team AIMD 空闲重置 bucket=%s window=%d->%d inFlight=%d reserved=%d",
+			key, previous, bucket.window, bucket.inFlight, bucket.reserved)
 	}
 	bucket.lastActivity = now
-	if now.Before(bucket.cooldownUntil) {
+	if denial := bucket.admissionDenial(now); denial != "" {
+		if bucket.lastDenial != denial {
+			log.Printf("team AIMD 准入被拒 bucket=%s reason=%s window=%d inFlight=%d reserved=%d",
+				key, denial, bucket.window, bucket.inFlight, bucket.reserved)
+			bucket.lastDenial = denial
+		}
 		return false
 	}
-	if bucket.inFlight+bucket.reserved >= bucket.window {
-		return false
-	}
+	bucket.lastDenial = ""
 	bucket.reserved++
 	return true
+}
+
+// admissionDenial 返回当前不能准入的原因（空串表示可准入）。调用方持有锁；
+// 不修改窗口或预留，供 Admit 与只读归因共用同一判定。
+func (b *aimdBucket) admissionDenial(now time.Time) string {
+	if now.Before(b.cooldownUntil) {
+		return "cooldown"
+	}
+	if b.inFlight+b.reserved >= b.window {
+		return "window_full"
+	}
+	return ""
+}
+
+// AdmissionBlock 只读返回桶当前的准入阻塞归因，不重置窗口、不占预留；调用方
+// 应先调用 Admit，让惰性空闲重置与真实准入保持一致。
+func (r *aimdRegistry) AdmissionBlock(key string) (DispatchBlock, bool) {
+	if r == nil || key == "" {
+		return DispatchBlock{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	bucket := r.buckets[key]
+	if bucket == nil {
+		return DispatchBlock{}, false
+	}
+	switch denial := bucket.admissionDenial(r.now()); denial {
+	case "cooldown":
+		return DispatchBlock{Code: DispatchBlockProviderBucket,
+			Reason: fmt.Sprintf("供应商桶 %s 正在限流冷却，冷却结束后自动派发", key)}, true
+	case "window_full":
+		return DispatchBlock{Code: DispatchBlockProviderBucket,
+			Reason: fmt.Sprintf("供应商桶 %s 并发窗口 %d 已满（在途 %d、预留 %d），空出名额后自动派发",
+				key, bucket.window, bucket.inFlight, bucket.reserved)}, true
+	}
+	return DispatchBlock{}, false
 }
 
 // OnFailure 记录一次限流响应（规则 a）：当前 epoch（距上次减小未过冷却）
@@ -289,6 +352,7 @@ func (r *aimdRegistry) OnFailure(key string, retryAfter time.Duration) (window i
 	now := r.now()
 	bucket.lastActivity = now
 	bucket.successStreak = 0
+	bucket.lastDenial = ""
 	if !now.Before(bucket.cooldownUntil) {
 		// 新 epoch：本 epoch 首次限流，减一次窗口。
 		if bucket.window >= bucket.lastGood {
@@ -323,6 +387,7 @@ func (r *aimdRegistry) OnSuccess(key string) {
 	}
 	bucket.lastActivity = r.now()
 	bucket.successStreak++
+	bucket.lastDenial = ""
 	if bucket.successStreak < aimdSuccessStreakTarget {
 		return
 	}
@@ -344,13 +409,19 @@ func (r *aimdRegistry) OnSuccess(key string) {
 // 计数总量不变；无预留的调用（防御：预留已丢失或外部直调）按旧口径递增
 // inFlight，与 OnSettle 保持对称。
 func (r *aimdRegistry) OnDispatch(key string) {
+	r.onDispatch(key, true)
+}
+
+// onDispatch 是预留标记的内部版；收养任务没有本次准入预留，reserved=false，
+// 只增加在途，不能消耗同桶其他派发尚未转记的 reserved。
+func (r *aimdRegistry) onDispatch(key string, reserved bool) {
 	if r == nil || key == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if bucket := r.buckets[key]; bucket != nil {
-		if bucket.reserved > 0 {
+		if reserved && bucket.reserved > 0 {
 			bucket.reserved--
 		}
 		bucket.inFlight++
@@ -398,6 +469,7 @@ type BucketState struct {
 	Floor         int    `json:"floor"`
 	LastGood      int    `json:"lastGood"`
 	InFlight      int    `json:"inFlight"`
+	Reserved      int    `json:"reserved"`
 	SuccessStreak int    `json:"successStreak"`
 	CooldownUntil string `json:"cooldownUntil,omitempty"` // RFC3339；零值省略
 }
@@ -418,6 +490,7 @@ func (r *aimdRegistry) Snapshot() []BucketState {
 			Floor:         bucket.floor,
 			LastGood:      bucket.lastGood,
 			InFlight:      bucket.inFlight,
+			Reserved:      bucket.reserved,
 			SuccessStreak: bucket.successStreak,
 		}
 		if !bucket.cooldownUntil.IsZero() {

@@ -107,9 +107,14 @@ type Service struct {
 
 	// AIMD 是 provider/model 级共享自适应桶（§6.3，aimd.go）：跨 Team 共桶，
 	// executeDispatch 在锁外 Touch+Admit，watcher 结算时记账成败与在途。
-	// 纯内存不落盘（空闲自然回 floor，重启重置可接受）。nil 不该出现
+	// 纯内存不落盘（空闲回初始窗口，重启重置可接受）。nil 不该出现
 	// （NewService 内建），防御性判空等价关闭 AIMD。
 	AIMD *aimdRegistry
+
+	// DefaultProviderModel 返回某 Agent 当前默认模型（纯内存查询，不得产生
+	// I/O）。装配层可接入模型目录缓存；nil 时 ProviderBucketKey 保守地按
+	// Agent 聚桶，避免空模型与显式默认模型各占一份并发上限。
+	DefaultProviderModel func(agentKind string) string
 
 	// Transcripts 是会话转录提取端口（§7 成员间转发的来源侧，可选）：
 	// sourceSessionId 转发时调用；nil（未装配）时该类转发报
@@ -238,6 +243,11 @@ func NewService(store TeamStore, journal *Journal, queue QueueAdapter, resolver 
 	if provisioner, ok := resolver.(ExecutionSessionProvisioner); ok {
 		service.ExecutionSessions = provisioner
 	}
+	// 默认模型查询在构造期固定为函数值，派发热路径不再读取可替换端口，
+	// 避免测试/装配在 Run 启动后替换 ExecutionSessions 时产生数据竞争。
+	if defaults, ok := resolver.(ProviderModelDefaults); ok {
+		service.DefaultProviderModel = defaults.DefaultProviderModel
+	}
 	service.cancelAgentTurn = service.cancelTurnIfOurs
 	service.interruptAgentTurn = service.interruptTurnAndConfirm
 	service.respondAgent = func(session Session, requestID string, response *jsoncompat.Object) error {
@@ -299,6 +309,8 @@ type runState struct {
 	deadline time.Time
 	// watchers 记录在途任务的 watcher 退出信号（taskID → 关闭即退出）。
 	watchers map[string]chan struct{}
+	// forwards 记录在途转发租约（只读上下文回合也占派发与写锁名额）。
+	forwards map[string]bool
 	// pendingDispatch 记录已投递派发池、快照尚未落终局/dispatching 的任务
 	// （§6.3 并发护栏的窗口期记账）：调度选择把它们计入 inFlight 与成员
 	// 互斥，executeDispatch 收尾时清除。防止「任务在池内排队、快照仍是
@@ -332,9 +344,12 @@ type runState struct {
 	// 随锚点记录，供 run_stalled payload 追溯最近成功。
 	lastSuccessAt       time.Time
 	lastCompletedTaskID string
-	// dispatchBlock 是最近一轮派发段的阻塞归因（mu 保护，不落盘）：有可派发的
-	// 就绪任务却一个都没派出、且本 Run 无在途任务时说明原因，供「下一步」展示。
+	// dispatchBlock 是最近一轮派发段的阻塞归因（mu 保护；变化时另落审计
+	// 事件）：有可派发的就绪任务却一个都没派出时说明原因，供「下一步」展示。
 	dispatchBlock DispatchBlock
+	// providerBlockTaskID 记录最近一次被供应商桶拒绝的任务；调度重试期间保留
+	// 同一归因，避免每轮「先清除再拒绝」刷出无意义的阻塞变化事件。
+	providerBlockTaskID string
 	// stalled 标记本段停滞已报过 stall（§6.3 只通知不停止：每段至多一条
 	// run_stalled；任务 completed 后重置，新一段可再报）。
 	stalled bool
@@ -357,6 +372,7 @@ func (s *Service) stateFor(runID string) *runState {
 			wake:                  make(chan struct{}, 1),
 			done:                  make(chan struct{}),
 			watchers:              map[string]chan struct{}{},
+			forwards:              map[string]bool{},
 			pendingDispatch:       map[string]bool{},
 			taskCwds:              map[string]string{},
 			teamWriteReservations: map[string]string{},
@@ -1109,6 +1125,9 @@ func (s *Service) executeForwardAction(state *runState, team *Team, policy TeamP
 		if errors.Is(err, ErrForwardRunFinished) {
 			return // Run 已终局：动作随 Run 收场（快照保持 proposed，纯预览）。
 		}
+		if errors.Is(err, ErrForwardDeferred) {
+			return // 保持 proposed 下轮重试；原因已落 dispatch_block_changed，不重复刷日志。
+		}
 		if errors.Is(err, ErrForwardRule) {
 			s.rejectForwardAction(state, action, err.Error())
 			return
@@ -1292,7 +1311,7 @@ func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (
 	}
 	return func(task *Task) bool {
 		if live >= 0 && live >= s.MaxLiveSessions {
-			*block = DispatchBlock{DispatchBlockCapacity, fmt.Sprintf("网关同时在用的团队会话已达上限 %d 个，其他任务收尾后自动派发", s.MaxLiveSessions)}
+			*block = DispatchBlock{DispatchBlockGatewayCapacity, fmt.Sprintf("网关同时在用的团队会话已达上限 %d 个，其他任务收尾后自动派发", s.MaxLiveSessions)}
 			return false
 		}
 		if member := memberOf(team, task.MemberID); member != nil && member.MaxSessions > 0 && profileInFlight[member.ID] >= member.MaxSessions {
@@ -1300,7 +1319,7 @@ func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (
 			if name == "" {
 				name = member.ID
 			}
-			*block = DispatchBlock{DispatchBlockCapacity, fmt.Sprintf("能力档 %s 同时在途已达上限 %d 个，空出名额后自动派发任务 %s", name, member.MaxSessions, task.ID)}
+			*block = DispatchBlock{DispatchBlockProfileCapacity, fmt.Sprintf("能力档 %s 同时在途已达上限 %d 个，空出名额后自动派发任务 %s", name, member.MaxSessions, task.ID)}
 			return false
 		}
 		profileInFlight[task.MemberID]++
@@ -1360,17 +1379,24 @@ func (s *Service) LiveSessionUsage() (live, limit int) {
 	return s.liveTaskCountLocked(), s.MaxLiveSessions
 }
 
-// RunSessionUsage 是单个 Run 的会话用量：Opened 为本 Run 工作线绑定过的执行
-// 会话数（去重，不含 Lead 控制会话），InFlight 为在途任务数，Limit 为 Run 的
-// 并行上限 maxParallelTasks。
+// RunSessionUsage 是单个 Run 的会话用量。InFlight 与派发名额判定同口径：
+// 非终态 Run 的 dispatching/running（不含 Lead 控制回合）+ 本 Run 派发窗口；
+// LeadInFlight 单列 Lead 控制回合，TeamInFlight 是全 Team 的对应合计，
+// GatewayLive/GatewayLimit 是网关总在途与上限。Opened 只数工作线绑定过的执行
+// 会话（去重，不含 Lead 控制会话）。
 type RunSessionUsage struct {
-	Opened   int `json:"opened"`
-	InFlight int `json:"inFlight"`
-	Limit    int `json:"limit"`
+	Opened       int `json:"opened"`
+	InFlight     int `json:"inFlight"`
+	Limit        int `json:"limit"`
+	LeadInFlight int `json:"leadInFlight"`
+	TeamInFlight int `json:"teamInFlight"`
+	GatewayLive  int `json:"gatewayLive"`
+	GatewayLimit int `json:"gatewayLimit"`
 }
 
-// RunSessions 统计 run 的会话用量。
-func RunSessions(run *Run, team *Team) RunSessionUsage {
+// RunSessions 是不带 Service 状态的快照版用量；可选 pending 为本 Run 尚在
+// 派发窗口中的任务数（HTTP 兼容入口）。团队/网关合计由 Service 方法补齐。
+func RunSessions(run *Run, team *Team, pending ...int) RunSessionUsage {
 	usage := RunSessionUsage{Limit: runDispatchPolicy(team, run).MaxParallelTasks}
 	if run == nil {
 		return usage
@@ -1384,11 +1410,52 @@ func RunSessions(run *Run, team *Team) RunSessionUsage {
 	}
 	if !terminalRun(run.Status) {
 		for i := range run.Tasks {
-			if run.Tasks[i].Status == TaskDispatching || run.Tasks[i].Status == TaskRunning {
+			switch {
+			case run.Tasks[i].Status != TaskDispatching && run.Tasks[i].Status != TaskRunning:
+			case isLeadControlTask(&run.Tasks[i]):
+				usage.LeadInFlight++
+			default:
 				usage.InFlight++
 			}
 		}
+		if len(pending) > 0 {
+			usage.InFlight += max(pending[0], 0)
+		}
 	}
+	return usage
+}
+
+// RunSessionUsage 返回与派发准入同口径的 Run/Team/网关用量。一次 s.mu 临界区
+// 内读取快照与派发窗口，避免投影分别读取时出现口径漂移。
+func (s *Service) RunSessionUsage(run *Run, team *Team) RunSessionUsage {
+	if s == nil || run == nil || team == nil {
+		return RunSessions(run, team)
+	}
+	s.mu.Lock()
+	pending := s.teamRunPending[team.ID][run.ID]
+	teamInFlight := 0
+	for _, sibling := range s.store.RunsByTeam(team.ID) {
+		if terminalRun(sibling.Status) {
+			continue
+		}
+		for i := range sibling.Tasks {
+			if sibling.Tasks[i].Status == TaskDispatching || sibling.Tasks[i].Status == TaskRunning {
+				teamInFlight++
+			}
+		}
+	}
+	teamInFlight += s.teamPending[team.ID]
+	gatewayLive := s.liveTaskCountLocked()
+	gatewayLimit := s.MaxLiveSessions
+	current := s.store.Run(run.ID)
+	s.mu.Unlock()
+	if current != nil {
+		run = current
+	}
+	usage := RunSessions(run, team, pending)
+	usage.TeamInFlight = teamInFlight
+	usage.GatewayLive = gatewayLive
+	usage.GatewayLimit = gatewayLimit
 	return usage
 }
 
@@ -1476,7 +1543,7 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 		return false
 	}
 	if run.Status != RunDispatching {
-		state.dispatchBlock = DispatchBlock{}
+		s.setDispatchBlockLocked(state, DispatchBlock{})
 		return true // waiting_input 驻留/推进失败的中间态：本轮不派发。
 	}
 	team := s.store.Team(run.TeamID)
@@ -1554,10 +1621,12 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	if !selfActive && !run.IsIssueClassificationOnly() && policy.MaxActiveRuns > 0 && activeRuns >= policy.MaxActiveRuns {
 		// 活跃 Run 准入已满：本轮不选任务（等待片节奏重试；在飞收尾后
 		// 槽位自然释放——轮转只跳过没有就绪任务的 Run，不抢占已派发任务）。
-		state.dispatchBlock = DispatchBlock{}
+		state.providerBlockTaskID = ""
 		if len(releasedPlannedTasks(run)) > 0 {
-			state.dispatchBlock = DispatchBlock{Code: DispatchBlockActiveRuns,
-				Reason: fmt.Sprintf("团队同时活跃的 Run 已达上限 %d 个，其他 Run 的任务收尾后自动派发（可在团队管理的「策略」里调整同时活跃 Run 上限）", policy.MaxActiveRuns)}
+			s.setDispatchBlockLocked(state, DispatchBlock{Code: DispatchBlockActiveRuns,
+				Reason: fmt.Sprintf("团队同时活跃的 Run 已达上限 %d 个，其他 Run 的任务收尾后自动派发（可在团队管理的「策略」里调整同时活跃 Run 上限）", policy.MaxActiveRuns)})
+		} else {
+			s.setDispatchBlockLocked(state, DispatchBlock{})
 		}
 		s.mu.Unlock()
 		return true
@@ -1582,13 +1651,20 @@ func (s *Service) passDispatch(state *runState, cwdByTask map[string]string) boo
 	}
 	claim, quotaBlock := s.sessionQuotaGate(team, profileInFlight)
 	selected := readyTasksGated(selectionRun, policy, inFlight, memberBusy, cwdByTask, s.locks, claim)
-	state.dispatchBlock = DispatchBlock{}
+	nextBlock := DispatchBlock{}
 	if len(selected) == 0 && !selfActive {
-		state.dispatchBlock = diagnoseDispatchBlock(selectionRun, team, policy, inFlight, memberBusy, cwdByTask, s.locks)
-		if state.dispatchBlock.Code == "" && quotaBlock.Code != "" {
-			state.dispatchBlock = *quotaBlock
+		nextBlock = diagnoseDispatchBlock(selectionRun, team, policy, inFlight, memberBusy, cwdByTask, s.locks)
+		if nextBlock.Code == "" && quotaBlock.Code != "" {
+			nextBlock = *quotaBlock
 		}
 	}
+	// 供应商桶准入发生在派发主体内；其任务仍会被 ReadyTasks 选中并重试，
+	// 保留对应归因直到该任务真正通过准入，避免阻塞/解除事件交替刷屏。
+	if nextBlock.Code == "" && state.providerBlockTaskID != "" &&
+		(len(selected) == 0 || slices.Contains(selected, state.providerBlockTaskID)) {
+		nextBlock = state.dispatchBlock
+	}
+	s.setDispatchBlockLocked(state, nextBlock)
 	// 预算余量封顶（§9）：闸门判定用的是已落账计数，本批选择还要扣掉
 	// 派发窗口在途（pendingDispatch，尚未落账的记账窗口）——否则同批
 	// ReadyTasks 一次放行 N 个会越过阈值。余量外的任务保持 planned，
@@ -1641,6 +1717,9 @@ func (s *Service) passFold(state *runState) bool {
 		s.releaseAllTaskLocksLocked(state)
 		s.finishLocked(state)
 		return false
+	}
+	if len(state.forwards) > 0 {
+		return true // 转发回合仍是实际 Agent 在途，不能提前 fold 或释放名额。
 	}
 	if run.Status == RunWaitingInput || run.Status == RunPaused {
 		// 驻留等待 resume：不 fold（下一轮推进段退出循环）。paused 同守：
@@ -1701,6 +1780,18 @@ func (s *Service) dispatchViaPool(state *runState, team *Team, policy TeamPolicy
 		defer func() { <-pool.sem }()
 		s.executeDispatch(state, team, policy, teamID, runID, taskID, memberID, cwd)
 	}()
+}
+
+// providerBucketKey 解析本次派发/收养的供应商桶键；默认模型查询只允许读内存。
+func (s *Service) providerBucketKey(member *TeamMember) string {
+	if s == nil {
+		return ProviderBucketKey(member)
+	}
+	defaults := s.DefaultProviderModel
+	if defaults == nil {
+		return ProviderBucketKey(member)
+	}
+	return ProviderBucketKeyWithDefault(member, defaults(member.AgentKind))
 }
 
 // executeDispatch 是派发主体（在池工作体内、锁外执行）。时序硬性规定
@@ -1785,11 +1876,23 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	bucketKey := ""
 	aimdReserved := false
 	if s.AIMD != nil {
-		bucketKey = ProviderBucketKey(member)
+		bucketKey = s.providerBucketKey(member)
 		s.AIMD.Touch(bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
 		if !s.AIMD.Admit(bucketKey) {
+			if block, ok := s.AIMD.AdmissionBlock(bucketKey); ok {
+				state.mu.Lock()
+				state.providerBlockTaskID = taskID
+				s.setDispatchBlockLocked(state, block)
+				state.mu.Unlock()
+			}
 			return
 		}
+		state.mu.Lock()
+		if state.providerBlockTaskID == taskID {
+			state.providerBlockTaskID = ""
+			s.setDispatchBlockLocked(state, DispatchBlock{})
+		}
+		state.mu.Unlock()
 		aimdReserved = bucketKey != "" // Admit 对空键/未登记桶不预留
 	}
 	defer func() {
@@ -2074,6 +2177,7 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 		}
 	}
 	dispatch.bucketKey = bucketKey
+	dispatch.aimdReserved = aimdReserved
 	// (4) 锁外入队（mode=queue，绝不立即派发；duplicate 是幂等重入）。
 	if _, _, err := s.queue.Enqueue(dispatch.sessionID, dispatch.submissionID, dispatch.sentText, task.Attachments...); err != nil {
 		s.failDispatch(state, runID, taskID, fmt.Sprintf("任务 %s 入队失败: %v", taskID, err))
@@ -2103,7 +2207,6 @@ func (s *Service) executeDispatch(state *runState, team *Team, policy TeamPolicy
 	//     defer 里重复归还）。
 	state.mu.Lock()
 	if s.spawnWatcherLocked(state, dispatch, policy, time.Now()) {
-		s.AIMD.OnDispatch(dispatch.bucketKey)
 		aimdReserved = false
 	} else {
 		spawnSkipped = true
@@ -2233,6 +2336,7 @@ func (s *Service) adoptWatchersLocked(state *runState, team *Team, run *Run, pol
 			threadID:     task.ExecutionThreadID,
 			submissionID: task.SubmissionID,
 			sentText:     s.sentTextFor(run, task, policy),
+			bucketKey:    s.providerBucketKey(member),
 		}, policy, time.Now())
 	}
 	return adoptions
@@ -2306,12 +2410,14 @@ func (s *Service) adoptWorkspaceWatchers(state *runState, candidates []isolatedA
 		run := s.store.Run(state.runID)
 		if run != nil {
 			if task := findTaskIn(run, candidate.task.ID); task != nil && !terminalTask(task.Status) {
-				policy := policyOf(s.store.Team(run.TeamID))
+				team := s.store.Team(run.TeamID)
+				policy := policyOf(team)
 				s.spawnWatcherLocked(state, &taskDispatch{
 					taskID:       task.ID,
 					sessionID:    candidate.sessionID,
 					submissionID: task.SubmissionID,
 					sentText:     s.sentTextFor(run, task, policy),
+					bucketKey:    s.providerBucketKey(memberOf(team, task.MemberID)),
 				}, policy, time.Now())
 			}
 		}
@@ -2431,6 +2537,12 @@ func (s *Service) cascadeBlockedLocked(state *runState, runID string) {
 func (s *Service) spawnWatcherLocked(state *runState, dispatch *taskDispatch, policy TeamPolicy, dispatchedAt time.Time) bool {
 	if _, watched := state.watchers[dispatch.taskID]; watched {
 		return false
+	}
+	// 先记在途再启动 goroutine：首轮即结算的 watcher 也要先经过 OnDispatch，
+	// OnSettle 才有对称计数。收养路径在此补 Touch，重启后空注册表也能恢复桶。
+	if s.AIMD != nil && dispatch.bucketKey != "" {
+		s.AIMD.Touch(dispatch.bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
+		s.AIMD.onDispatch(dispatch.bucketKey, dispatch.aimdReserved)
 	}
 	exit := make(chan struct{})
 	state.watchers[dispatch.taskID] = exit
@@ -3922,6 +4034,9 @@ func (s *Service) releaseTaskLockLocked(state *runState, taskID string) {
 // 的中间路径绝不能调用——锁的存续必须与任务的在途状态一致。
 func (s *Service) releaseAllTaskLocksLocked(state *runState) {
 	for taskID := range state.taskCwds {
+		if state.forwards[taskID] {
+			continue // 转发 watcher 负责在回合终态后释放，取消 Run 不能提前放行并发写。
+		}
 		s.releaseTaskLockLocked(state, taskID)
 	}
 	for taskID := range state.teamWriteReservations {

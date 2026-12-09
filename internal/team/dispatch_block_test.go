@@ -24,7 +24,7 @@ func TestDiagnoseDispatchBlockExplainsSilentPlannedTasks(t *testing.T) {
 		code     string
 	}{
 		{"并发上限已满", nil, policy.MaxParallelTasks, nil, map[string]string{"impl": "/w"}, false, DispatchBlockCapacity},
-		{"工作线被占用", nil, 0, map[string]bool{taskLeaseKey(run, &run.Tasks[1]): true}, map[string]string{"impl": "/w"}, false, DispatchBlockMemberBusy},
+		{"工作线被占用", nil, 0, map[string]bool{taskLeaseKey(run, &run.Tasks[1]): true}, map[string]string{"impl": "/w"}, false, DispatchBlockThreadBusy},
 		{"工作目录解析不到", nil, 0, nil, map[string]string{}, false, DispatchBlockCwdUnresolved},
 		{"写锁被占用", nil, 0, nil, map[string]string{"impl": "/w"}, true, DispatchBlockWriteLock},
 		{"并发配置非法", func(p TeamPolicy) TeamPolicy { p.MaxParallelTasks = 0; return p }, 0, nil, nil, false, DispatchBlockInvalidPolicy},

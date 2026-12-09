@@ -115,8 +115,8 @@ func taskProviderSessionID(team *Team, run *Run, task *Task) string {
 }
 
 // taskDispatch 是一次成功派发的产物（watcher 的输入）。bucketKey 是该次
-// 派发归属的 AIMD 桶（executeDispatch 在锁外解析会话后传入；收养路径可能
-// 为空——空键的 watcher 不做桶的成败/在途记账，§6.3）。threadID 是该次
+// 派发归属的 AIMD 桶（executeDispatch 与收养路径都从能力档解析；空键的
+// watcher 不做桶的成败/在途记账，§6.3）。threadID 是该次
 // 派发归属的执行线程：pollTask 据此与任务快照比对，旧线程的迟到 watcher
 // 不得结算新任务（升级前的存量快照线程字段为空，不触发防护）。
 type taskDispatch struct {
@@ -126,6 +126,8 @@ type taskDispatch struct {
 	submissionID string
 	sentText     string
 	bucketKey    string
+	aimdReserved bool // 普通派发为 true；重启收养没有本次准入预留
+
 }
 
 // cancelTarget 是取消/超时副作用的目标描述。

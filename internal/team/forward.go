@@ -3,15 +3,16 @@ package team
 // forward.go 是成员间显式转发的 I/O 编排（§7 阶段二工作项 4）：把一个成员
 // 的有界结果——Run 内 completed 任务的 TaskResult（含 §6.5 两份摘要与截断
 // 标记），或按 scope 裁剪的会话转录——经 §7.1 信封注入另一成员的会话队列。
-// 转发是会话级旁路消息：不创建 Task、不进调度依赖图、不占并发额度；目标
-// 成员会话原 timeline 可见全文。顺序硬性规定（§3.1 原则 4）：先 journal
-// 记账（task_forwarded 事件带幂等键）再 Enqueue（mode=queue，同 id 同内容
-// 幂等）；同 requestID 重放零副作用。
+// 转发是会话级旁路消息：不创建 Task、不进调度依赖图，但同样占四层并发名额
+// 与共享目录写锁；目标成员会话原 timeline 可见全文。顺序硬性规定（§3.1
+// 原则 4）：准入预留 → 先 journal 记账（task_forwarded 事件带幂等键）再
+// Enqueue（mode=queue，同 id 同内容幂等）；同 requestID 重放零副作用。
 
 import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -22,8 +23,10 @@ import (
 // 增量；无 taskId——转发不是任务）。
 const EventTaskForwarded = "task_forwarded"
 
-// forwardNoteDefault 是转发请求未携带 Note 时的缺省指派语。
-const forwardNoteDefault = "请参考上述内容继续处理"
+// forwardNoteDefault 是转发请求未携带 Note 时的缺省指派语。转发本身没有任务
+// 的 writeLock 声明，保守按只读处理；虽然准入期间持项目写锁，指令也必须明确
+// 不再默认要求成员继续写文件。
+const forwardNoteDefault = "请阅读上述内容并只返回所需信息；本轮仅做只读分析，不得修改文件或执行写入操作"
 
 // forwardTimeLayout 是信封时间行的格式（RFC3339，§7.1「必须标明来源、时间
 // 和截断信息」）。
@@ -36,6 +39,10 @@ var ErrForwardRunFinished = errors.New("运行已结束，不能转发")
 // ErrForwardRule 表示转交会形成成员回环或超过同一链路的转交上限。
 // 自动 request_context 命中后必须拒绝动作并停靠找人，不能按瞬态错误重试。
 var ErrForwardRule = errors.New("转发违反团队协作约定")
+
+// ErrForwardDeferred 表示本轮资源名额或写锁不可用，转发保持 proposed，由
+// 调度循环按等待片重试。调用方不能把它当作永久性拒绝，更不能绕过准入直接入队。
+var ErrForwardDeferred = errors.New("转发暂缓：资源名额或写锁不可用")
 
 // maxForwardChainHops 是同一条成员转交链允许的最大转发次数。
 const maxForwardChainHops = 3
@@ -137,6 +144,27 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 			return "", false, errors.New("同一转发请求不能用于不同内容")
 		}
 	}
+	// 已完成入队的幂等重放直接返回，不再申请新租约；recorded 一定带
+	// sessionId，因此这里不需要选择或创建会话。
+	if recorded != nil {
+		if sessionID := payloadString(recorded.Payload, "sessionId"); sessionID != "" {
+			if _, ok := s.queue.Submission(sessionID, submissionID); ok {
+				return submissionID, true, nil
+			}
+		}
+	}
+	// 准入先于建会话：直到 Enqueue 成功并交给转发 watcher 之前，失败出口都
+	// 归还预留与写锁；已有账本条目但崩溃前未入队的重放走同一闭环。
+	lease, err := s.reserveForward(team, run, req, member)
+	if err != nil {
+		return "", false, err
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			lease.release()
+		}
+	}()
 	targetSessionID, err := s.forwardTargetSession(team, run, member, req.RequestID, recorded)
 	if err != nil {
 		return "", false, err
@@ -211,9 +239,12 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 	}
 	if alreadyRecorded {
 		// 只补入队（账本幂等，同 id 同内容零副作用；内容与首次字节全等）。
-		if _, _, err := s.queue.Enqueue(targetSessionID, submissionID, ComposeTaskMessage(contextText, note)); err != nil {
+		sentText := ComposeTaskMessage(contextText, note)
+		if _, _, err := s.queue.Enqueue(targetSessionID, submissionID, sentText); err != nil {
 			return "", false, fmt.Errorf("转发入队失败: %w", err)
 		}
+		s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText)
+		handedOff = true
 		return submissionID, true, nil
 	}
 	payload := map[string]any{
@@ -262,10 +293,13 @@ func (s *Service) ForwardToMember(team *Team, run *Run, req ForwardRequest) (str
 		s.emit(event)
 	}
 	// 先记账后入队（§3.1 原则 4）：崩溃在两者之间由上方重放路径补投。
-	status, duplicate, err := s.queue.Enqueue(targetSessionID, submissionID, ComposeTaskMessage(contextText, note))
+	sentText := ComposeTaskMessage(contextText, note)
+	status, duplicate, err := s.queue.Enqueue(targetSessionID, submissionID, sentText)
 	if err != nil {
 		return "", false, fmt.Errorf("转发入队失败（账本状态 %s）: %w", status, err)
 	}
+	s.startForwardWatch(state, lease, targetSessionID, submissionID, sentText)
+	handedOff = true
 	return submissionID, duplicate, nil
 }
 
@@ -482,6 +516,249 @@ func (s *Service) forwardTargetSession(team *Team, run *Run, member *TeamMember,
 		return "", errors.New("目标成员在本 Run 没有会话，且网关无法为它新建会话")
 	}
 	return s.ExecutionSessions.EnsureExecutionSession(team.ID, run.ID+"/th_"+member.ID+"_forward_"+requestID, member, team.ProjectCwd)
+}
+
+// forwardLease 是一次转发的资源租约：四层名额 + 项目写锁。它先经 reserve
+// 建立，成功入队后交 watcher；任一出错路径在 watcher 接管前对称归还。
+type forwardLease struct {
+	service      *Service
+	state        *runState
+	key          string
+	teamID       string
+	runID        string
+	memberKey    string
+	cwd          string
+	bucketKey    string
+	aimdReserved bool
+	once         sync.Once
+}
+
+func (l *forwardLease) release() {
+	if l == nil || l.service == nil || l.state == nil {
+		return
+	}
+	l.once.Do(func() {
+		s, state := l.service, l.state
+		state.mu.Lock()
+		delete(state.forwards, l.key)
+		s.releaseTaskLockLocked(state, l.key)
+		state.mu.Unlock()
+		// 与 passDispatch 的登记严格对称。先删内存占用再减全局计数只会让
+		// 短暂读数偏大，不会超发；最后唤醒，让等待中的任务立即看到空位。
+		s.teamPendingDelta(l.teamID, -1)
+		s.teamMemberPendingDelta(l.teamID, l.memberKey, -1)
+		s.teamRunPendingDelta(l.teamID, l.runID, -1)
+		if l.aimdReserved {
+			s.AIMD.Abandon(l.bucketKey)
+			l.aimdReserved = false
+		}
+		state.mu.Lock()
+		s.wakeLocked(state)
+		state.mu.Unlock()
+	})
+}
+
+// reserveForward 按真实派发顺序检查 Run/能力档/网关名额、共享目录写锁与
+// AIMD 桶，并在创建/选择会话之前占位。锁序与 passDispatch 一致 state.mu→s.mu。
+func (s *Service) reserveForward(team *Team, run *Run, req ForwardRequest, member *TeamMember) (*forwardLease, error) {
+	state := s.stateFor(run.ID)
+	key := "forward:" + req.RequestID
+	memberKey := pendingLeaseKey(member.ID, "th_"+member.ID+"_forward_"+req.RequestID)
+	lease := &forwardLease{service: s, state: state, key: key, teamID: team.ID, runID: run.ID, memberKey: memberKey, cwd: team.ProjectCwd}
+	deferBlock := DispatchBlock{}
+	defer func() {
+		if deferBlock.Code != "" {
+			state.mu.Lock()
+			s.setDispatchBlockLocked(state, deferBlock)
+			state.mu.Unlock()
+		}
+	}()
+	fail := func() (*forwardLease, error) {
+		return nil, fmt.Errorf("%w: %s", ErrForwardDeferred, deferBlock.Reason)
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.forwards[key] {
+		deferBlock = DispatchBlock{Code: DispatchBlockThreadBusy, Reason: "同一转发正在执行，完成后自动继续"}
+		return fail()
+	}
+	fresh := s.store.Run(run.ID)
+	if fresh == nil {
+		return nil, fmt.Errorf("%w: run=%s", ErrNotFound, run.ID)
+	}
+	if terminalRun(fresh.Status) {
+		return nil, fmt.Errorf("%w: 当前状态 %s", ErrForwardRunFinished, fresh.Status)
+	}
+	policy := runDispatchPolicy(team, fresh)
+	if policy.MaxParallelTasks < 1 {
+		deferBlock = DispatchBlock{Code: DispatchBlockInvalidPolicy, Reason: "团队并发上限配置无效，转发暂缓"}
+		return fail()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inFlight := s.teamPending[team.ID]
+	profileInFlight := map[string]int{}
+	for _, sibling := range s.store.RunsByTeam(team.ID) {
+		if terminalRun(sibling.Status) {
+			continue
+		}
+		for i := range sibling.Tasks {
+			if sibling.Tasks[i].Status != TaskDispatching && sibling.Tasks[i].Status != TaskRunning {
+				continue
+			}
+			inFlight++
+			profileInFlight[sibling.Tasks[i].MemberID]++
+		}
+	}
+	for key, pending := range s.teamMemberPending[team.ID] {
+		if pending > 0 {
+			memberID, _ := splitPendingLeaseKey(key)
+			profileInFlight[memberID] += pending
+		}
+	}
+	if inFlight >= policy.MaxParallelTasks {
+		deferBlock = DispatchBlock{Code: DispatchBlockCapacity,
+			Reason: fmt.Sprintf("团队并发上限 %d 已满，转发在名额空出后自动执行", policy.MaxParallelTasks)}
+		return fail()
+	}
+	probe := &Task{ID: key, MemberID: member.ID}
+	claim, quotaBlock := s.sessionQuotaGate(team, profileInFlight)
+	if !claim(probe) {
+		deferBlock = *quotaBlock
+		return fail()
+	}
+	if lease.cwd == "" {
+		deferBlock = DispatchBlock{Code: DispatchBlockCwdUnresolved,
+			Reason: "团队缺少项目目录，转发无法取得写锁：请先配置团队的项目空间"}
+		return fail()
+	}
+	if s.locks.teamBlocked(team.ID) {
+		deferBlock = DispatchBlock{Code: DispatchBlockWriteLock,
+			Reason: "团队有待核实的写任务，转发暂缓以避免并发写入"}
+		return fail()
+	}
+	if !s.locks.Acquire(lease.cwd, taskLockKey(run.ID, key)) {
+		deferBlock = DispatchBlock{Code: DispatchBlockWriteLock,
+			Reason: fmt.Sprintf("工作目录 %s 的写锁被任务 %s 占用，转发暂缓", lease.cwd, s.locks.Holder(lease.cwd))}
+		return fail()
+	}
+	state.taskCwds[key] = lease.cwd
+
+	if s.AIMD != nil {
+		lease.bucketKey = s.providerBucketKey(member)
+		s.AIMD.Touch(lease.bucketKey, policy.MaxProviderConcurrency, policy.MinParallelTasks)
+		if !s.AIMD.Admit(lease.bucketKey) {
+			s.releaseTaskLockLocked(state, key)
+			if block, ok := s.AIMD.AdmissionBlock(lease.bucketKey); ok {
+				deferBlock = block
+			} else {
+				deferBlock = DispatchBlock{Code: DispatchBlockProviderBucket, Reason: "供应商桶暂不可用，转发暂缓"}
+			}
+			return fail()
+		}
+		lease.aimdReserved = lease.bucketKey != ""
+	}
+	if state.forwards == nil {
+		state.forwards = map[string]bool{}
+	}
+	state.forwards[key] = true
+	// 直接改 map 是因为本段已经持有 s.mu；与 passDispatch 的选择期登记同法。
+	s.teamPending[team.ID]++
+	if s.teamMemberPending[team.ID] == nil {
+		s.teamMemberPending[team.ID] = map[string]int{}
+	}
+	s.teamMemberPending[team.ID][memberKey]++
+	if s.teamRunPending[team.ID] == nil {
+		s.teamRunPending[team.ID] = map[string]int{}
+	}
+	s.teamRunPending[team.ID][run.ID]++
+	return lease, nil
+}
+
+// startForwardWatch 把准入预留转为在途，并在启动 goroutine 前完成 OnDispatch；
+// watcher 退出时先 OnSettle，再归还四层名额与写锁。
+func (s *Service) startForwardWatch(state *runState, lease *forwardLease, sessionID, submissionID, sentText string) {
+	if lease == nil {
+		return
+	}
+	s.AIMD.OnDispatch(lease.bucketKey)
+	lease.aimdReserved = false
+	go s.watchForward(state, lease, sessionID, submissionID, sentText)
+}
+
+func (s *Service) watchForward(state *runState, lease *forwardLease, sessionID, submissionID, sentText string) {
+	// 注册顺序保证 LIFO：OnSettle → release → 唤醒调度。
+	defer lease.release()
+	defer s.AIMD.OnSettle(lease.bucketKey)
+	var session Session
+	observed := -1
+	turnID, cancelledTurnID := "", ""
+	for {
+		sub, ok := s.queue.Submission(sessionID, submissionID)
+		if !ok {
+			return
+		}
+		select {
+		case <-state.done:
+			// Run 取消/删除不能提前放开共享目录：仍在队列的撤回；已受理的
+			// 请求取消对应 turn，等到终态后再释放租约。
+			if sub.Status == SubStatusQueued {
+				_ = s.queue.CancelSubmission(sessionID, submissionID)
+			}
+			if session != nil && turnID != "" && cancelledTurnID != turnID {
+				_ = session.CancelTurnWithin(turnID, 5*time.Second)
+				cancelledTurnID = turnID
+			}
+		default:
+		}
+		switch sub.Status {
+		case SubStatusFailed:
+			errorText := firstNonEmpty(sub.Error, "队列派发失败")
+			if ClassifyTaskError(errorText) == OutcomeRateLimited {
+				retryAfter := ParseRetryAfter(errorText)
+				if window, decreased := s.AIMD.OnFailure(lease.bucketKey, retryAfter); decreased {
+					s.recordThrottled(state.runID, lease.bucketKey, window, retryAfter)
+				}
+			}
+			return
+		case SubStatusCancelled, SubStatusIgnored:
+			return
+		}
+		if sub.Status != SubStatusQueued {
+			if _, resolved, _ := s.resolver.Resolve(sessionID); resolved != nil {
+				session = resolved
+				observed = session.Sequence()
+				if turn := matchSubmissionTurn(session, session.Snapshot(), sentText, sub); turn != nil {
+					turnID, _ = turn.MustGet("id").(string)
+					switch turnStatus(turn) {
+					case "completed":
+						s.AIMD.OnSuccess(lease.bucketKey)
+						return
+					case "failed":
+						errorText := turnErrorText(turn)
+						if ClassifyTaskError(errorText) == OutcomeRateLimited {
+							retryAfter := ParseRetryAfter(errorText)
+							if window, decreased := s.AIMD.OnFailure(lease.bucketKey, retryAfter); decreased {
+								s.recordThrottled(state.runID, lease.bucketKey, window, retryAfter)
+							}
+						}
+						return
+					default:
+						if cancelledTurn(turn) {
+							return
+						}
+					}
+				}
+			}
+		}
+		if session != nil {
+			session.WaitAfter(observed, s.slice())
+		} else {
+			<-time.After(s.slice())
+		}
+	}
 }
 
 func forwardPathExists(edges map[string][]string, from, target string, visiting map[string]bool) bool {

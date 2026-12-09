@@ -1,6 +1,9 @@
 package team
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+)
 
 // dispatch_block.go 是派发阻塞归因：Run 有依赖已释放的就绪任务，却因准入、成员
 // 占用、写锁或并发上限一个都没派出时，说明「卡在哪、要等什么或要做什么」。原先
@@ -8,12 +11,15 @@ import "fmt"
 
 // 派发阻塞原因码。
 const (
-	DispatchBlockActiveRuns    = "active_runs"      // 团队活跃 Run 准入已满
-	DispatchBlockCapacity      = "capacity"         // 团队并发上限已满
-	DispatchBlockMemberBusy    = "member_busy"      // 成员正在执行其他任务
-	DispatchBlockCwdUnresolved = "cwd_unresolved"   // 写任务的工作目录解析不到，无法加写锁
-	DispatchBlockWriteLock     = "write_lock"       // 工作目录写锁被占用
-	DispatchBlockInvalidPolicy = "invalid_parallel" // 并发上限配置非法
+	DispatchBlockActiveRuns      = "active_runs"      // 团队活跃 Run 准入已满
+	DispatchBlockCapacity        = "capacity"         // 团队并发上限已满
+	DispatchBlockThreadBusy      = "thread_busy"      // 同一工作线正在执行上一个任务
+	DispatchBlockCwdUnresolved   = "cwd_unresolved"   // 写任务的工作目录解析不到，无法加写锁
+	DispatchBlockWriteLock       = "write_lock"       // 工作目录写锁被占用
+	DispatchBlockInvalidPolicy   = "invalid_parallel" // 并发上限配置非法
+	DispatchBlockProfileCapacity = "profile_capacity" // 能力档 maxSessions 已满
+	DispatchBlockProviderBucket  = "provider_bucket"  // 供应商桶窗口已满或正在冷却
+	DispatchBlockGatewayCapacity = "gateway_capacity" // 网关团队在途会话上限已满
 )
 
 // DispatchBlock 是最近一轮派发段的阻塞归因；零值表示没有阻塞。
@@ -22,8 +28,8 @@ type DispatchBlock struct {
 	Reason string
 }
 
-// DispatchBlock 返回 Run 最近一轮派发段的阻塞归因（运行期状态，不落盘；
-// 没有调度循环或没有阻塞时为零值）。
+// DispatchBlock 返回 Run 最近一轮派发段的阻塞归因；变化时会同时落 journal
+// 事件（没有调度循环或没有阻塞时为零值）。
 func (s *Service) DispatchBlock(runID string) DispatchBlock {
 	s.mu.Lock()
 	state := s.runs[runID]
@@ -34,6 +40,31 @@ func (s *Service) DispatchBlock(runID string) DispatchBlock {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.dispatchBlock
+}
+
+// setDispatchBlockLocked 在阻塞原因变化时（含解除）落一条审计事件并打日志；
+// 相同原因不重复记录，避免调度循环刷屏。调用方持有 state.mu。事件不改 Run
+// 快照，旧版本回放按未知事件忽略，也不参与任何投影。
+func (s *Service) setDispatchBlockLocked(state *runState, block DispatchBlock) {
+	if state == nil || state.dispatchBlock == block {
+		return
+	}
+	previous := state.dispatchBlock.Code
+	payload := map[string]any{
+		"previousCode": previous,
+		"code":         block.Code,
+		"reason":       block.Reason,
+	}
+	event := newEvent(state.runID, EventDispatchBlockChanged, "runner", payload)
+	if s.journal != nil {
+		if err := s.journal.Append(event); err != nil {
+			log.Printf("team run %s 派发阻塞变化落盘失败（保留旧归因，下轮重试）: %v", state.runID, err)
+			return
+		}
+		s.emit(event)
+	}
+	state.dispatchBlock = block
+	log.Printf("team run %s 派发阻塞变化 %q -> %q: %s", state.runID, previous, block.Code, block.Reason)
 }
 
 // releasedPlannedTasks 返回依赖已释放、尚未派发的任务（按序）。
@@ -56,7 +87,9 @@ func releasedPlannedTasks(run *Run) []Task {
 }
 
 // diagnoseDispatchBlock 按 ReadyTasks 的同一判定顺序归因首个就绪任务为什么没被选中
-// （纯函数，输入与 ReadyTasks 相同）。没有依赖已释放的任务时返回零值。
+// （纯函数，输入与 ReadyTasks 相同）。没有依赖已释放的任务时返回零值。能力档
+// 与网关名额在 ReadyTasks 的 claim 回调里判定，由调用方在其后兜底；供应商桶
+// 在派发主体准入时判定，使用同一原因码。
 func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int, memberBusy map[string]bool, cwdByTask map[string]string, locks *LockRegistry) DispatchBlock {
 	released := releasedPlannedTasks(run)
 	if len(released) == 0 {
@@ -75,9 +108,9 @@ func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int
 	}
 	if memberBusy[taskLeaseKey(run, &task)] {
 		if isLeadControlTask(&task) {
-			return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("Lead 控制会话正在处理其他回合，空闲后自动派发任务 %s", task.ID)}
+			return DispatchBlock{DispatchBlockThreadBusy, fmt.Sprintf("Lead 控制会话正在处理其他回合，空闲后自动派发任务 %s", task.ID)}
 		}
-		return DispatchBlock{DispatchBlockMemberBusy, fmt.Sprintf("%s 的这条工作线正在执行上一个任务，完成后自动派发任务 %s", name, task.ID)}
+		return DispatchBlock{DispatchBlockThreadBusy, fmt.Sprintf("%s 的这条工作线正在执行上一个任务，完成后自动派发任务 %s", name, task.ID)}
 	}
 	if TakesWriteLock(&task) {
 		if locks != nil && locks.teamBlocked(run.TeamID) {

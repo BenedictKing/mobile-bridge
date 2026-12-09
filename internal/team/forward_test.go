@@ -84,6 +84,30 @@ func forwardRequest(requestID, sourceTaskID, sourceSessionID, target string) For
 	}
 }
 
+// settleForward 让一个已入队转发到达 completed 并等租约归还。转发现在与
+// 任务一样占名额和写锁，顺序发送的测试必须先结算上一条。
+func (h *forwardHarness) settleForward(t *testing.T, submissionID string) {
+	t.Helper()
+	var entry fakeQueueEntry
+	h.queue.mu.Lock()
+	for _, candidate := range h.queue.entries {
+		if candidate.submissionID == submissionID {
+			entry = *candidate
+			break
+		}
+	}
+	h.queue.mu.Unlock()
+	if entry.threadID == "" {
+		t.Fatalf("找不到待结算的转发条目 %s", submissionID)
+	}
+	h.queue.setStatus(entry.threadID, submissionID, SubStatusAccepted, "")
+	h.resolver.setSession(entry.threadID, newFakeSession(entry.threadID, h.team.ProjectCwd, turnCompleted(entry.text, "已读取")))
+	waitFor(t, "转发结算", func() bool {
+		live, _ := h.service.LiveSessionUsage()
+		return live == 0 && h.service.locks.Holder(h.team.ProjectCwd) == ""
+	})
+}
+
 // ---- 任务源 ----
 
 func TestForwardToMemberTaskSourceEnvelopeAndDelivery(t *testing.T) {
@@ -303,7 +327,9 @@ func TestForwardToMemberByteFloorShrinksBody(t *testing.T) {
 			}
 		}
 	}
-	// Note 自身超限且正文已收缩殆尽 → 确定性报错。
+	// Note 自身超限且正文已收缩殆尽 → 确定性报错。先结算上一条，释放它的
+	// 项目写锁与名额，避免把资源等待误判成内容错误。
+	h.settleForward(t, submissionID)
 	run2 := forwardRunFixture("run-byte-2")
 	h.saveForwardRun(t, run2)
 	req := forwardRequest(uuid.NewString(), "analysis", "", "dev")
@@ -681,7 +707,8 @@ func TestForwardToMemberStripsActionBlocks(t *testing.T) {
 	h.saveForwardRun(t, run)
 
 	// 任务源跨成员转发：入队文本剥块但保留正文。
-	if _, _, err := h.service.ForwardToMember(h.team, run, forwardRequest(uuid.NewString(), "analysis", "", "dev")); err != nil {
+	submissionID, _, err := h.service.ForwardToMember(h.team, run, forwardRequest(uuid.NewString(), "analysis", "", "dev"))
+	if err != nil {
 		t.Fatalf("剥离后应可转发: %v", err)
 	}
 	entry, ok := h.queue.firstEntry("s-dev")
@@ -699,11 +726,14 @@ func TestForwardToMemberStripsActionBlocks(t *testing.T) {
 		t.Fatalf("来源摘要行应保留:\n%s", entry.text)
 	}
 
+	h.settleForward(t, submissionID)
+
 	// 会话源转录里的动作块同样剥除。
 	h.service.Transcripts = &fakeTranscripts{text: "Lead：" + envelope + "\n会上结论如下"}
-	if _, _, err := h.service.ForwardToMember(h.team, run, ForwardRequest{
+	sessionSubmissionID, _, err := h.service.ForwardToMember(h.team, run, ForwardRequest{
 		RequestID: uuid.NewString(), SourceSessionID: "s-lead", TargetMemberID: "rev",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("会话源剥离后应可转发: %v", err)
 	}
 	sessionEntry, ok := h.queue.firstEntry("s-rev")
@@ -716,6 +746,7 @@ func TestForwardToMemberStripsActionBlocks(t *testing.T) {
 	if !strings.Contains(sessionEntry.text, "会上结论如下") {
 		t.Fatalf("会话源正文应保留:\n%s", sessionEntry.text)
 	}
+	h.settleForward(t, sessionSubmissionID)
 
 	// 正文只剩动作块（无摘要可拼）的任务源转发：确定性报错，不投空壳信封。
 	onlyBlock := forwardRunFixture("run-fwd-onlyblock")
@@ -747,9 +778,11 @@ func TestForwardToMemberRejectsLoopAndLongChain(t *testing.T) {
 	for _, step := range []struct {
 		source, target string
 	}{{"analysis", "dev"}, {"done-dev", "rev"}, {"done-rev", "ops"}} {
-		if _, _, err := h.service.ForwardToMember(h.team, run, forwardRequest(uuid.NewString(), step.source, "", step.target)); err != nil {
+		submissionID, _, err := h.service.ForwardToMember(h.team, run, forwardRequest(uuid.NewString(), step.source, "", step.target))
+		if err != nil {
 			t.Fatalf("链内第 %s→%s 次转发应成功: %v", step.source, step.target, err)
 		}
+		h.settleForward(t, submissionID)
 	}
 	_, _, err := h.service.ForwardToMember(h.team, run, forwardRequest(uuid.NewString(), "done-ops", "", "qa"))
 	if !errors.Is(err, ErrForwardRule) || !strings.Contains(err.Error(), "最多 3 次") {

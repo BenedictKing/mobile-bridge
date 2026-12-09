@@ -89,6 +89,9 @@ const (
 	// 阶段二）：payload {bucket, window, retryAfterSecs}，每 epoch 一次。
 	// run 级事件（无 taskId），HTTP/SSE 路由归 httpd-api-2。
 	EventProviderThrottled = "provider_throttled"
+	// EventDispatchBlockChanged 是派发阻塞归因变化事实：payload {previousCode,
+	// code, reason}，code 为空表示阻塞解除。只供审计，不改变 Run 快照或投影。
+	EventDispatchBlockChanged = "dispatch_block_changed"
 	// worktree 生命周期事件（§6.4 阶段二，§16 默认决策 6：只引用用户预备的
 	// worktree）：
 	//   - workspace_bound {taskId, workspaceId, path, baseRevision}——isolated

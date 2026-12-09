@@ -3,7 +3,7 @@ package team
 // aimd 的单元测试（§13.1 team/scheduler 行的 AIMD/Retry-After 项，对应
 // team-aimd 工作流）：错误分类表全表驱动（含与 jev.QuotaStop 的口径差异）、
 // Retry-After 解析（含账本 500-rune 截断丢失场景）、AIMD 桶四规则（epoch 内
-// 只减一次+冷却、lastGood 探测恢复与减半、空闲回 floor 清 lastGood、在途
+// 只减一次+冷却、lastGood 探测恢复与减半、空闲回初始窗口清 lastGood、在途
 // 计数准入）、桶键降级、快照导出与 policy 序列化往返。全部注入时钟推进
 // epoch/冷却/空闲，不用固定 sleep 判定正确性。
 
@@ -225,7 +225,7 @@ func TestAIMDLastGoodProbeAndHalve(t *testing.T) {
 	}
 }
 
-func TestAIMDIdleResetToFloor(t *testing.T) {
+func TestAIMDIdleResetToCeiling(t *testing.T) {
 	clock := newAIMDClock()
 	registry := newAIMDRegistry(clock.Now)
 	registry.Touch("zcode:", 5, 2)
@@ -234,13 +234,13 @@ func TestAIMDIdleResetToFloor(t *testing.T) {
 	if registry.Admit("zcode:") {
 		t.Fatal("冷却期内应拒绝准入")
 	}
-	// 5 分钟无活动：窗口回 floor、清 lastGood 与冷却（§6.3 规则 c）。
+	// 5 分钟无活动：窗口回初始 ceiling、清 lastGood 与冷却（旧限流信号已过期）。
 	clock.Advance(6 * time.Minute)
 	if !registry.Admit("zcode:") {
 		t.Fatal("空闲重置后应恢复准入")
 	}
-	if state := bucketOf(t, registry, "zcode:"); state.Window != 2 || state.LastGood != 0 {
-		t.Fatalf("空闲重置应回 floor=2 并清 lastGood，实际 %+v", state)
+	if state := bucketOf(t, registry, "zcode:"); state.Window != 5 || state.LastGood != 0 {
+		t.Fatalf("空闲重置应回初始窗口 5 并清 lastGood，实际 %+v", state)
 	}
 	// 在途计数不因空闲重置清零（watcher 生命周期口径独立于窗口）。
 	if state := bucketOf(t, registry, "zcode:"); state.InFlight != 1 {
@@ -340,12 +340,25 @@ func withModel(model string) func(view *acpview.View) {
 
 func TestProviderBucketKeyFromProfile(t *testing.T) {
 	member := &TeamMember{ID: "lead", AgentKind: "kimi"}
+	// 默认模型目录未注入时按 Agent 保守聚桶，空模型不再获得额外一份上限。
 	if key := ProviderBucketKey(member); key != "kimi:" {
-		t.Fatalf("能力档未指定模型应聚到 kind 级默认桶: %q", key)
+		t.Fatalf("未解析默认模型时应按 Agent 聚桶: %q", key)
 	}
 	member.Model = "glm-5.3"
-	if key := ProviderBucketKey(member); key != "kimi:glm-5.3" {
-		t.Fatalf("能力档指定模型应聚到 kind:model 桶: %q", key)
+	if key := ProviderBucketKey(member); key != "kimi:" {
+		t.Fatalf("默认模型未知时显式模型也应保守聚桶: %q", key)
+	}
+	member.Model = ""
+	if key := ProviderBucketKeyWithDefault(member, "kimi-k2.5"); key != "kimi:kimi-k2.5" {
+		t.Fatalf("空模型应规范化为默认模型桶: %q", key)
+	}
+	member.Model = "kimi-k2.5"
+	if key := ProviderBucketKeyWithDefault(member, "kimi-k2.5"); key != "kimi:kimi-k2.5" {
+		t.Fatalf("显式默认模型应与空模型同桶: %q", key)
+	}
+	member.Model = "glm-5.3"
+	if key := ProviderBucketKeyWithDefault(member, "kimi-k2.5"); key != "kimi:glm-5.3" {
+		t.Fatalf("非默认模型仍应独立成桶: %q", key)
 	}
 	if key := ProviderBucketKey(nil); key != "" {
 		t.Fatalf("无成员应返回空键: %q", key)
