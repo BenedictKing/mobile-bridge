@@ -273,6 +273,30 @@ test('team settings owns lead compaction and reset actions',async()=>{
   assert.equal(settings._dialog.open,false);
 });
 
+test('team settings edits a member display name inline and ignores blank or unchanged input',async()=>{
+  const team={...teams[0],version:2};
+  const patches=[];
+  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
+    if(path==='/api/teams/team-1'&&!options.method)return team;
+    if(path==='/api/teams/team-1/members/dev'&&options.method==='PATCH'){
+      patches.push(options.body);
+      return{...team,version:3,members:team.members.map(member=>member.id==='dev'?{...member,name:options.body.name}:member)};
+    }
+    throw new Error('unexpected request '+path);
+  }});
+  await settings.open(team);
+  const devIndex=team.members.findIndex(member=>member.id==='dev');
+  const nameInput=()=>find(settings.body,'team-member-name')[devIndex];
+  const original=nameInput().value;
+  nameInput().value='   ';nameInput().onchange();await flush();
+  assert.equal(nameInput().value,original,'清空回退原值，不落库');
+  nameInput().value=original;nameInput().onchange();await flush();
+  assert.deepEqual(patches,[],'未改动不发请求');
+  nameInput().value='  前端 Kimi ';nameInput().onchange();await flush();
+  assert.deepEqual(patches,[{name:'前端 Kimi',version:2}]);
+  assert.equal(settings.team.members[devIndex].name,'前端 Kimi');
+  assert.equal(nameInput().value,'前端 Kimi');
+});
 test('team settings renders capability tags as capsules removable before save',async()=>{
   const team={...teams[0],version:2,members:teams[0].members.map(member=>({...member,tags:member.id==='dev'?['前端','React']:[]}))};
   const patches=[];
