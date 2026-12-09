@@ -273,7 +273,7 @@ func (s *Server) restoreProfileSettings(kind string, session *acpruntime.Session
 		return
 	}
 	if err := s.applyProfileSettings(member, session.ID); err != nil {
-		log.Printf("team 会话 %s 重新打开后未恢复能力档设置（%s）: %v", session.ID, member.Name, err)
+		log.Printf("team 会话 %s 重新打开后未恢复能力档设置（%s）: %v", session.ID, member.Label(), err)
 	}
 }
 
@@ -408,11 +408,7 @@ func (s *Server) applyProfileSettings(member *team.TeamMember, sessionID string)
 		_, err = manager.UpdateSettings(session, model, effort, nil)
 	}
 	if err != nil {
-		label := member.Name
-		if label == "" {
-			label = member.ID
-		}
-		return errors.New("能力档 " + label + " 的模型设置不可用（" + err.Error() + "），请在团队设置中更换模型或推理强度")
+		return errors.New("能力档 " + member.Label() + " 的模型设置不可用（" + err.Error() + "），请在团队设置中更换模型或推理强度")
 	}
 	return nil
 }

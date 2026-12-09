@@ -160,7 +160,7 @@ func BuildRunCollaboration(run *Run, teamRow *Team) *RunCollaboration {
 }
 
 func collaborationName(member TeamMember) string {
-	return collaborationInline(strings.TrimSpace(member.Name))
+	return collaborationInline(member.Label())
 }
 
 func collaborationInline(value string) string {

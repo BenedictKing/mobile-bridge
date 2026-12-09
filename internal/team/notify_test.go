@@ -542,8 +542,8 @@ func TestDiagnoseStallPicksStrongestBlocker(t *testing.T) {
 		}
 	}
 	questionRun := &Run{Status: RunDispatching, Tasks: tasks(TaskCompleted), PendingQuestions: []PendingQuestion{{TaskID: "t1", Status: QuestionStatusOpen}}}
-	body := stallNotifyBody(questionRun, &Team{Members: []TeamMember{{ID: "m1", Name: "前端"}}})
-	if !strings.Contains(body, "成员问题待回答（任务 t1 · 成员 前端）") || !strings.Contains(body, "请回答成员问题") || !strings.Contains(body, "不会自动重发") {
+	body := stallNotifyBody(questionRun, &Team{Members: []TeamMember{{ID: "m1", AgentKind: "claude", Model: "sonnet"}}})
+	if !strings.Contains(body, "成员问题待回答（任务 t1 · 成员 Claude · sonnet）") || !strings.Contains(body, "请回答成员问题") || !strings.Contains(body, "不会自动重发") {
 		t.Fatalf("问题停滞通知正文不符: %q", body)
 	}
 	// 团队缺失时回落成员 ID，不丢责任对象。

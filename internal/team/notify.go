@@ -253,7 +253,7 @@ func StallReasonText(code string) string {
 }
 
 // stallNotifyBody 组装停滞通知正文：原因 + 责任任务/成员 + 处理提示。成员
-// 显示备注名，与 Run 页同口径；团队缺失或无备注名时回落成员 ID。
+// 显示展示名（Agent · 模型 · 强度），与 Run 页同口径；团队缺失时回落成员 ID。
 func stallNotifyBody(run *Run, teamRow *Team) string {
 	diagnosis := DiagnoseStall(run)
 	line := "已超过 20 分钟没有任务成功完成：" + StallReasonText(diagnosis.ReasonCode)
@@ -261,8 +261,8 @@ func stallNotifyBody(run *Run, teamRow *Team) string {
 		line += "（任务 " + diagnosis.TaskID
 		if diagnosis.MemberID != "" {
 			name := diagnosis.MemberID
-			if member := memberOf(teamRow, diagnosis.MemberID); member != nil && member.Name != "" {
-				name = member.Name
+			if member := memberOf(teamRow, diagnosis.MemberID); member != nil {
+				name = member.Label()
 			}
 			line += " · 成员 " + name
 		}

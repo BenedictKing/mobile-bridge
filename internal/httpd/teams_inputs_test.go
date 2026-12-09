@@ -276,10 +276,7 @@ func TestTeamIssueListProjectsPersistedInputLinks(t *testing.T) {
 		t.Fatalf("Issue projection lost its persisted source link: %+v", result.Issues)
 	}
 	lead := env.store.Team(teamID).Members[0]
-	leadName := lead.Name
-	if leadName == "" {
-		leadName = lead.ID
-	}
+	leadName := lead.Label()
 	if result.Issues[0].LastOwner["name"] != leadName || len(result.Issues[0].Runs) != 1 {
 		t.Fatalf("Issue list should keep the final executor while remaining compact: %+v", result.Issues[0])
 	}

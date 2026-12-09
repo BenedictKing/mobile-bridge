@@ -214,7 +214,10 @@ test('focus and pointer previews preserve task buttons and terminate during refr
 
 test('live workflow nodes share run graph content and keep task selection',t=>{
   const{root}=installDOM(t),controller=new TeamLivePanelController({root});
-  controller.team={id:'team',members:[{id:'dev',name:'Dev'}]};
+  // 生产中 team.js 先于本面板加载，成员展示名统一走 teamMemberAgentLabel。
+  const savedLabel=global.teamMemberAgentLabel;t.after(()=>{global.teamMemberAgentLabel=savedLabel;});
+  global.teamMemberAgentLabel=require('../web/team.js').teamMemberAgentLabel;global.BridgeI18n.agentLabel=kind=>({claude:'Claude'})[kind]||kind;
+  controller.team={id:'team',members:[{id:'dev',agentKind:'claude',model:'sonnet'}]};
   controller.run=controller.detail={id:'run',tasks:[{id:'task',memberId:'dev',status:'completed',prompt:'Implement'}]};
   controller.graph={nodes:[{id:'task',label:'Implement',status:'completed',memberIds:['dev'],taskIds:['task'],runCount:2,resultHead:'Finished output',truncated:true}]};
   controller.render();
@@ -222,7 +225,7 @@ test('live workflow nodes share run graph content and keep task selection',t=>{
   assert.ok(card.className.includes('team-graph-node'));
   assert.equal(card.querySelector('.team-graph-node-head').querySelector('strong').textContent,'Implement');
   assert.equal(card.querySelector('.team-graph-runs').textContent,'×2');
-  assert.equal(card.querySelector('.team-graph-kind').textContent,'Dev');
+  assert.equal(card.querySelector('.team-graph-kind').textContent,'Claude · sonnet');
   assert.equal(card.querySelector('.team-badge').textContent,'已完成');
   assert.equal(card.querySelector('.task-instructions').textContent,'Finished output');
   assert.equal(card.querySelector('.team-truncated').textContent,'已截断');

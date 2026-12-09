@@ -393,7 +393,7 @@ func TestMemberAddRejectsDuplicateProfile(t *testing.T) {
 		t.Fatalf("添加首个能力档 → %d %s", response.Code, response.Body.String())
 	}
 	response := add(`{"id":"dev-b","agent":"kimi","role":"member","version":` + version() + `}`)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "dev-a") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "「Kimi」") {
 		t.Fatalf("重复能力档 → %d %s", response.Code, response.Body.String())
 	}
 	if members := env.server.TeamStore.Team(teamID).Members; len(members) != 2 {
@@ -406,7 +406,7 @@ func TestMemberAddRejectsDuplicateProfile(t *testing.T) {
 	// 把 dev-c 改成与 dev-a 相同 → 拒绝。
 	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev-c",
 		`{"version":`+version()+`,"role":"member"}`)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "dev-a") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "「Kimi」") {
 		t.Fatalf("改入重复能力档 → %d %s", response.Code, response.Body.String())
 	}
 	// 编辑自身（改名、标签）不算重复。
@@ -424,7 +424,7 @@ func TestTeamCreateRejectsDuplicateProfiles(t *testing.T) {
 	response := env.request(http.MethodPost, "/api/teams",
 		`{"name":"重复档","members":[{"id":"lead","agent":"kimi","role":"lead"},`+
 			`{"id":"dev-a","agent":"kimi","role":"member"},{"id":"dev-b","agent":"kimi","role":"member","model":"  "}]}`)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "dev-a") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "「Kimi」") {
 		t.Fatalf("建团带重复能力档 → %d %s", response.Code, response.Body.String())
 	}
 }

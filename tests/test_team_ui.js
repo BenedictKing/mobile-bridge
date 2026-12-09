@@ -157,9 +157,9 @@ test('parked inputs let the user pick the target run or cancel',()=>{
 test('a park caused by an offline member offers to bring the member back online',async()=>{
   const {TeamRunScreen}=require('../web/team.js');
   const calls=[];
-  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async(path,options)=>{calls.push({path,options});return{id:'t1',version:8,members:[{id:'dev',name:'Claude',enabled:true}]};}});
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async(path,options)=>{calls.push({path,options});return{id:'t1',version:8,members:[{id:'dev',agentKind:'claude',enabled:true}]};}});
   screen.render=()=>{};screen.teamId='t1';screen.runId='r1';
-  screen.team={id:'t1',version:7,policy:{},members:[{id:'dev',name:'Claude',enabled:false}]};
+  screen.team={id:'t1',version:7,policy:{},members:[{id:'dev',agentKind:'claude',enabled:false}]};
   screen.detail={id:'r1',status:'waiting_input',tasks:[{id:'impl',memberId:'dev',status:'stopped',outcome:'member_disabled'}]};
   const actions=screen.renderActions();
   assert.match(text(actions),/The member is offline/);
@@ -451,7 +451,7 @@ test('graph nodes place agent and task status on the same meta row',()=>{
   assert.equal(find(find(card,'team-graph-node-head')[0],'team-badge').length,0);
   const meta=find(card,'team-graph-node-meta')[0];
   assert.equal(meta.children.length,2);
-  assert.equal(text(meta.children[0]),'workbuddy');
+  assert.equal(text(meta.children[0]),'CodeBuddy');
   assert.equal(meta.children[1].className,'team-badge b-completed');
   assert.equal(meta.children[1].textContent,'Completed');
   const withoutAgent=screen.renderGraphNode({id:'task-2',label:'任务',status:'completed'});
@@ -616,7 +616,7 @@ test('graph renders positioned DOM nodes and SVG edges without duplicate depende
   assert.match(text(cards[0]),/理解目标/);
   assert.match(text(cards[1]),/核对首页/);
   assert.doesNotMatch(text(cards[1]),/lead-d1-0/);
-  assert.match(text(cards[1]),/workbuddy · workbuddy/);
+  assert.match(text(cards[1]),/CodeBuddy/);
   assert.equal(find(find(box,'team-graph-stage')[0],'team-graph-edges').length,1,'SVG 与节点必须共享居中坐标容器');
   global.matchMedia=()=>({matches:true});
   const mobile=screen.renderGraph();

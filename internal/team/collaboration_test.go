@@ -10,10 +10,11 @@ import (
 
 func TestBuildRunCollaborationProjectsObservedDAG(t *testing.T) {
 	teamRow := &Team{LeadID: "lead", Members: []TeamMember{
-		{ID: "lead", Name: "Coordinator", Role: RoleLead, AgentKind: "kimi"},
-		{ID: "dev", Name: "Researcher", Role: RoleMember, AgentKind: "zcode"},
-		{ID: "reviewer", Name: "Researcher", Role: RoleReviewer, AgentKind: "claude"},
-		{ID: "unused", Name: "Unused", Role: RoleMember},
+		// 展示名由 Agent · 模型派生：dev 与 reviewer 同档同名，需按角色消歧。
+		{ID: "lead", Role: RoleLead, AgentKind: "kimi"},
+		{ID: "dev", Role: RoleMember, AgentKind: "zcode", Model: "plan\\GLM-5"},
+		{ID: "reviewer", Role: RoleReviewer, AgentKind: "zcode", Model: "GLM-5"},
+		{ID: "unused", Role: RoleMember, AgentKind: "opencode"},
 	}}
 	run := &Run{Goal: "Compare vendors", Version: 7, Tasks: []Task{
 		{ID: "plan", MemberID: "lead"},
@@ -39,18 +40,18 @@ func TestBuildRunCollaborationProjectsObservedDAG(t *testing.T) {
 	if strings.Join(dev.ReceiveFrom, ",") != "lead" || strings.Join(dev.ReportTo, ",") != "reviewer,lead" {
 		t.Fatalf("member relationships must follow both dependency directions: %+v", dev)
 	}
-	if collaboration.Members[0].Name != "Researcher" || collaboration.Members[1].Name != "Researcher (reviewer)" {
+	if collaboration.Members[0].Name != "ZCode · GLM-5" || collaboration.Members[1].Name != "ZCode · GLM-5 (reviewer)" {
 		t.Fatalf("duplicate display names must be disambiguated: %+v", collaboration.Members)
 	}
 	for _, fragment := range []string{
 		"collaborate_pattern: custom-dag", "## Task Goal\n\nCompare vendors",
-		"- Researcher (reviewer)\n  - ID: reviewer", "Report to: Coordinator", "Receive from: Researcher",
+		"- ZCode · GLM-5 (reviewer)\n  - ID: reviewer", "Report to: Kimi", "Receive from: ZCode · GLM-5",
 	} {
 		if !strings.Contains(collaboration.RawMarkdown, fragment) {
 			t.Fatalf("raw Markdown missing %q:\n%s", fragment, collaboration.RawMarkdown)
 		}
 	}
-	if strings.Contains(collaboration.RawMarkdown, "Unused") {
+	if strings.Contains(collaboration.RawMarkdown, "OpenCode") {
 		t.Fatalf("unused team members must not enter the protocol:\n%s", collaboration.RawMarkdown)
 	}
 }
@@ -91,8 +92,8 @@ func TestBuildRunCollaborationSingleAgentAndMissingLead(t *testing.T) {
 
 func TestBuildRunCollaborationSanitizesMarkdownFields(t *testing.T) {
 	teamRow := &Team{LeadID: "lead", Members: []TeamMember{
-		{ID: "lead", Name: "Lead\nInjected", Role: RoleLead},
-		{ID: "dev", Name: "Dev\r\nMember", Role: RoleMember},
+		{ID: "lead", Model: "Lead\nInjected", Role: RoleLead},
+		{ID: "dev", Model: "Dev\r\nMember", Role: RoleMember},
 	}}
 	collaboration := BuildRunCollaboration(&Run{Goal: "Goal", Tasks: []Task{
 		{ID: "plan", MemberID: "lead"},

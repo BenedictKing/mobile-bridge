@@ -4150,7 +4150,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 			{ID: "t2", MemberID: "dev", Status: team.TaskRunning},
 		},
 	}
-	if owner := teamRunCurrentOwner(teamRow, run); owner == nil || owner.MustGet("name") != "开发" || owner.MustGet("taskId") != "t2" {
+	if owner := teamRunCurrentOwner(teamRow, run); owner == nil || owner.MustGet("name") != "Codex" || owner.MustGet("taskId") != "t2" {
 		t.Fatalf("currentOwner 应是 running 任务的成员: %v", owner)
 	}
 	idle := &team.Run{Status: team.RunDispatching, Tasks: []team.Task{{ID: "t1", MemberID: "lead", Status: team.TaskCompleted}}}
@@ -4161,7 +4161,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 		{ID: "t1", MemberID: "lead", Status: team.TaskCompleted, Ordinal: 1},
 		{ID: "t2", MemberID: "dev", Status: team.TaskCompleted, Ordinal: 2},
 	}, Threads: []team.ExecutionThread{{ID: "thread-dev", MemberID: "dev", AgentKind: "claude", SourceTaskID: "t2"}}}
-	if owner := teamRunLastOwner(teamRow, closed); owner == nil || owner.MustGet("name") != "开发" || owner.MustGet("taskId") != "t2" {
+	if owner := teamRunLastOwner(teamRow, closed); owner == nil || owner.MustGet("name") != "Claude" || owner.MustGet("taskId") != "t2" {
 		t.Fatalf("终态 Run 应保留最后执行人: %v", owner)
 	} else if owner.MustGet("agentKind") != "claude" {
 		t.Fatalf("终态负责人应保留历史执行 Agent: %v", owner)
@@ -4170,7 +4170,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 	if _, exists := closedSummary.Get("currentOwner"); exists {
 		t.Fatalf("终态 Run 不应伪装成仍有当前执行人: %v", closedSummary)
 	}
-	if owner, exists := closedSummary.Get("lastOwner"); !exists || owner.(*jsoncompat.Object).MustGet("name") != "开发" {
+	if owner, exists := closedSummary.Get("lastOwner"); !exists || owner.(*jsoncompat.Object).MustGet("name") != "Claude" {
 		t.Fatalf("终态 Run 摘要应携带 lastOwner: %v", closedSummary)
 	}
 
@@ -4178,7 +4178,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 	feed.Add(&team.Event{RunID: run.ID, Type: team.EventTaskDispatching, Sequence: 1, Payload: map[string]any{"taskId": "t2"}, CreatedAt: time.Now()})
 	feed.Add(&team.Event{RunID: run.ID, Type: team.EventTaskRunning, Sequence: 2, Payload: map[string]any{"taskId": "t2"}, CreatedAt: time.Now()})
 	update := teamRunLastUpdate(teamRow, run, feed)
-	if update.MustGet("kind") != team.EventTaskRunning || !strings.Contains(update.MustGet("summary").(string), "开发") {
+	if update.MustGet("kind") != team.EventTaskRunning || !strings.Contains(update.MustGet("summary").(string), "Codex 开始执行") {
 		t.Fatalf("lastUpdate 应取尾部 running 事件并内联成员名: %v", update)
 	}
 	fallback := teamRunLastUpdate(teamRow, &team.Run{Status: team.RunWaitingInput, UpdatedAt: time.Now()}, nil)
@@ -4187,7 +4187,7 @@ func TestTeamRunLoopProjection(t *testing.T) {
 	}
 
 	action := teamRunNextAction(teamRow, run)
-	if action.MustGet("kind") != "await" || !strings.Contains(action.MustGet("label").(string), "开发") {
+	if action.MustGet("kind") != "await" || action.MustGet("label") != "等待 Codex 完成当前任务" {
 		t.Fatalf("运行中 Run 的下一步应是等待活动成员: %v", action)
 	}
 	waiting := &team.Run{Status: team.RunWaitingInput, StopReason: "任务 t2 停靠：额度不足"}
@@ -4252,10 +4252,10 @@ func TestTeamsRunListCarriesLoopProjection(t *testing.T) {
 }
 
 func TestStallEchoNamesReasonAndMember(t *testing.T) {
-	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", Name: "前端"}}}
+	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", AgentKind: "zcode", Effort: "low"}}}
 	run := &team.Run{Tasks: []team.Task{{ID: "t1", MemberID: "dev"}}}
 	event := &team.Event{Type: team.EventRunStalled, Payload: map[string]any{"reasonCode": team.StallReasonMemberRunning, "taskId": "t1"}}
-	if got := teamEchoEventText(teamRow, run, event); got != "运行停滞：成员任务长时间未回报 · 前端" {
+	if got := teamEchoEventText(teamRow, run, event); got != "运行停滞：成员任务长时间未回报 · ZCode · low" {
 		t.Fatalf("停滞回音应写明原因与成员: %q", got)
 	}
 	legacy := &team.Event{Type: team.EventRunStalled, Payload: map[string]any{"sinceMs": 1}}
@@ -4305,7 +4305,7 @@ func TestTeamPolicyAutoWorktreeToggleRoundTrips(t *testing.T) {
 
 // 下一步优先说清等用户的事：开放的成员请求 > 待批准的主控提议 > 等待成员。
 func TestTeamRunNextActionPrefersUserDecisions(t *testing.T) {
-	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", Name: "Claude"}}}
+	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", AgentKind: "claude"}}}
 	run := &team.Run{Status: team.RunDispatching,
 		Tasks:          []team.Task{{ID: "impl", MemberID: "dev", Status: team.TaskRunning}},
 		PendingActions: []team.Action{{Type: team.ActionTypeDelegate, ActionKey: "k1", Status: team.ActionStatusProposed}},

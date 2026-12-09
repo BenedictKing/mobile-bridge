@@ -90,7 +90,8 @@ test('workflow renders run tasks and supports member collapse and details',async
   assert.equal(find(root,'team-workflow-lamp').length,0);
   assert.equal(find(root,'team-workflow-node-head').length,2);
   assert.equal(find(root,'team-badge').some(node=>node.className.includes('b-running')),true);
-  assert.match(text(find(root,'team-workflow-member')[1]),/前端 · zcode/);
+  assert.match(text(find(root,'team-workflow-member')[1]),/zcode/);
+  assert.doesNotMatch(text(find(root,'team-workflow-member')[1]),/前端/);
   assert.equal(find(root,'team-workflow-member-label')[1].className.includes('team-graph-kind'),true);
   const toggle=find(root,'team-workflow-head')[0].children[2];
   toggle.onclick();
@@ -273,30 +274,6 @@ test('team settings owns lead compaction and reset actions',async()=>{
   assert.equal(settings._dialog.open,false);
 });
 
-test('team settings edits a member display name inline and ignores blank or unchanged input',async()=>{
-  const team={...teams[0],version:2};
-  const patches=[];
-  const settings=new TeamSettingsDialog({request:async(path,options={})=>{
-    if(path==='/api/teams/team-1'&&!options.method)return team;
-    if(path==='/api/teams/team-1/members/dev'&&options.method==='PATCH'){
-      patches.push(options.body);
-      return{...team,version:3,members:team.members.map(member=>member.id==='dev'?{...member,name:options.body.name}:member)};
-    }
-    throw new Error('unexpected request '+path);
-  }});
-  await settings.open(team);
-  const devIndex=team.members.findIndex(member=>member.id==='dev');
-  const nameInput=()=>find(settings.body,'team-member-name')[devIndex];
-  const original=nameInput().value;
-  nameInput().value='   ';nameInput().onchange();await flush();
-  assert.equal(nameInput().value,original,'清空回退原值，不落库');
-  nameInput().value=original;nameInput().onchange();await flush();
-  assert.deepEqual(patches,[],'未改动不发请求');
-  nameInput().value='  前端 Kimi ';nameInput().onchange();await flush();
-  assert.deepEqual(patches,[{name:'前端 Kimi',version:2}]);
-  assert.equal(settings.team.members[devIndex].name,'前端 Kimi');
-  assert.equal(nameInput().value,'前端 Kimi');
-});
 test('team settings renders capability tags as capsules removable before save',async()=>{
   const team={...teams[0],version:2,members:teams[0].members.map(member=>({...member,tags:member.id==='dev'?['前端','React']:[]}))};
   const patches=[];
@@ -530,7 +507,7 @@ test('team settings shows one effective reviewer and distinguishes same-kind mem
     {id:'member-kimi',agentKind:'kimi',name:'kimi',role:'lead',enabled:true},
     {id:'member-zcode',agentKind:'zcode',name:'zcode',role:'member',enabled:true},
     {id:'member-mcode',agentKind:'mcode',name:'mcode',role:'reviewer',enabled:true},
-    {id:'member-kimi-2',agentKind:'kimi',name:'kimi-2',role:'member',enabled:true},
+    {id:'member-kimi-2',agentKind:'kimi',model:'kimi-code/k2',effort:'low',name:'kimi-2',role:'member',enabled:true},
   ];
   let current={id:'team-1',project:'acp:project',version:12,leadId:'member-kimi',reviewerId:'member-zcode',members};
   const patches=[];
@@ -543,7 +520,8 @@ test('team settings shows one effective reviewer and distinguishes same-kind mem
     throw new Error('unexpected request '+path);
   }});
   await settings.open(current);
-  const expectedOptions=['kimi','zcode','mcode','kimi · kimi-2'];
+  // 同 Agent 的两个能力档按模型与强度区分，旧备注名不参与。
+  const expectedOptions=['kimi','zcode','mcode','kimi · k2 · low'];
   for(const select of find(settings.body,'team-role-select'))assert.deepEqual(select.children.slice(-4).map(option=>option.textContent),expectedOptions);
   const labels=()=>find(settings.body,'team-member-role').map(node=>node.textContent);
   assert.deepEqual(labels(),['主控','成员 · 评审','成员','成员']);
@@ -756,8 +734,9 @@ test('workflow outcome never reports a run with failed tasks as completed',()=>{
 test('workflow member label does not say the agent name twice',()=>{
   const {teamWorkflowMemberLabel}=require('../web/team-chat.js');
   assert.equal(teamWorkflowMemberLabel({name:'kimi',agentKind:'kimi'}),'kimi');
-  assert.equal(teamWorkflowMemberLabel({name:'前端',agentKind:'zcode'}),'前端 · zcode');
-  assert.equal(teamWorkflowMemberLabel({id:'member-claude',agentKind:'claude'}),'member-claude · claude');
+  assert.equal(teamWorkflowMemberLabel({name:'前端',agentKind:'zcode',model:'plan\\GLM-5',effort:'low'}),'zcode · GLM-5 · low','展示名由配置派生，旧备注名不参与');
+  assert.equal(teamWorkflowMemberLabel({id:'member-claude',agentKind:'claude'}),'claude');
+  assert.equal(teamWorkflowMemberLabel({id:'bare'}),'bare');
   assert.equal(teamWorkflowMemberLabel({}, {memberId:'member-1'}),'member-1');
   assert.equal(teamWorkflowMemberLabel({agentKind:'kimi'}),'kimi');
 });

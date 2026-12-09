@@ -91,11 +91,7 @@ func buildFailureTriageTask(run *Run, team *Team, failed *Task) Task {
 		failed.ID, failed.MemberID, truncateRunes(failed.Error, 1000), truncateRunes(failed.Prompt, 1000))
 	prompt.WriteString("当前可接手成员：\n")
 	for _, member := range triageMembers(team, failed.MemberID) {
-		name := strings.Join(strings.Fields(member.Name), " ")
-		if name == "" {
-			name = member.ID
-		}
-		fmt.Fprintf(&prompt, "- id=%s · name=%s · agent=%s\n", member.ID, truncateRunes(name, 120), member.AgentKind)
+		fmt.Fprintf(&prompt, "- id=%s · %s\n", member.ID, member.Label())
 	}
 	fmt.Fprintf(&prompt, "请只输出一个 delegate 动作：sourceTaskId 使用本分诊任务 ID %q，member 从上述成员中选择，task 写明接手后要重做的内容。", "lead-triage-"+fmt.Sprint(countFailureTriages(run)+1))
 	if failed.WorkflowID != "" {

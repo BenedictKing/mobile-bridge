@@ -643,16 +643,9 @@ func (h *handler) handleMemberUpdate(teamID, memberID string) {
 	}
 	member := &teamRow.Members[index]
 	// profileKeyChanged：Agent、模型、强度、角色这组「能力」是否被改动；只有改了
-	// 才需要查重（编辑自身的备注、标签不算重复，历史遗留的重复档也仍可改名）。
+	// 才需要查重（编辑自身的备注、标签不算重复，历史遗留的重复档也仍可编辑）。
+	// 成员不再有备注名：展示名由 Agent · 模型 · 强度派生，旧客户端传的 name 忽略。
 	profileKeyChanged := false
-	if raw, exists := body.Get("name"); exists {
-		name := strings.TrimSpace(objectString(raw))
-		if len([]rune(name)) > 120 {
-			h.fail(http.StatusBadRequest, errorBody("成员备注名过长：最多 120 字"))
-			return
-		}
-		member.Name = name
-	}
 	if raw, exists := body.Get("tags"); exists {
 		tags, tagsErr := parseTeamMemberTags(raw)
 		if tagsErr != nil {
@@ -784,10 +777,7 @@ func duplicateProfile(members []team.TeamMember, member team.TeamMember, skip st
 }
 
 func profileLabel(member team.TeamMember) string {
-	if name := strings.TrimSpace(member.Name); name != "" {
-		return name
-	}
-	return member.ID
+	return member.Label()
 }
 
 func duplicateProfileMessage(other team.TeamMember) string {
@@ -3033,15 +3023,12 @@ func (h *handler) teamRunDetail(run *team.Run) *jsoncompat.Object {
 	return detail
 }
 
-// teamMemberLabel 返回成员的可展示名（备注名优先，回落成员 id）。
+// teamMemberLabel 返回成员的展示名（Agent · 模型 · 强度），找不到成员时回落 id。
 func teamMemberLabel(teamRow *team.Team, memberID string) string {
 	if teamRow != nil {
 		for i := range teamRow.Members {
 			if teamRow.Members[i].ID == memberID {
-				if teamRow.Members[i].Name != "" {
-					return teamRow.Members[i].Name
-				}
-				return memberID
+				return teamRow.Members[i].Label()
 			}
 		}
 	}
@@ -3051,13 +3038,13 @@ func teamMemberLabel(teamRow *team.Team, memberID string) string {
 func teamRunOwnerProject(teamRow *team.Team, run *team.Run, memberID, taskID string) *jsoncompat.Object {
 	owner := jsoncompat.NewObject()
 	owner.Set("memberId", memberID)
-	owner.Set("name", teamMemberLabel(teamRow, memberID))
 	owner.Set("taskId", taskID)
-	agentKind := ""
+	agentKind, currentKind := "", ""
 	if teamRow != nil {
 		for i := range teamRow.Members {
 			if teamRow.Members[i].ID == memberID {
 				agentKind = teamRow.Members[i].AgentKind
+				currentKind = agentKind
 				break
 			}
 		}
@@ -3078,6 +3065,13 @@ func teamRunOwnerProject(teamRow *team.Team, run *team.Run, memberID, taskID str
 			}
 		}
 	}
+	// 展示名按成员当前配置派生；历史执行用的 Agent 已不同（成员换过 Agent）时
+	// 只报历史 Agent，避免名字与实际执行者对不上。
+	name := teamMemberLabel(teamRow, memberID)
+	if agentKind != "" && agentKind != currentKind {
+		name = team.AgentLabel(agentKind)
+	}
+	owner.Set("name", name)
 	if agentKind != "" {
 		owner.Set("agentKind", agentKind)
 	}
@@ -3821,10 +3815,6 @@ func (h *handler) validateTeamMember(entry *jsoncompat.Object, index int) error 
 	if _, exists := entry.Get("sessionId"); exists {
 		return fmt.Errorf("成员 %s：成员不再绑定会话，请只填写 Agent、模型与推理强度", id)
 	}
-	name := strings.TrimSpace(stringField(entry, "name"))
-	if len([]rune(name)) > 120 {
-		return fmt.Errorf("成员 %s 的备注名过长：最多 120 字", id)
-	}
 	switch role := stringField(entry, "role"); role {
 	case "", team.RoleLead, team.RoleMember, team.RoleReviewer, team.RoleAdvisor, team.RoleScout:
 	default:
@@ -3921,7 +3911,7 @@ func (h *handler) parseTeamMember(entry *jsoncompat.Object, index int) (team.Tea
 	return team.TeamMember{
 		ID: stringField(entry, "id"), AgentKind: stringField(entry, "agent"),
 		Model: strings.TrimSpace(stringField(entry, "model")), Effort: stringField(entry, "effort"),
-		Name: strings.TrimSpace(stringField(entry, "name")), Role: role, Enabled: enabled, Tags: tags,
+		Role: role, Enabled: enabled, Tags: tags,
 		Note: strings.TrimSpace(stringField(entry, "note")), MaxSessions: maxSessions,
 	}, nil
 }

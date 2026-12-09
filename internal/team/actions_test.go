@@ -1397,6 +1397,8 @@ func TestPassActionsTransientSessionOpenFailureNotRejected(t *testing.T) {
 func TestBuildLeadBriefing(t *testing.T) {
 	team := &Team{LeadID: "lead", Members: []TeamMember{
 		{ID: "lead", AgentKind: "kimi", Name: "  主控\n Agent  ", Role: RoleLead, Enabled: true},
+		// 换主控后前任的 role 字段仍是 lead：简报必须按 LeadID 标成普通成员。
+		{ID: "former", AgentKind: "claude", Name: "主控", Role: RoleLead, Enabled: true},
 		{ID: "dev", AgentKind: "codex", Role: RoleMember, Enabled: true, Tags: []string{"  Claude\n Sonnet  ", "代码评审"}},
 		{ID: "rev", AgentKind: "zcode", Role: RoleReviewer, Enabled: true},
 		{ID: "ghost", AgentKind: "zcode", Role: RoleMember, Enabled: false},
@@ -1407,7 +1409,7 @@ func TestBuildLeadBriefing(t *testing.T) {
 	policy.AutoDispatch = true
 	briefing := BuildLeadBriefing(team, run, task, policy)
 	for _, want := range []string{
-		"[Team delegation]", "id=lead", "name=主控 Agent", "role=lead · Lead",
+		"[Team delegation]", "id=lead · agent=kimi", "role=lead · Lead", "id=former · agent=claude · role=member\n",
 		"id=dev", "tags=Claude Sonnet | 代码评审", "用户维护的能力提示", "同一能力档可同时承担多个任务", "相互独立的子任务应在同一动作块里并行派出",
 		"role=reviewer", "team-actions", `"sourceTaskId":"lead"`, "autoDispatch=true",
 		"给 Lead 自己一条 delegate 作为后续任务", "不要在该批动作中直接混用 summarize",
@@ -1424,7 +1426,7 @@ func TestBuildLeadBriefing(t *testing.T) {
 			t.Fatalf("Lead 简报缺少 %q:\n%s", want, briefing)
 		}
 	}
-	for _, unwanted := range []string{"id=ghost", "secret-lead", "secret-dev", "secret-rev", "secret-ghost", actionsOpenTag, actionsCloseTag} {
+	for _, unwanted := range []string{"id=ghost", "name=", "主控 Agent", "secret-lead", "secret-dev", "secret-rev", "secret-ghost", actionsOpenTag, actionsCloseTag} {
 		if strings.Contains(briefing, unwanted) {
 			t.Fatalf("Lead 简报不应包含 %q:\n%s", unwanted, briefing)
 		}

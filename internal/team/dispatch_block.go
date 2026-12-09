@@ -103,8 +103,8 @@ func diagnoseDispatchBlock(run *Run, team *Team, policy TeamPolicy, inFlight int
 	}
 	task := released[0]
 	name := task.MemberID
-	if member := memberOf(team, task.MemberID); member != nil && member.Name != "" {
-		name = member.Name
+	if member := memberOf(team, task.MemberID); member != nil {
+		name = member.Label()
 	}
 	if memberBusy[taskLeaseKey(run, &task)] {
 		if isLeadControlTask(&task) {

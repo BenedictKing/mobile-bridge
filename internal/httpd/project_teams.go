@@ -167,7 +167,6 @@ func (h *handler) handleDefaultTeamPut(projectKey string) {
 	entry.Set("id", "member-"+lead.Agent)
 	entry.Set("agent", lead.Agent)
 	entry.Set("role", team.RoleLead)
-	entry.Set("name", lead.Agent)
 	member, err := h.parseTeamMember(entry, 0)
 	if err != nil {
 		h.fail(http.StatusBadRequest, errorBody(err.Error()))

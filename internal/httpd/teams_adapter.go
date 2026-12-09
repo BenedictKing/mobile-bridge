@@ -188,10 +188,7 @@ func (p *teamExecutionSessionProvisioner) EnsureExecutionSession(teamID, key str
 	lock, _ := p.locks.LoadOrStore(creationID, &sync.Mutex{})
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
-	memberName := strings.TrimSpace(member.Name)
-	if memberName == "" {
-		memberName = member.ID
-	}
+	memberName := member.Label()
 	label := key
 	if index := strings.LastIndex(label, "/"); index >= 0 {
 		label = label[index+1:]

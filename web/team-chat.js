@@ -264,11 +264,7 @@ function teamWorkflowOutcome(run,counts){
 // teamWorkflowMemberLabel 避免「kimi · Kimi」这种同一句话写两遍：
 // 成员名与 Agent 名相同时只留一个。
 function teamWorkflowMemberLabel(member,task){
-  const owner=member||{},name=String(owner.name||owner.id||(task&&task.memberId)||'').trim();
-  const agent=owner.agentKind?BridgeI18n.agentLabel(owner.agentKind):'';
-  if(!name)return agent||t_safe('成员');
-  if(!agent||name.toLowerCase()===String(agent).toLowerCase())return name;
-  return name+' · '+agent;
+  return teamMemberAgentLabel(member)||String(task&&task.memberId||'').trim()||t_safe('成员');
 }
 
 // 下一步里需要用户动手的类型（回答请求、核查、继续、验证、配置、确认结果、
@@ -662,7 +658,7 @@ class TeamLeadPicker{
 }
 
 function teamSettingsMemberLabel(member){
-  return teamMemberAgentLabel(member,true);
+  return teamMemberAgentLabel(member);
 }
 function teamReviewerMemberID(team){
   if(!team)return '';
@@ -761,7 +757,7 @@ class TeamSettingsDialog{
     for(const member of members){
       const row=this.node('div',undefined,'team-settings-member');
       const info=this.node('div',undefined,'team-member-info');
-      info.append(this.nameControl(member));
+      info.append(this.node('strong',teamSettingsMemberLabel(member)));
       const roleLabels=[member.id===team.leadId?t_safe('主控'):t_safe('成员')];
       if(member.id===reviewerID)roleLabels.push(t_safe('评审'));
       if(member.role==='advisor')roleLabels.push(t_safe('只读顾问'));
@@ -909,26 +905,6 @@ class TeamSettingsDialog{
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member||member.role===role)return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{role,version:this.team.version}}));
   }
-  // 备注名：Agent 名固定在前，备注名可直接改；回车或失焦即保存。
-  // 清空不落库（回退原值），避免成员在目录里退化成内部 id。
-  nameControl(member){
-    const head=this.node('div',undefined,'team-member-head');
-    head.append(this.node('strong',BridgeI18n.agentLabel(member.agentKind)||member.id));
-    const input=document.createElement('input');input.className='team-member-name';input.maxLength=120;
-    input.value=member.name||'';input.placeholder=t_safe('备注名');input.disabled=this.busy;
-    input.setAttribute('aria-label',teamSettingsMemberLabel(member)+t_safe(' 的备注名'));
-    input.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();input.blur();}};
-    input.onchange=()=>{
-      const name=input.value.trim();
-      if(!name){input.value=member.name||'';return;}
-      this.changeName(member.id,name);
-    };
-    head.append(input);return head;
-  }
-  async changeName(memberID,name){
-    const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member||member.name===name)return;
-    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID),{method:'PATCH',body:{name,version:this.team.version}}));
-  }
   async changeTags(memberID,tags){
     const member=(this.team.members||[]).find(item=>item.id===memberID);if(!member)return;
     const normalized=[...new Set(tags.map(tag=>tag.trim()).filter(Boolean))];
@@ -1011,16 +987,13 @@ class TeamSettingsDialog{
     if(!agent)return;
     const base='member-'+agent.replace(/[^A-Za-z0-9_-]/g,'-');let id=base,index=2;
     while((this.team.members||[]).some(member=>member.id===id))id=base+'-'+(index++);
-    // 同名 Agent 的多名成员用后缀区分，便于主控在成员目录里认人。
-    const sameKind=(this.team.members||[]).filter(member=>member.agentKind===agent).length;
-    const name=sameKind?agent+'-'+(sameKind+1):agent;
-    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members',{method:'POST',body:{id,agent,role,name,version:this.team.version}}));
+    await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members',{method:'POST',body:{id,agent,role,version:this.team.version}}));
     await this.loadCatalogs();
   }
   async removeMember(memberID){
     // 移除前确认：团队不再派活给这个能力档（已有会话的记录保留）；团队仍有未结束的 Run 时服务端会拒绝。
     const member=(this.team.members||[]).find(row=>row.id===memberID);
-    if(!window.confirm(t_safe('移除后团队不再派活给这个能力档，可随时重新添加。确认移除？')+'\n'+(member?.name||memberID)))return;
+    if(!window.confirm(t_safe('移除后团队不再派活给这个能力档，可随时重新添加。确认移除？')+'\n'+(member?teamMemberAgentLabel(member):memberID)))return;
     await this.mutate(()=>this.request('/api/teams/'+encodeURIComponent(this.team.id)+'/members/'+encodeURIComponent(memberID)+'?version='+this.team.version,{method:'DELETE'}));
   }
   async mutate(operation){

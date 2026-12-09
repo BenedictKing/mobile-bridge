@@ -1036,15 +1036,15 @@ func BuildLeadBriefing(team *Team, run *Run, task *Task, policy TeamPolicy) stri
 		if !member.Enabled || member.Role == RoleScout && member.ID != team.LeadID {
 			continue
 		}
-		name := strings.Join(strings.Fields(member.Name), " ")
-		if name == "" {
-			name = member.ID
-		}
+		// 角色以 LeadID 为准：换主控后前任的 role 字段仍是 lead，不能误导 Lead。
 		role := member.Role
-		if role == "" {
+		switch {
+		case member.ID == team.LeadID:
+			role = RoleLead
+		case role == "" || role == RoleLead:
 			role = RoleMember
 		}
-		fmt.Fprintf(&builder, "- id=%s · name=%s · agent=%s", member.ID, truncateRunes(name, 120), member.AgentKind)
+		fmt.Fprintf(&builder, "- id=%s · agent=%s", member.ID, member.AgentKind)
 		if member.Model != "" {
 			fmt.Fprintf(&builder, " · model=%s", truncateRunes(member.Model, 80))
 		}

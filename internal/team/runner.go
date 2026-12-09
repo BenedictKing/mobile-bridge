@@ -1323,10 +1323,7 @@ func (s *Service) sessionQuotaGate(team *Team, profileInFlight map[string]int) (
 			return false
 		}
 		if member := memberOf(team, task.MemberID); member != nil && member.MaxSessions > 0 && profileInFlight[member.ID] >= member.MaxSessions {
-			name := member.Name
-			if name == "" {
-				name = member.ID
-			}
+			name := member.Label()
 			*block = DispatchBlock{DispatchBlockProfileCapacity, fmt.Sprintf("能力档 %s 同时在途已达上限 %d 个，空出名额后自动派发任务 %s", name, member.MaxSessions, task.ID)}
 			return false
 		}

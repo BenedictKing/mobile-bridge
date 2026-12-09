@@ -167,19 +167,20 @@ func TestTeamProfileCompositeUpdatesAreIndependent(t *testing.T) {
 	}
 	stored := env.store.Team(teamID)
 	member := stored.Members[1]
-	if stored.LeadID != "lead" || stored.ReviewerID != "lead" || member.Name != "临时评审" ||
+	// 成员不再有备注名：旧客户端传的 name 被忽略，不落库。
+	if stored.LeadID != "lead" || stored.ReviewerID != "lead" || member.Name != "" ||
 		member.Role != team.RoleReviewer || strings.Join(member.Tags, ",") != "代码审查" ||
 		member.Note != "只读审查" || member.MaxSessions != 2 || !member.Enabled || member.AgentKind != "kimi" {
 		t.Fatalf("成员资料、角色、说明、上限和启停应可独立组合更新: %+v", stored)
 	}
 
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"name":"执行","role":"member","version":3}`)
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"role":"member","version":3}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("恢复成员资料与角色失败: %d %s", response.Code, response.Body.String())
 	}
 	stored = env.store.Team(teamID)
 	member = stored.Members[1]
-	if stored.LeadID != "lead" || stored.ReviewerID != "lead" || member.Name != "执行" ||
+	if stored.LeadID != "lead" || stored.ReviewerID != "lead" ||
 		member.Role != team.RoleMember || member.Note != "只读审查" || member.MaxSessions != 2 ||
 		strings.Join(member.Tags, ",") != "代码审查" || !member.Enabled {
 		t.Fatalf("部分更新不得重置未提交的成员字段或团队分工: %+v", stored)
@@ -374,20 +375,20 @@ func TestTeamMemberConcurrentEditRequiresRefreshAndPreservesOtherChanges(t *test
 	if response.Code != http.StatusOK {
 		t.Fatalf("第一个客户端设置评审失败: %d %s", response.Code, response.Body.String())
 	}
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"name":"过期名称","version":1}`)
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"note":"过期说明","version":1}`)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("持有旧版本的并发修改应返回 409: %d %s", response.Code, response.Body.String())
 	}
 	stored := env.store.Team(teamID)
-	if stored.Version != 2 || stored.ReviewerID != "rev" || stored.Members[1].Name != "" {
+	if stored.Version != 2 || stored.ReviewerID != "rev" || stored.Members[1].Note != "" {
 		t.Fatalf("版本冲突不得覆盖其他客户端的修改: %+v", stored)
 	}
-	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"name":"刷新后名称","version":2}`)
+	response = env.request(http.MethodPatch, "/api/teams/"+teamID+"/members/dev", `{"note":"刷新后说明","version":2}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("刷新后重试应成功: %d %s", response.Code, response.Body.String())
 	}
 	stored = env.store.Team(teamID)
-	if stored.Version != 3 || stored.ReviewerID != "rev" || stored.Members[1].Name != "刷新后名称" {
+	if stored.Version != 3 || stored.ReviewerID != "rev" || stored.Members[1].Note != "刷新后说明" {
 		t.Fatalf("刷新后重试应同时保留两个客户端的修改: %+v", stored)
 	}
 }
