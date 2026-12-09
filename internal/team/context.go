@@ -53,7 +53,8 @@ type contextBlock struct {
 // 来源成员/来源任务/截断提示三行头。截断规则：
 //
 //   - 上下文总量按 policy.MaxContextChars（rune）硬截断，优先保留最新
-//     （Ordinal 最大）的结果，最旧的先被丢弃（§7.2）；
+//     （Ordinal 最大）的结果，最旧的先被丢弃（§7.2）；汇总任务例外：
+//     兄弟结果并列，按份额均摊预算，每个来源都保留（fitFairShare）；
 //   - 合成全文（信封+上下文+[Assigned task]+prompt）再按账本硬上限
 //     100000 字节兜底收缩（internal/httpd/queue.go validateSubmissionInput
 //     按 len(text) 字节校验；创建期 planner 只按 rune 预留余量，多字节
@@ -119,7 +120,13 @@ func BuildTaskContext(run *Run, task *Task, policy TeamPolicy) ContextResult {
 		return result
 	}
 	var dropped bool
-	blocks, dropped = fitRuneBudget(blocks, bodyBudget)
+	if task.Reduction {
+		// 汇总任务扇入的是并列的兄弟结果，「保最新、丢最旧」会让先完成的
+		// 子任务整块消失（2026-12-09 真实 Run：12 份结果只进来 4 份）。
+		blocks, dropped = fitFairShare(blocks, bodyBudget)
+	} else {
+		blocks, dropped = fitRuneBudget(blocks, bodyBudget)
+	}
 	// 第二遍：合成全文超过账本字节硬上限时继续收缩（仍优先保最新）。
 	for len(blocks) > 0 && len(composeContext(blocks))+assignedFraming(task.Prompt) > promptHardLimit {
 		blocks = shrinkOldest(blocks)
@@ -219,6 +226,38 @@ func fitRuneBudget(blocks []contextBlock, budget int) ([]contextBlock, bool) {
 		kept[i], kept[j] = kept[j], kept[i]
 	}
 	return kept, len(kept) < len(blocks)
+}
+
+// fitFairShare 按份额均摊预算：每个来源都保留来源头，内容按水位分配——
+// 短结果整块收下，省下的预算在其余来源间均分，超出份额的只截内容。连全部
+// 来源头都放不下时退回 fitRuneBudget（保最新）。
+func fitFairShare(blocks []contextBlock, budget int) ([]contextBlock, bool) {
+	overhead := 0
+	for i := range blocks {
+		overhead += blocks[i].chars() - len([]rune(blocks[i].content))
+	}
+	if overhead >= budget {
+		return fitRuneBudget(blocks, budget)
+	}
+	order := make([]int, len(blocks))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return len([]rune(blocks[order[a]].content)) < len([]rune(blocks[order[b]].content))
+	})
+	remaining := budget - overhead
+	for position, index := range order {
+		share := remaining / (len(order) - position)
+		chars := len([]rune(blocks[index].content))
+		if chars > share {
+			blocks[index].content = truncateRunes(blocks[index].content, share)
+			blocks[index].truncated = true
+			chars = share
+		}
+		remaining -= chars
+	}
+	return blocks, false
 }
 
 // shrinkOldest 收缩最旧（Ordinal 最小，即切片头部）的来源：先减半内容，

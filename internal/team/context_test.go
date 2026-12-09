@@ -6,6 +6,7 @@ package team
 // internal/httpd/queue.go validateSubmissionInput 的字节校验）。
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,44 @@ func TestBuildTaskContextOrdersDepsTopologically(t *testing.T) {
 	result = BuildTaskContext(blocked, &blocked.Tasks[1], DefaultPolicy())
 	if result.Text != "" {
 		t.Fatalf("未完成依赖不应产生上下文，实际 %q", result.Text)
+	}
+}
+
+func TestBuildTaskContextReductionKeepsEverySibling(t *testing.T) {
+	// 复刻 2026-12-09 真实 Run：12 份并列结果总量远超预算，汇总任务必须每份
+	// 都看得到（只截内容），不能按「保最新」把先完成的整块丢掉。
+	var tasks []Task
+	var deps []string
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("lead-d1-%d", i)
+		size := 800
+		if i >= 4 {
+			size = 3000
+		}
+		tasks = append(tasks, completedDep(id, "glm", i+1, fmt.Sprintf("结果%02d", i)+strings.Repeat("文", size)))
+		deps = append(deps, id)
+	}
+	tasks = append(tasks, Task{ID: "lead-auto-reduce", MemberID: "lead", Prompt: "汇总", DependsOn: deps, Status: TaskPlanned, Reduction: true, Ordinal: 13})
+	run := contextRun(tasks...)
+	policy := DefaultPolicy()
+	policy.MaxContextChars = 12000
+	result := BuildTaskContext(run, &run.Tasks[12], policy)
+	if len(result.Sources) != 12 {
+		t.Fatalf("汇总应保留全部 12 个来源，实际 %d", len(result.Sources))
+	}
+	for i := 0; i < 12; i++ {
+		if !strings.Contains(result.Text, fmt.Sprintf("结果%02d", i)) {
+			t.Fatalf("来源 %d 的内容整块丢失", i)
+		}
+	}
+	if !result.Truncated || result.InjectedChars > policy.MaxContextChars {
+		t.Fatalf("应标记截断且不超预算: truncated=%v chars=%d", result.Truncated, result.InjectedChars)
+	}
+	// 短结果整块保留，截断只落在超份额的长结果上。
+	for _, source := range result.Sources {
+		if source.TaskID == "lead-d1-0" && source.Truncated {
+			t.Fatalf("短结果不应被截断: %+v", source)
+		}
 	}
 }
 
