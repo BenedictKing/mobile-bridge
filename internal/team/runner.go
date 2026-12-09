@@ -411,6 +411,12 @@ func (s *Service) CreateRun(team *Team, runID, goal, mode, collect string, verif
 	return s.createRun(team, runID, goal, mode, collect, verifyCommand, raw, autoPlan, scheduledFrom, "", nil)
 }
 
+// CreateManualRun 是用户直接新建 Run 的入口（HTTP POST /runs）：与 CreateRun
+// 相同，额外标记 Source=RunSourceManual，团队聊天据此在 Run 结束后仍展示它。
+func (s *Service) CreateManualRun(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool) (*Run, error) {
+	return s.createRunWithOptions(team, runID, goal, mode, collect, verifyCommand, raw, autoPlan, "", "", nil, false, RunSourceManual)
+}
+
 // CreateConversationRun 把一条主控团队消息创建为 autoPlan Run；附件只随首个
 // Lead 任务持久化和派发，后续 delegate 任务不重复携带。
 func (s *Service) CreateConversationRun(team *Team, runID, goal string, attachments []string) (*Run, error) {
@@ -418,7 +424,7 @@ func (s *Service) CreateConversationRun(team *Team, runID, goal string, attachme
 }
 
 func (s *Service) createRun(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool, scheduledFrom, parentRunID string, attachments []string) (*Run, error) {
-	return s.createRunWithOptions(team, runID, goal, mode, collect, verifyCommand, raw, autoPlan, scheduledFrom, parentRunID, attachments, false)
+	return s.createRunWithOptions(team, runID, goal, mode, collect, verifyCommand, raw, autoPlan, scheduledFrom, parentRunID, attachments, false, "")
 }
 
 // CreateIssueClassificationRun 创建只做 Issue 归类的 Run；runID 由 ClassificationRunID
@@ -428,10 +434,10 @@ func (s *Service) CreateIssueClassificationRun(team *Team, runID, text string, a
 	if team == nil || runID == "" || strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		return nil, errors.New("历史输入归类任务缺少团队、输入标识或原文")
 	}
-	return s.createRunWithOptions(team, runID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", attachments, true)
+	return s.createRunWithOptions(team, runID, "整理历史输入的 Issue 归属", ModeSingle, "", nil, nil, true, "", "", attachments, true, "")
 }
 
-func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool, scheduledFrom, parentRunID string, attachments []string, issueClassificationOnly bool) (*Run, error) {
+func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect string, verifyCommand []string, raw []PlanTaskInput, autoPlan bool, scheduledFrom, parentRunID string, attachments []string, issueClassificationOnly bool, source string) (*Run, error) {
 	if team == nil {
 		return nil, errors.New("team 不能为 nil")
 	}
@@ -482,6 +488,7 @@ func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect st
 		VerifyCommand: append([]string(nil), verifyCommand...),
 		ScheduledFrom: scheduledFrom,
 		ParentRunID:   parentRunID,
+		Source:        source,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -518,6 +525,9 @@ func (s *Service) createRunWithOptions(team *Team, runID, goal, mode, collect st
 	// payload 侧描述「由谁触发」，快照侧描述「来源于哪」。
 	if scheduledFrom != "" {
 		createdPayload["scheduledBy"] = scheduledFrom
+	}
+	if source != "" {
+		createdPayload["source"] = source
 	}
 	created := newEvent(run.ID, EventRunCreated, "user", createdPayload)
 	events := []*Event{created}

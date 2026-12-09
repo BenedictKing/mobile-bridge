@@ -61,6 +61,9 @@ const (
 	RunOutcomeUnknown = "outcome_unknown"
 )
 
+// RunSourceManual 是用户直接创建（新建 Run / 修订 Run）的 Run 来源标记。
+const RunSourceManual = "manual"
+
 // 事件类型（§10.3 的阶段一子集）。task_cache_hit 等留给后续阶段；
 // action_* / invalid_action_block 属阶段三（§5.1，本包 actions.go 是唯一
 // 写入方——动作的解析与落账不经过 httpd 或执行侧直写）；question_* 属
@@ -418,6 +421,12 @@ type Run struct {
 	// payload.scheduledBy 落账；崩溃窗口的回扫对账（journal 有无该标记的
 	// run_created 事件）是触发幂等的唯一裁决。空串=用户手工创建的 Run。
 	ScheduledFrom string `json:"scheduledFrom,omitempty"`
+	// Source 标记不经团队消息、由用户直接创建的 Run（RunSourceManual：新建 Run
+	// 与修订 Run）。空串=来自团队消息（对话、归类、路由提议）或旧数据；定时
+	// Run 以 ScheduledFrom 识别。团队聊天据此区分「消息被删后的孤儿 Run」（隐藏）
+	// 与「本来就没有消息的 Run」（结束后仍要可见）。随 run_created payload.source
+	// 落账，供 team-runs.json 损坏后的 journal 重建。
+	Source string `json:"source,omitempty"`
 	// BudgetCeiling 是预算停靠的有效上限（§9，阶段四 cost-stats）：0=未追加
 	// 过预算（阈值为当前策略 BudgetUnits）；用户在 budget_exhausted 停靠后
 	// Resume 时=已派发数+BudgetUnits，随 run_budget_resumed 事件落 journal
@@ -753,7 +762,7 @@ var runKnownFields = map[string]bool{
 	"id":       true, "teamId": true, "goal": true, "mode": true,
 	"collectPolicy": true, "collaborationPattern": true, "autoPlan": true, "status": true, "deliveryStatus": true,
 	"stopReason": true, "round": true, "planHash": true, "parentRunId": true,
-	"scheduledFrom": true, "budgetCeiling": true,
+	"scheduledFrom": true, "source": true, "budgetCeiling": true,
 	"tasks": true, "pendingActions": true, "pendingQuestions": true,
 	"goals":         true,
 	"threads":       true,
@@ -991,6 +1000,9 @@ func (r *Run) jsonObject() *jsoncompat.Object {
 	// 是投影与审计的来源。
 	if r.ScheduledFrom != "" {
 		object.Set("scheduledFrom", r.ScheduledFrom)
+	}
+	if r.Source != "" {
+		object.Set("source", r.Source)
 	}
 	// BudgetCeiling（预算追加上限，§9）必须落盘：漏 Set 或漏 runKnownFields
 	// 会让重启后已追加的预算上限静默归零——passDispatch 的阈值

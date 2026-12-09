@@ -1329,7 +1329,7 @@ func (h *handler) handleRunCreate(teamID string) {
 	//（single 模式空计划由 planner 合成 Lead 任务）；携带任何显式计划则
 	// false，与 CreateRun 的互斥校验天然一致。
 	autoPlan := len(inputs) == 0
-	run, createErr := h.server.Teams.CreateRun(teamRow, requestID, goal, mode, collect, verifyCommand, inputs, autoPlan, "")
+	run, createErr := h.server.Teams.CreateManualRun(teamRow, requestID, goal, mode, collect, verifyCommand, inputs, autoPlan)
 	if createErr != nil {
 		// 计划类错误已在上方预检映射 400；这里的错误是账本/journal IO
 		// （500）或版本哨兵（409），见 failTeamError（评审遗留①）。
@@ -3498,6 +3498,9 @@ func teamRunSummary(teamRow *team.Team, run *team.Run, feed *team.EventFeed) *js
 	summary.Set("classificationOnly", run.IsIssueClassificationOnly())
 	if run.ScheduledFrom != "" {
 		summary.Set("scheduledFrom", run.ScheduledFrom)
+	}
+	if run.Source != "" {
+		summary.Set("source", run.Source)
 	}
 	if run.Mode != "" {
 		summary.Set("mode", run.Mode)

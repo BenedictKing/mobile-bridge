@@ -202,6 +202,22 @@ test('current run visibility follows its own links and preserves unfinished runs
   controller.setCurrentRun(null);assert.equal(button.hidden,true);assert.equal(button.dataset.status,undefined);
 });
 
+test('standalone runs stay visible after they finish without canvas links',t=>{
+  const previousDocument=global.document,button={dataset:{}};
+  global.document={getElementById:()=>button};t.after(()=>{global.document=previousDocument;});
+  const controller=Object.assign(Object.create(TeamCanvasController.prototype),{
+    current:{id:'team'},t:value=>value,restoreDetail:null,view:'canvas',inputs:[],issues:[],
+  });
+  for(const status of ['completed','failed','cancelled','stopped','outcome_unknown']){
+    controller.setCurrentRun({id:'manual',status,source:'manual'});
+    assert.equal(button.hidden,false,status+' 的新建/修订 Run 没有消息可关联，结束后也要可见');
+    controller.setCurrentRun({id:'scheduled',status,scheduledFrom:'trigger'});
+    assert.equal(button.hidden,false,status+' 的定时 Run 结束后也要可见');
+    controller.setCurrentRun({id:'chat',status});
+    assert.equal(button.hidden,true,status+' 的消息 Run 失去关联后仍隐藏');
+  }
+});
+
 test('canvas uses persisted issue links and ignores stale revisions',()=>{
   const associations=teamCanvasAssociations(
     [

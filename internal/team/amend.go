@@ -192,6 +192,7 @@ func (s *Service) CreateAmendRun(team *Team, parentRunID, runID, goal, mode, col
 		ID:            runID,
 		TeamID:        team.ID,
 		ParentRunID:   parentRunID,
+		Source:        RunSourceManual, // 只服务 HTTP 修订入口；团队对话修订走 CreateConversationAmendRun
 		Goal:          plan.Goal,
 		Mode:          plan.Mode,
 		CollectPolicy: plan.CollectPolicy,
@@ -216,6 +217,7 @@ func (s *Service) CreateAmendRun(team *Team, parentRunID, runID, goal, mode, col
 		"planHash":      plan.PlanHash,
 		"taskCount":     jsoncompat.Num(len(plan.Tasks)),
 		"parentRunId":   parentRunID,
+		"source":        RunSourceManual,
 	}
 	if autoPlan {
 		createdPayload["autoPlan"] = true

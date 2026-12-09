@@ -732,6 +732,7 @@ func (s *Store) RebuildRunsFromJournal(events []*Event) {
 				// 唯一可恢复来源，漏读会让重建后的定时 Run 丢失溯源，且
 				// schedule.go 的回扫对账与快照侧标记从此对不上。
 				ScheduledFrom: payloadString(event.Payload, "scheduledBy"),
+				Source:        payloadString(event.Payload, "source"),
 				VerifyCommand: payloadStrings(event.Payload, "verifyCommand"),
 				CreatedAt:     event.CreatedAt,
 				UpdatedAt:     event.CreatedAt,

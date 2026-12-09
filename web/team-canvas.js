@@ -278,10 +278,13 @@ class TeamCanvasController{
   }
   visibleCurrentRun(){
     const run=this.currentRun;if(!run)return null;
-    // 执行记录保留在历史中；终态 Run 只有仍关联画布内容时才显示为当前 Run。
+    // 执行记录保留在历史中；来自团队消息的终态 Run 只有仍关联画布内容时才显示为
+    // 当前 Run（消息删除后不残留）。新建、修订、定时 Run 本来就没有消息，结束后
+    // 仍要可见，否则失败结果在团队聊天里无处可查。
+    const standalone=run.source==='manual'||!!run.scheduledFrom;
     const linked=(this.inputs||[]).some(input=>(input.runIds||[]).includes(run.id))
       ||(this.issues||[]).some(issue=>(issue.runs||[]).some(row=>row.id===run.id));
-    return linked||this.activeRuns({runs:[run]}).length?run:null;
+    return standalone||linked||this.activeRuns({runs:[run]}).length?run:null;
   }
   syncCurrentRunButton(){
     const run=this.visibleCurrentRun(),button=document.getElementById('team-canvas-current-run');if(!button)return;
