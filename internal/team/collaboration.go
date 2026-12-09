@@ -74,9 +74,10 @@ func BuildRunCollaboration(run *Run, teamRow *Team) *RunCollaboration {
 		}
 		member := members[memberID]
 		role := member.Role
+		// 角色以 LeadID 为准：换主控后前任的 role 字段仍是 lead，不能显示成第二个主控。
 		if memberID == leadID {
 			role = RoleLead
-		} else if role == "" {
+		} else if role == "" || role == RoleLead {
 			role = RoleMember
 		}
 		participant := &RunCollaborationParticipant{

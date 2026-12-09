@@ -224,3 +224,22 @@ func TestSettleLeadTaskRejectsInvalidCollaborationPattern(t *testing.T) {
 		t.Fatalf("invalid declaration must create a bounded repair task: %+v", fresh.Tasks)
 	}
 }
+
+func TestBuildRunCollaborationTreatsFormerLeadAsMember(t *testing.T) {
+	// 换主控后前任成员的 role 字段仍是 lead：角色只能以 LeadID 为准。
+	teamRow := &Team{LeadID: "sonnet", Members: []TeamMember{
+		{ID: "former", Role: RoleLead, AgentKind: "kimi"},
+		{ID: "sonnet", Role: RoleMember, AgentKind: "claude"},
+	}}
+	run := &Run{Tasks: []Task{
+		{ID: "plan", MemberID: "sonnet"},
+		{ID: "work", MemberID: "former", DependsOn: []string{"plan"}},
+	}}
+	collaboration := BuildRunCollaboration(run, teamRow)
+	if collaboration == nil || collaboration.Orchestrator == nil || collaboration.Orchestrator.MemberID != "sonnet" {
+		t.Fatalf("orchestrator must follow LeadID: %+v", collaboration)
+	}
+	if len(collaboration.Members) != 1 || collaboration.Members[0].MemberID != "former" || collaboration.Members[0].Role != RoleMember {
+		t.Fatalf("former lead must be shown as a member: %+v", collaboration.Members)
+	}
+}

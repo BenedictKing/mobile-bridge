@@ -2746,7 +2746,7 @@ func (s *Service) pollTask(state *runState, dispatch *taskDispatch, policy TeamP
 						// model replays the control protocol, do not mark an empty
 						// stripped result as completed; preserve a visible diagnostic.
 						s.failTask(state, state.runID, dispatch.taskID,
-							"Lead 执行任务返回了 team-actions，而不是结果正文；请重试该任务",
+							"主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务",
 							"lead_execution_action_block")
 						return true, session, observed
 					}
