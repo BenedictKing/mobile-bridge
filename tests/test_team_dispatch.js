@@ -102,11 +102,14 @@ test('closing the picker before its directory request finishes cannot overwrite 
   reads[0]({teams:[]});await first;reads[1]({teams});await second;
   assert.equal(fixture.nodes['team-dispatch-team'].value,'project-team');assert.equal(fixture.nodes['team-dispatch-manage'].hidden,true);
 });
-test('opening a team conversation keeps the chat tab while dashboard and Run pages use the team tab',()=>{
+test('team conversations, dashboard and Run pages all stay on the team tab',()=>{
   const nodes={},$=id=>nodes[id]||(nodes[id]={hidden:true,classList:{toggle(name,value){this[name]=value;}},setAttribute(){},toggleAttribute(name,value){this[name]=value;}});
   const context={$,t:value=>value,currentTeam:teams[1],teamDashboardPage:{hidden:true},openRunRoute:'',renderTeamSidebarTeams(){},document:{querySelector:$}};
   const start=source.indexOf('function syncWorkspaceNavigation(){'),end=source.indexOf('function renderTeamSidebarTeams',start);
   vm.runInNewContext(source.slice(start,end),context);context.syncWorkspaceNavigation();
+  // 团队聊天属于团队 Tab：侧栏保持团队列表，不跳回聊天列表。
+  assert.equal($('teams-button').classList.active,true);assert.equal($('#sessions').hidden,true);assert.equal($('#team-sidebar-list').hidden,false);
+  context.currentTeam=null;context.syncWorkspaceNavigation();
   assert.equal($('chats-button').classList.active,true);assert.equal($('#sessions').hidden,false);
   context.teamDashboardPage.hidden=false;context.syncWorkspaceNavigation();assert.equal($('teams-button').classList.active,true);
   context.teamDashboardPage.hidden=true;context.openRunRoute='run-1';$('team-run').hidden=false;
