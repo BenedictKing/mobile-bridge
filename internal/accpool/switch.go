@@ -84,7 +84,7 @@ func (m *Manager) switchKimi(ctx context.Context, targetID, trigger string, sess
 		return err
 	}
 	if target.Status == StatusReauthRequired || target.Status == StatusDisabled {
-		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.Label, target.Status)
+		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.DisplayName(), target.Status)
 	}
 	previous := readKimiCredentials()
 	fromID := m.activeID(kind)
@@ -328,10 +328,10 @@ func (m *Manager) switchZcode(ctx context.Context, targetID, trigger string, ses
 		return err
 	}
 	if target.Status == StatusReauthRequired || target.Status == StatusDisabled {
-		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.Label, target.Status)
+		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.DisplayName(), target.Status)
 	}
 	if target.Credentials == "" || target.Config == "" {
-		return fmt.Errorf("账号 %s 的快照不完整（缺少 credentials/config）", target.Label)
+		return fmt.Errorf("账号 %s 的快照不完整（缺少 credentials/config）", target.DisplayName())
 	}
 	if err := zcodeValidateLogin(ctx, target); err != nil {
 		return err
@@ -507,10 +507,10 @@ func (m *Manager) switchMinimax(ctx context.Context, targetID, trigger string, s
 		return err
 	}
 	if target.Status == StatusReauthRequired || target.Status == StatusDisabled {
-		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.Label, target.Status)
+		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.DisplayName(), target.Status)
 	}
 	if target.AccessToken == "" || target.RefreshToken == "" {
-		return fmt.Errorf("账号 %s 的快照不完整（缺少 accessToken/refreshToken）", target.Label)
+		return fmt.Errorf("账号 %s 的快照不完整（缺少 accessToken/refreshToken）", target.DisplayName())
 	}
 	previous := backupMinimaxSlot()
 	fromID := m.activeID(kind)
@@ -621,10 +621,10 @@ func (m *Manager) switchWorkbuddy(ctx context.Context, targetID, trigger string,
 		return err
 	}
 	if target.Status == StatusReauthRequired || target.Status == StatusDisabled {
-		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.Label, target.Status)
+		return fmt.Errorf("账号 %s 不可用（%s），请先重新登录", target.DisplayName(), target.Status)
 	}
 	if workbuddyPlainToken(target.AccessToken) == "" || target.RefreshToken == "" {
-		return fmt.Errorf("账号 %s 的凭据不完整或处于加密信封态，无法切换（请扫码重新添加）", target.Label)
+		return fmt.Errorf("账号 %s 的凭据不完整或处于加密信封态，无法切换（请扫码重新添加）", target.DisplayName())
 	}
 	variant := workbuddyVariantFromAccount(target)
 	fromID := m.activeID(kind)

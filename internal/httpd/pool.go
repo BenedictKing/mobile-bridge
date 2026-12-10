@@ -60,6 +60,8 @@ func poolThresholdRatio(obj *jsoncompat.Object, key string, current float64) (fl
 //	POST /api/pool/{kind}/capture  capture the current official slot into the
 //	                               pool (upsert: import new / update existing)
 //	POST /api/pool/{kind}/remove   delete one pooled snapshot ({id, confirmed})
+//	POST /api/pool/{kind}/remark   set the user's display name for one
+//	                               account ({id, name}; an empty name clears it)
 //	POST /api/pool/{kind}/login    start an in-gateway login ({provider?,
 //	                               reauthId?}) → {login, challenge}
 //	GET  /api/pool/{kind}/login    current/last login session status
@@ -318,6 +320,23 @@ func (h *handler) handlePool(write bool) {
 		provision.Set("id", acc.ID)
 		provision.Set("message", message)
 		detail.Set("provision", provision)
+		h.output(http.StatusOK, detail, contentTypeJSON, "")
+	case "remark":
+		id, _ := body.MustGet("id").(string)
+		if id == "" {
+			h.fail(http.StatusBadRequest, errorBody("缺少目标账号 id"))
+			return
+		}
+		name, _ := body.MustGet("name").(string)
+		if err := pool.SetRemark(kind, id, name); err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
+		detail, err := pool.Detail(kind)
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
 		h.output(http.StatusOK, detail, contentTypeJSON, "")
 	case "remove":
 		id, _ := body.MustGet("id").(string)

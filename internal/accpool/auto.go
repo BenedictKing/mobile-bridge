@@ -120,7 +120,7 @@ func (a *AutoSwitcher) HandleQuotaExhaustion(ctx context.Context, kind, failedSe
 
 	target := a.Pool.ChooseTarget(ctx, kind, active, thresholds.Switch, thresholds.LongTerm)
 	if target == nil {
-		a.notify("账号池：无可用账号", kind+" 的 "+active+" 额度已耗尽，池内没有其他可用账号")
+		a.notify("账号池：无可用账号", kind+" 的 "+account.remarkedOr(active)+" 额度已耗尽，池内没有其他可用账号")
 		return false, nil
 	}
 	sessions := a.Sessions
@@ -142,7 +142,7 @@ func (a *AutoSwitcher) HandleQuotaExhaustion(ctx context.Context, kind, failedSe
 		a.notify("账号池：自动切换失败", kind+"："+err.Error())
 		return false, err
 	}
-	a.notify("账号池：已自动切换", kind+" 账号 "+active+" 额度用尽，已切换到 "+target.Label)
+	a.notify("账号池：已自动切换", kind+" 账号 "+account.remarkedOr(active)+" 额度用尽，已切换到 "+target.DisplayName())
 	log.Printf("账号池: %s 自动切换 %s -> %s（额度用尽）", kind, active, target.ID)
 	return true, nil
 }
@@ -222,10 +222,10 @@ func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, 
 		len(ExhaustedWindows(refreshed.Quota, thresholds.Switch, thresholds.LongTerm)) == 0 {
 		if proactive {
 			a.notify("账号池：已提前用重置卡恢复额度",
-				"zcode 账号 "+account.Label+" 的 5 小时额度达到主动核销阈值，提前消耗一张重置卡恢复，无需切换账号")
+				"zcode 账号 "+account.DisplayName()+" 的 5 小时额度达到主动核销阈值，提前消耗一张重置卡恢复，无需切换账号")
 		} else {
 			a.notify("账号池：已用重置卡恢复额度",
-				"zcode 账号 "+account.Label+" 的 5 小时额度已用尽，消耗一张重置卡恢复，无需切换账号")
+				"zcode 账号 "+account.DisplayName()+" 的 5 小时额度已用尽，消耗一张重置卡恢复，无需切换账号")
 		}
 		log.Printf("账号池: zcode 账号 %s 消耗重置卡恢复 5 小时额度", account.ID)
 		return true

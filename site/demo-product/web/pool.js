@@ -1,8 +1,11 @@
 'use strict';
 /* ACP 账号池面板：展示池内账号与窗口额度，支持捕获本机当前登录态
    （新账号导入 / 已有账号更新凭证）、删除快照、网关内登录
-   （device flow / 扫码 / OAuth 轮询）、手动刷新额度、切换账号、自动切换开关与分窗口阈值。
-   kimi/zcode/minimax/workbuddy 各实例化一个。 */
+   （device flow / 扫码 / OAuth 轮询）、手动刷新额度、切换账号、自动切换开关与分窗口阈值，
+   以及备注名（卡片内就地编辑）。kimi/zcode/minimax/workbuddy 各实例化一个。 */
+const REMARK_MAX_LENGTH=40; // 与网关 accpool.maxRemarkRunes 一致
+// 备注输入框失焦后多久补上被推迟的重绘；其间若还有指针按着就等它松开，最多等这么久。
+const EDIT_FLUSH_MS=400,EDIT_FLUSH_MAX_WAIT=3000;
 
 /* 各 kind 的登录配置：providers 非空时登录前先选择（minimax/workbuddy 的
    区域/档位、zcode 的 OAuth provider）。 */
@@ -20,12 +23,21 @@ const WORKBUDDY_AI_REGIONS=[
   {code:'TH',label:'泰国'},{code:'PH',label:'菲律宾'},{code:'MY',label:'马来西亚'},{code:'ID',label:'印度尼西亚'},
 ];
 
+// 正在输入备注的输入框（所在容器 container 内）持有焦点：此时不能整块重建它。
+function remarkTyping(container){
+  const active=typeof document!=='undefined'?document.activeElement:null;
+  return !!active&&!!active.closest?.('.pool-remark')&&!!container?.contains?.(active);
+}
+
 class PoolPanel {
   constructor({root,read,request,readLogin,kind,label,onRender=()=>{},onFocus=()=>{}}){
     // onRender：每次重绘后通知「全部」视图同步；onFocus：从「全部」里发起需要登录框的操作时切到本池标签。
     Object.assign(this,{root,read,request,readLogin,kind,label,onRender,onFocus});
     this.value=null;this.loading=false;this.busy=false;this.error='';this.notice='';
     this.login=null; // {session, challenge, provider, reauthId, timer, deadline}
+    this.editing=null; // 备注名编辑中的账号：{id, value(草稿), error, saving, focus, select}
+    this.renderPending=false; // 输入备注时被推迟的重绘，编辑框失焦或关闭后补上
+    this.composedAt=0; // 上次输入法组词结束的时刻
   }
   node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
   button(text,fn){const n=this.node('button',text);n.type='button';n.onclick=fn;return n;}
@@ -94,12 +106,12 @@ class PoolPanel {
   }
   async switchTo(row){
     const t=BridgeI18n.t;
-    if(!window.confirm(t('确认切换账号？有回合进行中时无法切换；可写会话将以新账号重连，只读历史保持可读。')+'\n'+(row.label||row.id)))return;
+    if(!window.confirm(t('确认切换账号？有回合进行中时无法切换；可写会话将以新账号重连，只读历史保持可读。')+'\n'+this.accountRef(row)))return;
     await this.perform('switch',{id:row.id,confirmed:true});
   }
   removeAccount(row){
     const t=BridgeI18n.t;
-    if(!window.confirm(t('仅删除池中保存的账号快照，不影响本机当前的登录态。确认删除？')+'\n'+(row.label||row.id)))return;
+    if(!window.confirm(t('仅删除池中保存的账号快照，不影响本机当前的登录态。确认删除？')+'\n'+this.accountRef(row)))return;
     this.perform('remove',{id:row.id,confirmed:true});
   }
   // CodeBuddy CN 每日签到：成功后后端顺带刷新额度，回执 message 作为通知。
@@ -208,7 +220,7 @@ class PoolPanel {
     if(login.phase==='pick'){
       // 从卡片发起的重登写明是哪个账号，免得在多个失效账号之间搞混。
       const target=login.reauthId&&(this.rows().find(row=>row.id===login.reauthId)||{});
-      box.append(this.node('h3',target?t('重新登录')+' · '+(target.label||login.reauthId):t('添加 {name} 账号').replace('{name}',this.label)));
+      box.append(this.node('h3',target.id?t('重新登录')+' · '+this.accountRef(target):t('添加 {name} 账号').replace('{name}',this.label)));
       if(config.providers){
         const label=this.node('label',undefined,'pool-login-provider');
         const select=document.createElement('select');
@@ -354,6 +366,102 @@ class PoolPanel {
     if(!this.root.closest?.('[hidden]')){this.notice=text;this.noticeError=error;this.render();return;}
     if(!error)globalThis.BridgeFeedback?.ok(text);else{this.error=text;this.render();}
   }
+  // 展示名：备注优先，其次服务商给的名称，最后 id。
+  displayName(row){return row.remark||row.label||row.id;}
+  // 确认框、登录框里要唯一指认一个账号：备注与原名并列。
+  accountRef(row){return row.remark&&row.label&&row.remark!==row.label?row.remark+'（'+row.label+'）':this.displayName(row);}
+  /* 备注名在卡片内就地编辑，不另开弹窗。编辑状态存在面板上（editing）：卡片在池标签和「全部」里
+     都会被整块重建，重建时按它恢复草稿；输入框持有焦点时则推迟重建（见 render）。 */
+  openEditor(id){
+    if(this.editing?.saving)return;
+    if(this.editing?.id===id){this.editing.focus=true;this.render();return;}
+    const row=this.rows().find(item=>item.id===id)||{};
+    this.editing={id,value:row.remark||'',error:'',saving:false,focus:true,select:!!row.remark};
+    this.render();
+  }
+  cancelEditor(){
+    const edit=this.editing;
+    if(!edit||edit.saving)return;
+    this.editing=null;clearTimeout(this.editFlush);this.render();this.refocus(edit.id);
+  }
+  commitRemark(){
+    // 输入法结束组词的那次回车是「确认候选词」，不算保存（Safari 先发 compositionend 再发这次 keydown）。
+    if(Date.now()-this.composedAt<100)return;
+    this.saveRemark();
+  }
+  async saveRemark(){
+    const t=BridgeI18n.t,edit=this.editing;
+    if(!edit||edit.saving)return;
+    if(this.busy){edit.error=t('请稍候，其他操作完成后再保存');this.render();return;}
+    const name=edit.value.trim();
+    edit.saving=true;edit.error='';this.busy=true;this.render();
+    let saved=false;
+    try{this.value=await this.request('remark',{id:edit.id,name});saved=true;}
+    catch(error){edit.error=t(String(error?.message||error));}
+    finally{this.busy=false;edit.saving=false;}
+    if(!saved){edit.focus=true;this.render();return;}
+    this.editing=null;clearTimeout(this.editFlush);this.render();this.refocus(edit.id);
+    globalThis.BridgeFeedback?.ok(name?t('备注已保存'):t('已清除备注名'));
+  }
+  remarkForm(){
+    const t=BridgeI18n.t,edit=this.editing,form=this.node('form',undefined,'pool-remark');
+    form.noValidate=true;
+    const field=this.node('label',undefined,'pool-remark-field');
+    const input=this.node('input');
+    input.type='text';input.maxLength=REMARK_MAX_LENGTH;input.value=edit.value;
+    input.placeholder=t('例如：小米 14 上注册的号');input.autocomplete='off';input.disabled=edit.saving;
+    input.setAttribute('aria-label',t('备注名'));
+    field.append(this.node('span',t('备注名')),input);
+    const note=this.node('p',edit.error||t('只改这里的显示名，不影响账号本身'),edit.error?'error':'pool-remark-hint');
+    if(edit.error)note.setAttribute('role','alert');
+    const save=this.button(t('保存'),()=>this.commitRemark());
+    save.type='submit';save.className='pool-primary';save.disabled=edit.saving||this.busy;
+    const cancel=this.button(t('取消'),()=>this.cancelEditor());cancel.disabled=edit.saving;
+    const actions=this.node('div',undefined,'pool-remark-actions');actions.append(save,cancel);
+    form.append(field,note,actions);
+    form.onsubmit=event=>{event.preventDefault();if(!save.disabled)return this.commitRemark();};
+    form.onkeydown=event=>{
+      if(event.isComposing||event.keyCode===229)return;
+      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();this.cancelEditor();}
+      else if(event.key==='Enter'){event.preventDefault();if(!save.disabled)return this.commitRemark();}
+    };
+    input.oninput=()=>{edit.value=input.value;save.disabled=edit.saving||this.busy;};
+    input.addEventListener?.('compositionend',()=>{this.composedAt=Date.now();});
+    // 离开编辑框后补上输入期间被推迟的重绘。
+    form.addEventListener?.('focusout',event=>{if(!form.contains(event.relatedTarget))this.scheduleEditFlush();});
+    return form;
+  }
+  scheduleEditFlush(){
+    clearTimeout(this.editFlush);this.editFlushAt=Date.now();
+    this.editFlush=setTimeout(()=>this.flushEdit(),EDIT_FLUSH_MS);
+  }
+  flushEdit(){
+    this.editFlush=null;
+    // 还有指针按着就等它松开：现在重建会把正被按的按钮换掉，点击就丢了。
+    if(poolPointersDown&&Date.now()-this.editFlushAt<EDIT_FLUSH_MAX_WAIT){this.editFlush=setTimeout(()=>this.flushEdit(),150);return;}
+    if(remarkTyping())return;
+    if(this.renderPending)this.render();else this.onRender();
+  }
+  // 编辑框可能渲染在池标签里，也可能在「全部」里：取当前可见的那一个。
+  visibleIn(selector){
+    const scope=this.root.closest?.('dialog')||document;
+    for(const node of scope?.querySelectorAll?.(selector)||[])if(node.getClientRects?.().length)return node;
+    return null;
+  }
+  focusEditor(){
+    const edit=this.editing;
+    if(!edit?.focus)return;
+    edit.focus=false;
+    const input=this.visibleIn('.pool-card[data-account="'+edit.id+'"] .pool-remark input');
+    if(!input)return;
+    input.focus?.({preventScroll:true});
+    const end=input.value.length;
+    input.setSelectionRange?.(edit.select?0:end,end);
+  }
+  // 编辑结束后把焦点还给这张卡的 ⋯，键盘用户不至于丢失位置。
+  refocus(id){
+    this.visibleIn('.pool-card[data-account="'+id+'"] .pool-more summary')?.focus?.({preventScroll:true});
+  }
   reauth(row){
     this.onFocus();
     this.openLogin(row.id,row.region);
@@ -361,11 +469,12 @@ class PoolPanel {
   }
   moreMenu(row){
     const t=BridgeI18n.t,box=this.node('details',undefined,'pool-more');
-    const summary=this.node('summary','⋯');summary.setAttribute('aria-label',t('更多操作')+' · '+(row.label||row.id));
+    const summary=this.node('summary','⋯');summary.setAttribute('aria-label',t('更多操作')+' · '+this.displayName(row));
     const menu=this.node('div',undefined,'pool-menu');
+    const rename=this.button(row.remark?t('修改备注名'):t('设置备注名'),()=>{box.open=false;this.openEditor(row.id);});
     const remove=this.button(t('删除保存记录'),()=>{box.open=false;this.removeAccount(row);});
     remove.className='danger';remove.disabled=this.busy||this.loading;
-    menu.append(remove);box.append(summary,menu);
+    menu.append(rename,remove);box.append(summary,menu);
     // Esc 先收起菜单，不要连带关掉整个账号对话框。
     box.onkeydown=event=>{if(event.key==='Escape'&&box.open){event.preventDefault();event.stopPropagation();box.open=false;summary.focus();}};
     return box;
@@ -378,18 +487,20 @@ class PoolPanel {
     const head=this.node('div',undefined,'pool-card-head'),identity=this.node('div',undefined,'pool-card-identity');
     // Codex 与 CodeBuddy 同为 C，WorkBuddy 池用 W 区分。
     const mark=this.node('span',this.kind==='workbuddy'?'W':String(this.label||this.kind).slice(0,1).toUpperCase(),'pool-card-mark');mark.setAttribute('aria-hidden','true');
-    const name=this.node('div',undefined,'pool-card-name'),title=row.label||row.id;
-    name.append(this.node('h3',title));
-    // 副标题与账号名相同时不再重复显示。
+    // 标题用备注（如果有）；设了备注时服务商原名降到副标题，仍然看得出这是哪个账号。
+    const name=this.node('div',undefined,'pool-card-name'),label=row.label||row.id;
+    name.append(this.node('h3',this.displayName(row)));
+    // 副标题与原名相同时不再重复显示。
     const subtitle=row.email||row.nickname||row.userId||row.provider||row.id;
     const region=row.region?String(row.region).toUpperCase():'';
     // 「全部」里多种接入混排：副标题前加接入名，账号名本身保持原样。
-    const meta=[prefix?this.label:'',subtitle!==title&&String(subtitle).toUpperCase()!==region?subtitle:'',region].filter(Boolean).join(' · ');
+    const meta=[prefix?this.label:'',row.remark&&label!==row.remark?label:'',subtitle!==label&&String(subtitle).toUpperCase()!==region?subtitle:'',region].filter(Boolean).join(' · ');
     if(meta)name.append(this.node('p',meta,'pool-card-meta'));
     identity.append(mark,name);
     const pills=this.node('div',undefined,'pool-card-pills');
     for(const [tone,text] of this.pills(row))pills.append(this.node('span',text,'pool-pill'+(tone?' '+tone:'')));
     head.append(identity,pills);card.append(head);
+    if(this.editing?.id===row.id)card.append(this.remarkForm());
     if(expired)card.append(this.node('p',row.tokenEnvelope?t('捕获到的是加密信封凭据，扫码重新登录后可查看额度。'):t('重新登录后可查看额度。'),'pool-card-empty'));
     else this.quotaRows(card,row);
     // 国际版未开通：选地区 + 领 trial（14017 trial not activated 的出口）。
@@ -429,8 +540,12 @@ class PoolPanel {
   }
   rows(){return this.value&&!this.value.readOnly?this.value.accounts||[]:[];}
   render(){
+    // 正在输入备注时不重建：整块重建会打断输入法组词、关掉手机软键盘。这次重绘记为待补，失焦后再补。
+    if(this.editing&&!this.editing.saving&&remarkTyping(this.root)){this.renderPending=true;return;}
+    this.renderPending=false;
     this.renderPanel();
     this.onRender();
+    this.focusEditor();
   }
   renderPanel(){
     const t=BridgeI18n.t,root=this.root;root.replaceChildren();
@@ -439,6 +554,8 @@ class PoolPanel {
     if(this.loading&&!this.value){root.append(this.node('p',t('正在读取账号池…'),'account-muted'));return;}
     const value=this.value;
     if(!value)return;
+    // 账号已被删除（比如在另一台设备上）：它的编辑框没有卡片可挂，草稿一并丢弃。
+    if(this.editing&&!this.rows().some(row=>row.id===this.editing.id))this.editing=null;
     if(value.readOnly){
       // Codex 等只读视图：展示当前账号，写操作指向既有管理面板。
       const accounts=value.accounts||[];
@@ -567,7 +684,14 @@ class PoolOverview {
     actions.append(open);foot.append(actions);card.append(foot);
     return card;
   }
+  // 「全部」由哪些数据决定。Codex 面板每 2 秒轮询一次并带起重绘，数据没变就不重建：
+  // 无脑重建会收起刚打开的 ⋯ 菜单。正在输入备注时同样推迟，草稿存在面板上，不会丢。
   render(){
+    const signature=JSON.stringify([this.codex.value(),this.panels.map(panel=>[panel.error,panel.busy,panel.loading&&!panel.value,panel.value,
+      panel.editing?[panel.editing.id,panel.editing.saving,panel.editing.error]:null])]);
+    if(signature===this.rendered)return;
+    if(this.panels.some(panel=>panel.editing&&!panel.editing.saving&&remarkTyping(this.root)))return;
+    this.rendered=signature;
     const t=BridgeI18n.t,root=this.root;root.replaceChildren();
     root.append(this.node('p',t('选择接入类型后，可刷新额度、导入或添加账号。'),'account-muted pool-overview-hint'));
     for(const panel of this.panels)if(panel.error)root.append(this.node('p',panel.label+' · '+panel.error,'error'));
@@ -594,10 +718,18 @@ class PoolOverview {
   }
 }
 
-// 点到菜单外面时收起打开的 ⋯ 菜单（<details> 本身不会自动收起）。
+let poolPointersDown=0; // 当前按下的指针数
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  const release=()=>{poolPointersDown=Math.max(0,poolPointersDown-1);};
+  document.addEventListener('pointerdown',()=>{poolPointersDown++;},true);
+  document.addEventListener('pointerup',release,true);
+  document.addEventListener('pointercancel',release,true);
   document.addEventListener('pointerdown',event=>{
     for(const open of document.querySelectorAll('details.pool-more[open]'))if(!open.contains(event.target))open.open=false;
+    // 点到别的控件就算结束输入备注（草稿保留）：手机上点按钮不会让输入框自己失焦，
+    // 不主动失焦的话，之后面板的重绘会一直被推迟。滚动、点空白处沿用系统自己的行为。
+    const input=document.activeElement?.closest?.('.pool-remark');
+    if(input&&!input.contains(event.target)&&event.target.closest?.('button,a,input,select,textarea,summary'))document.activeElement.blur();
   });
 }
 if(typeof module!=='undefined')module.exports={PoolPanel,PoolOverview};

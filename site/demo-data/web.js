@@ -76,6 +76,17 @@ const accountsData={accounts:[
   {id:'api',name:T('自建 API','Self-hosted API'),kind:'api',baseUrl:'https://api.example.com/v1',model:'gemini-2.5-pro'}
 ],current:{status:'ready',kind:'chatgpt',id:'official',name:T('工作账号','Work account')},activeId:'official',switch:{phase:'idle'},canSwitch:true,codexHome:'/Users/demo/.codex'};
 let notificationPolicyDefaults={requests:true,completion:false};
+
+// 账号池夹具（模块作用域，各请求共用）：详情按 kind 现算。面板上的备注、切换、删除、设置改的就是它，
+// 刷新与读详情返回同一份，点完按钮池不会变空。
+const poolFixtures={
+ kimi:{accounts:[{id:'kimi-1',label:'Kimi 主号',active:true,status:'active',quota:{membership:{tier:'Andante'},windows:[{windowDurationMins:300,remainingPercent:64}]}}],autoSwitch:true,history:[]},
+ zcode:{accounts:[{id:'zcode-1',label:'z.ai 账号',active:true,status:'active',quota:{resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1}}}],autoSwitch:true,history:[]},
+ minimax:{accounts:[{id:'minimax-1',label:T('MiniMax 国内版','MiniMax'),region:'cn',active:true,status:'active'}],autoSwitch:true,history:[]},
+ workbuddy:{accounts:[{id:'workbuddy-1',label:T('CodeBuddy 国内版','CodeBuddy'),nickname:T('工作号','Work ID'),active:true,status:'active',quota:{membership:{tier:T('国内版','China')},credits:{resources:[{packageName:T('每日积分','Daily credits'),total:2000,remaining:1460}]}},checkinAt:now-3*3600000,checkinNote:T('签到成功，+100 积分','Checked in, +100 credits')}],autoSwitch:true,history:[]},
+};
+const poolRemarks={};
+const poolDetail=kind=>{const detail=JSON.parse(JSON.stringify(poolFixtures[kind]));for(const row of detail.accounts)row.remark=poolRemarks[row.id]||'';return detail;};
 const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const unsupported=()=>new Response(JSON.stringify({error:T('此操作未在演示中开放；不会修改真实数据。','This action is unavailable in the demo; no real data is changed.')}),{status:400});
 const view=id=>({...sessions.find(session=>session.id===id),...meta.get(id)});
@@ -154,10 +165,19 @@ window.fetch=async(input,options={})=>{
   return response(notificationPolicyDefaults);
  }
  if(p==='/api/notifications/defaults')return response({requests:true,completion:false});
- if(p==='/api/pool/kimi')return response({accounts:[{id:'kimi-1',label:'Kimi 主号',active:true,status:'active',quota:{membership:{tier:'Andante'},windows:[{windowDurationMins:300,remainingPercent:64}]}}],autoSwitch:true,history:[]});
- if(p==='/api/pool/zcode')return response({accounts:[{id:'zcode-1',label:'z.ai 账号',active:true,status:'active',quota:{resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1}}}],autoSwitch:true,history:[]});
- if(p==='/api/pool/minimax')return response({accounts:[{id:'minimax-1',label:T('MiniMax 国内版','MiniMax'),region:'cn',active:true,status:'active'}],autoSwitch:true,history:[]});
- if(p==='/api/pool/workbuddy')return response({accounts:[{id:'workbuddy-1',label:T('CodeBuddy 国内版','CodeBuddy'),nickname:T('工作号','Work ID'),active:true,status:'active',quota:{membership:{tier:T('国内版','China')},credits:{resources:[{packageName:T('每日积分','Daily credits'),total:2000,remaining:1460}]}},checkinAt:now-3*3600000,checkinNote:T('签到成功，+100 积分','Checked in, +100 credits')}],autoSwitch:true,history:[]});
+ const poolAction=p.match(/^\/api\/pool\/(kimi|zcode|minimax|workbuddy)\/(remark|refresh|switch|remove|settings)$/);
+ if(poolAction){
+  const [,kind,action]=poolAction,pool=poolFixtures[kind];
+  if(action==='remark')poolRemarks[body.id]=String(body.name||'').trim();
+  if(action==='switch')for(const row of pool.accounts)row.active=row.id===body.id;
+  if(action==='remove')pool.accounts=pool.accounts.filter(row=>row.id!==body.id);
+  if(action==='settings'&&typeof body.autoSwitch==='boolean')pool.autoSwitch=body.autoSwitch;
+  return response(poolDetail(kind));
+ }
+ if(p==='/api/pool/kimi')return response(poolDetail('kimi'));
+ if(p==='/api/pool/zcode')return response(poolDetail('zcode'));
+ if(p==='/api/pool/minimax')return response(poolDetail('minimax'));
+ if(p==='/api/pool/workbuddy')return response(poolDetail('workbuddy'));
  if(p.startsWith('/api/pool/'))return response({accounts:[],autoSwitch:true,history:[]});
  if(p.endsWith('/timeline'))return response(page(id));
  if(p.endsWith('/changes'))return response({epoch:'demo',sequence:lastSequence.get(id)||0,rows:[],hasMore:false,before:null,files:[],meta:view(id)});

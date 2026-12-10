@@ -227,6 +227,7 @@ ACP 子进程重启后，会话能否续上取决于 agent 自身：
 | POST | `/api/pool/{agent}/switch` | 手动切换到指定账号（走同一 Switcher，带 requestId 幂等） |
 | POST | `/api/pool/{agent}/settings` | 设置 `autoSwitch` 开关与 `thresholds` 百分比：普通窗口 `switch`、周/月窗口 `longTerm`、ZCode 重置卡主动核销 `resetCard` |
 | POST | `/api/pool/{agent}/import` | 从 zcode-switcher 存储/当前登录态导入（仅桌面端） |
+| POST | `/api/pool/{agent}/remark` | 设置账号的备注名（只用于展示，`{id, name}`，空串清除；写进快照的 `remark` 字段，不覆盖服务商原名） |
 
 前端：`web/pool.js` 的账号池面板显示窗口限额进度条、状态徽标（当前/冷却/需重登）、切换按钮、自动切换开关与分窗口阈值设置。切换事件复用 `internal/notifications` 推送到手机端。
 

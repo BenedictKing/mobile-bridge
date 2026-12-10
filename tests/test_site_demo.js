@@ -128,3 +128,26 @@ test('offline product preview blocks real gateway traffic', () => {
   assert.match(isolation, /window\.EventSource=class/);
   assert.match(isolation, /XMLHttpRequest\.prototype\.open=function\(\)\{throw Error/);
 });
+
+test('offline account pool keeps its accounts through panel actions and stores display names', async () => {
+  const window = loadOfflineWeb();
+  const post = async (path, body) => {
+    const response = await window.fetch(path, {method:'POST', body:JSON.stringify(body)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const read = async path => (await window.fetch(path)).json();
+  // A remark renames the card title only: the provider label stays as the subtitle.
+  const renamed = await post('/api/pool/workbuddy/remark', {id:'workbuddy-1', name:'  小米 14 的号 '});
+  assert.equal(renamed.accounts[0].remark, '小米 14 的号');
+  assert.equal(renamed.accounts[0].label, 'CodeBuddy 国内版');
+  assert.equal((await read('/api/pool/workbuddy')).accounts[0].remark, '小米 14 的号');
+  assert.equal((await read('/api/pool/kimi')).accounts[0].remark, '');
+  // The other card actions answer with the pool instead of emptying it.
+  assert.equal((await post('/api/pool/workbuddy/refresh', {})).accounts.length, 1);
+  assert.equal((await post('/api/pool/zcode/settings', {autoSwitch:false})).autoSwitch, false);
+  const switched = await post('/api/pool/kimi/switch', {id:'kimi-1', confirmed:true});
+  assert.equal(switched.accounts[0].active, true);
+  assert.equal((await post('/api/pool/minimax/remove', {id:'minimax-1', confirmed:true})).accounts.length, 0);
+  assert.equal((await post('/api/pool/workbuddy/remark', {id:'workbuddy-1', name:''})).accounts[0].remark, '');
+});

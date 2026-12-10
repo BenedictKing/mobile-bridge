@@ -891,7 +891,7 @@ main{background:var(--page);overflow:hidden}
 .pool-tab-count{margin-inline-start:6px;font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .pool-tab-count:empty{display:none}
 .accounts-panel .pool-controls button{min-height:38px;padding:7px 12px;font-size:13px;border-radius:var(--r-sm)}
-.accounts-panel .pool-controls .pool-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.accounts-panel .pool-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 .pool-group{margin:18px 0 0}
 .pool-group-head{display:flex;align-items:baseline;gap:8px;margin:0 0 10px}
 .pool-group-head h3{margin:0;font-size:15px;font-weight:650}
@@ -929,8 +929,16 @@ main{background:var(--page);overflow:hidden}
 .pool-card-updated{font-size:12px;color:var(--muted)}
 .pool-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-inline-start:auto}
 .accounts-panel .pool-card-actions button,.accounts-panel .pool-card-actions summary{min-height:34px;padding:5px 10px;font-size:13px;border-radius:var(--r-sm)}
-.accounts-panel .pool-card-actions .pool-emphasis{border-color:var(--control);background:var(--page);font-weight:600}
+.accounts-panel .pool-emphasis{border-color:var(--control);background:var(--page);font-weight:600}
 .accounts-panel .pool-card-actions .pool-checkin-done{margin:0;font-size:12px}
+.pool-remark{display:grid;gap:8px;margin:0;padding:12px;border:1px solid var(--control);border-radius:var(--r-sm);background:var(--surface)}
+.pool-remark:focus-within{border-color:var(--accent)}
+.pool-remark-field{display:grid;gap:6px;margin:0}
+.accounts-panel .pool-remark-field span{font-size:12px;font-weight:600;color:var(--muted)}
+.accounts-panel .pool-remark-hint,.accounts-panel .pool-remark .error{margin:0;font-size:12px;line-height:1.5}
+.accounts-panel .pool-remark-hint{color:var(--muted)}
+.pool-remark-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.accounts-panel .pool-remark-actions button{min-height:34px;padding:5px 14px;font-size:13px;border-radius:var(--r-sm)}
 .accounts-panel details.pool-more{position:relative;margin:0}
 .accounts-panel .pool-more summary{display:grid;place-items:center;width:34px;padding:0;border:1px solid var(--line);list-style:none;font-weight:600;line-height:1}
 .pool-more summary::-webkit-details-marker{display:none}
@@ -944,7 +952,7 @@ main{background:var(--page);overflow:hidden}
 @media(max-width:720px){
   .accounts-panel .pool-controls button{flex:1 1 auto;min-height:44px}
   .pool-card{padding:12px 12px 10px}
-  .accounts-panel .pool-card-actions button,.accounts-panel .pool-card-actions summary{min-height:44px}
+  .accounts-panel .pool-card-actions button,.accounts-panel .pool-card-actions summary,.accounts-panel .pool-remark-actions button{min-height:44px}
   .accounts-panel .pool-more summary{width:44px}
   .accounts-panel .pool-menu button{min-height:44px}
 }

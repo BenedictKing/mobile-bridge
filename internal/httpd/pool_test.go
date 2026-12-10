@@ -329,3 +329,71 @@ func TestPoolLoginRoutes(t *testing.T) {
 		t.Fatalf("codex login: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestPoolRemarkRoute(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("KIMI_CODE_HOME", t.TempDir())
+	t.Setenv("ZCODE_HOME", t.TempDir())
+	server := New(auth.NewAuth(auth.Config{Mode: "none"}), fsys{}, 8790, "instance")
+	server.Pool = accpool.New(dataDir, "")
+	storeDir := filepath.Join(dataDir, "pool", "kimi")
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storeDir, "u_test1.json"), []byte(`{"id":"u_test1","label":"登月者8108","refreshToken":"rt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remarkOf := func(response *httptest.ResponseRecorder) string {
+		t.Helper()
+		detail := jsonObject(t, response.Body.String())
+		accounts, _ := detail.MustGet("accounts").(*jsoncompat.Array)
+		if accounts == nil || len(accounts.Items) != 1 {
+			t.Fatalf("accounts: %s", response.Body.String())
+		}
+		row := accounts.Items[0].(*jsoncompat.Object)
+		if label, _ := row.MustGet("label").(string); label != "登月者8108" {
+			t.Fatalf("the provider label must survive a remark: %s", response.Body.String())
+		}
+		remark, _ := row.MustGet("remark").(string)
+		return remark
+	}
+
+	// A missing id, an unknown account and an invalid name are all rejected
+	// without touching the snapshot.
+	for name, body := range map[string]string{
+		"missing id":       `{}`,
+		"unknown id":       `{"id":"u_missing","name":"x"}`,
+		"too long":         `{"id":"u_test1","name":"` + strings.Repeat("字", 41) + `"}`,
+		"line break":       `{"id":"u_test1","name":"小米\n14"}`,
+		"unsupported kind": `{"id":"u_test1","name":"x"}`,
+	} {
+		path := "/api/pool/kimi/remark"
+		if name == "unsupported kind" {
+			path = "/api/pool/claude/remark"
+		}
+		if response := poolRoute(t, server, http.MethodPost, path, body); response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d body=%s", name, response.Code, response.Body.String())
+		}
+	}
+	if response := poolRoute(t, server, http.MethodGet, "/api/pool/kimi", ""); remarkOf(response) != "" {
+		t.Fatalf("rejected updates changed the remark: %s", response.Body.String())
+	}
+
+	// A valid remark is trimmed, returned with the fresh detail and persisted.
+	response := poolRoute(t, server, http.MethodPost, "/api/pool/kimi/remark", `{"id":"u_test1","name":"  小米 14 注册  "}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("set remark: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := remarkOf(response); got != "小米 14 注册" {
+		t.Fatalf("remark in response: %q", got)
+	}
+	if response := poolRoute(t, server, http.MethodGet, "/api/pool/kimi", ""); remarkOf(response) != "小米 14 注册" {
+		t.Fatalf("remark not persisted: %s", response.Body.String())
+	}
+
+	// An empty name clears it.
+	response = poolRoute(t, server, http.MethodPost, "/api/pool/kimi/remark", `{"id":"u_test1","name":""}`)
+	if response.Code != http.StatusOK || remarkOf(response) != "" {
+		t.Fatalf("clear remark: status=%d body=%s", response.Code, response.Body.String())
+	}
+}

@@ -33,9 +33,13 @@ const (
 // zcode-switcher's kimiManager format so snapshot files can be imported
 // verbatim.
 type Account struct {
-	ID           string `json:"id"`
-	Label        string `json:"label,omitempty"`
-	Note         string `json:"note,omitempty"`
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+	Note  string `json:"note,omitempty"`
+	// Remark is the user's own display name ("备注名"). It replaces Label
+	// wherever the account is named and, unlike Label, is never overwritten
+	// by a capture, import or re-login.
+	Remark       string `json:"remark,omitempty"`
 	Email        string `json:"email,omitempty"`
 	Nickname     string `json:"nickname,omitempty"`
 	UserID       string `json:"userId,omitempty"`
@@ -821,6 +825,7 @@ func (m *Manager) view(acc *Account, activeID string) *jsoncompat.Object {
 		label = "WorkBuddy " + acc.Variant + " " + short
 	}
 	row.Set("label", label)
+	row.Set("remark", acc.Remark)
 	row.Set("email", acc.Email)
 	nickname := acc.Nickname
 	if workbuddyEnvelope(nickname) {

@@ -202,3 +202,212 @@ test('overview groups every saved account by current / saved / needs sign-in',()
   assert.ok(labels.includes('重新登录'),'失效账号只给重新登录出口');
   assert.ok(!labels.includes('切换到此账号'),'失效账号不能切换');
 });
+
+/* ---- 备注名 ---- */
+
+class MarkedNode extends FakeNode{
+  constructor(tag){super(tag);this.parentElement=null;this.attributes={};}
+  // 够用的 DOM 片段：父子链 + closest / contains，让「输入框持有焦点」的判定能在测试里成立。
+  append(...nodes){super.append(...nodes);for(const node of nodes)node.parentElement=this;}
+  setAttribute(name,value){this.attributes[name]=String(value);}
+  closest(selector){for(let node=this;node;node=node.parentElement){const names=String(node.className||'').split(/\s+/);if(selector.split('.').filter(Boolean).every(name=>names.includes(name)))return node;}return null;}
+  contains(node){for(;node;node=node.parentElement)if(node===this)return true;return false;}
+}
+function remarkFixture(){
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new MarkedNode(tag)};
+  const root=new MarkedNode('div'),calls=[];
+  const panel=new PoolPanel({root,kind:'kimi',label:'Kimi',read:async()=>({}),
+    request:async(action,payload)=>{calls.push({action,payload});return {...panel.value,thresholds:payload.thresholds||panel.value.thresholds};}});
+  panel.value={kind:'kimi',autoSwitch:true,history:[],thresholds:{switch:99,longTerm:99},accounts:[
+    {id:'k1',label:'登月者8108',nickname:'登月者8108',region:'REGION_CN',status:'active',quota:{limits:[]}},
+    {id:'k2',label:'账号-21451766',nickname:'tangzy0223',status:'active',quota:{limits:[]}},
+  ]};
+  return {panel,root,calls};
+}
+const cardOf=(root,id)=>find(root,node=>node.dataset?.account===id)[0];
+const editorOf=(root,id)=>find(cardOf(root,id),node=>node.className==='pool-remark')[0];
+
+test('a card is titled by its remark and keeps the provider name as subtitle',()=>{
+  const {panel,root}=remarkFixture();
+  panel.value.accounts[0].remark='小米 14';
+  panel.value.accounts[1].remark='备用号';
+  panel.render();
+  const first=cardOf(root,'k1'),second=cardOf(root,'k2');
+  assert.equal(find(first,node=>node.tag==='h3')[0].textContent,'小米 14');
+  assert.equal(find(first,node=>node.className==='pool-card-meta')[0].textContent,'登月者8108 · REGION_CN');
+  assert.equal(find(second,node=>node.tag==='h3')[0].textContent,'备用号');
+  assert.equal(find(second,node=>node.className==='pool-card-meta')[0].textContent,'账号-21451766 · tangzy0223');
+  // 没设备注的账号仍显示原名；备注与原名相同时不重复显示。
+  panel.value.accounts[1].remark='账号-21451766';
+  panel.render();
+  assert.equal(find(cardOf(root,'k2'),node=>node.className==='pool-card-meta')[0].textContent,'tangzy0223');
+  // 「全部」里的卡片在副标题前带接入名。
+  assert.equal(find(panel.card(panel.value.accounts[0],{prefix:true}),node=>node.className==='pool-card-meta')[0].textContent,'Kimi · 登月者8108 · REGION_CN');
+});
+
+test('confirmations and the re-login box name a renamed account by remark and original name',()=>{
+  const {panel}=remarkFixture();
+  panel.value.accounts[1].remark='备用号';
+  const prompts=[];
+  globalThis.window={confirm:message=>{prompts.push(message);return false;}};
+  panel.switchTo(panel.value.accounts[1]);
+  panel.removeAccount(panel.value.accounts[0]);
+  assert.ok(prompts[0].endsWith('\n备用号（账号-21451766）'),prompts[0]);
+  assert.ok(prompts[1].endsWith('\n登月者8108'),prompts[1]);
+  panel.login={phase:'pick',reauthId:'k2',provider:'',error:''};
+  panel.render();
+  assert.equal(find(panel.root,node=>node.tag==='h3'&&node.className==='')[0].textContent,'重新登录 · 备用号（账号-21451766）');
+});
+
+test('the ⋯ menu opens an inline remark editor and saving posts the remark action',async()=>{
+  const {panel,root,calls}=remarkFixture();
+  const notices=[];
+  globalThis.BridgeFeedback={ok:text=>notices.push(text)};
+  try{
+    panel.render();
+    const open=find(cardOf(root,'k1'),node=>node.textContent==='设置备注名')[0];
+    await open.onclick();
+    assert.equal(panel.editing.id,'k1');
+    let form=editorOf(root,'k1');
+    assert.ok(form,'the editor renders inside the card, without a dialog');
+    const input=find(form,node=>node.tag==='input')[0];
+    assert.equal(input.value,'');
+    assert.equal(input.maxLength,40);
+    input.value='  小米 14 注册  ';input.oninput();
+    await form.onsubmit({preventDefault(){}});
+    assert.deepEqual(calls,[{action:'remark',payload:{id:'k1',name:'小米 14 注册'}}]);
+    assert.equal(panel.editing,null);
+    assert.equal(editorOf(root,'k1'),undefined);
+    assert.deepEqual(notices,['备注已保存']);
+    // 菜单项随已有备注改名；清空后保存即删除备注。
+    panel.value.accounts[0].remark='小米 14 注册';panel.render();
+    assert.ok(find(cardOf(root,'k1'),node=>node.textContent==='修改备注名')[0]);
+    assert.equal(find(cardOf(root,'k1'),node=>node.textContent==='设置备注名').length,0);
+    await find(cardOf(root,'k1'),node=>node.textContent==='修改备注名')[0].onclick();
+    form=editorOf(root,'k1');
+    assert.equal(find(form,node=>node.tag==='input')[0].value,'小米 14 注册','再打开时输入框预填现有备注');
+    const clear=find(form,node=>node.tag==='input')[0];clear.value='   ';clear.oninput();
+    await find(form,node=>node.textContent==='保存')[0].onclick();
+    assert.deepEqual(calls[1],{action:'remark',payload:{id:'k1',name:''}});
+    assert.deepEqual(notices,['备注已保存','已清除备注名']);
+  }finally{delete globalThis.BridgeFeedback;}
+});
+
+test('a failed save keeps the editor open with the text and shows the error',async()=>{
+  const {panel,root,calls}=remarkFixture();
+  panel.render();
+  panel.openEditor('k2');
+  let form=editorOf(root,'k2');
+  find(form,node=>node.tag==='input')[0].value='备用号';
+  find(form,node=>node.tag==='input')[0].oninput();
+  panel.request=async()=>{throw Error('网关不可达');};
+  await panel.saveRemark();
+  assert.equal(calls.length,0);
+  assert.equal(panel.editing.id,'k2');
+  assert.equal(panel.editing.value,'备用号');
+  form=editorOf(root,'k2');
+  assert.equal(find(form,node=>node.tag==='input')[0].value,'备用号');
+  const alert=find(form,node=>node.attributes?.role==='alert')[0];
+  assert.ok(alert,'the save error is shown inside the editor');
+  assert.equal(alert.textContent,'网关不可达');
+  assert.equal(panel.busy,false);
+  // 取消丢弃草稿，不发请求。
+  find(form,node=>node.textContent==='取消')[0].onclick();
+  assert.equal(panel.editing,null);
+  assert.equal(calls.length,0);
+});
+
+test('Enter saves unless it confirms an IME composition; Escape cancels',async()=>{
+  const {panel,root,calls}=remarkFixture();
+  panel.render();
+  panel.openEditor('k1');
+  let form=editorOf(root,'k1');
+  const input=find(form,node=>node.tag==='input')[0];
+  const event={key:'Enter',preventDefault(){this.prevented=true;}};
+  input.value='小米 14';input.oninput();
+  form.onkeydown({...event,isComposing:true});
+  form.onkeydown({...event,keyCode:229});
+  panel.composedAt=Date.now();
+  form.onkeydown({...event});
+  await new Promise(resolve=>setTimeout(resolve,120));
+  assert.equal(calls.length,0,'IME 确认候选词的回车不能保存');
+  panel.composedAt=0;
+  await form.onkeydown(event);
+  assert.equal(event.prevented,true,'回车不能触发表单的隐式提交两次');
+  assert.equal(calls.length,1);
+  assert.equal(panel.editing,null);
+  panel.openEditor('k1');
+  form=editorOf(root,'k1');
+  const escape={key:'Escape',preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};
+  form.onkeydown({...escape,isComposing:true});
+  assert.ok(panel.editing,'组词中的 Esc 属于输入法');
+  form.onkeydown(escape);
+  assert.equal(panel.editing,null);
+  assert.ok(escape.prevented&&escape.stopped,'Esc 只关编辑框，不能连带关掉账号对话框');
+});
+
+test('re-renders wait while the remark input has focus and catch up after it blurs',()=>{
+  const {panel,root}=remarkFixture();
+  const {PoolOverview}=require('../web/pool.js');
+  const overviewRoot=new MarkedNode('div');
+  const overview=new PoolOverview({root:overviewRoot,panels:[panel],codex:{value:()=>({accounts:[]}),refresh(){}}});
+  // 与 app.js 的接线一致：池面板每次重绘后同步「全部」。
+  panel.onRender=()=>overview.render();
+  panel.render();
+  const before=panel.root.children,overviewBefore=overviewRoot.children;
+  panel.openEditor('k1');
+  assert.notEqual(panel.root.children,before);
+  assert.notEqual(overviewRoot.children,overviewBefore);
+  // 输入框获得焦点：额度刷新完成等后台重绘全部推迟，否则输入法组词会被打断。
+  const overviewInput=find(editorOf(overviewRoot,'k1'),node=>node.tag==='input')[0];
+  const typingOverview=overviewRoot.children;
+  document.activeElement=overviewInput;
+  panel.render();overview.render();
+  assert.equal(overviewRoot.children,typingOverview,'「全部」不在输入时重建');
+  assert.equal(panel.renderPending,false,'别的容器里的输入框不挡本池标签的重绘');
+  const input=find(editorOf(panel.root,'k1'),node=>node.tag==='input')[0];
+  const typing=panel.root.children;
+  document.activeElement=input;
+  panel.render();
+  assert.equal(panel.root.children,typing,'池标签不在输入时重建');
+  assert.equal(panel.renderPending,true);
+  // 失焦后补上（点别处时输入框先失焦，随后才触发各种点击处理，这里直接走补绘）。
+  document.activeElement=null;
+  panel.flushEdit();
+  assert.notEqual(panel.root.children,typing);
+  assert.equal(panel.renderPending,false);
+  // 保存中即使输入框仍有焦点也要重绘（按钮要变成保存中的状态）。
+  document.activeElement=input;
+  panel.editing.saving=true;
+  panel.render();
+  assert.equal(panel.renderPending,false);
+  assert.notEqual(panel.root.children,typing);
+  // 数据没变时「全部」不重建：Codex 面板每 2 秒轮询一次，不能把刚打开的 ⋯ 菜单冲掉。
+  document.activeElement=null;
+  overview.render();
+  const stable=overviewRoot.children;
+  overview.render();
+  assert.equal(overviewRoot.children,stable);
+  panel.value.accounts[0].quota={limits:[{name:'',used:50,limit:100}]};
+  overview.render();
+  assert.notEqual(overviewRoot.children,stable);
+});
+
+test('a remark draft follows its account and is dropped once the account is gone',()=>{
+  const {panel,root}=remarkFixture();
+  panel.render();
+  panel.openEditor('k2');
+  find(editorOf(root,'k2'),node=>node.tag==='input')[0].value='备用号';
+  find(editorOf(root,'k2'),node=>node.tag==='input')[0].oninput();
+  // 任何一次重绘（切换标签、后台刷新）之后，草稿都还在。
+  panel.render();
+  assert.equal(find(editorOf(root,'k2'),node=>node.tag==='input')[0].value,'备用号');
+  // 同一账号再点一次菜单只是把焦点放回输入框，不清草稿。
+  panel.openEditor('k2');
+  assert.equal(panel.editing.value,'备用号');
+  // 账号被删掉后（比如在另一台设备上），编辑状态随之清理。
+  panel.value.accounts=[panel.value.accounts[0]];
+  panel.render();
+  assert.equal(panel.editing,null);
+});
