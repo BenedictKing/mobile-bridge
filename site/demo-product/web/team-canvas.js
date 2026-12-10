@@ -186,6 +186,7 @@ class TeamCanvasController{
       });
     }
     document.getElementById('team-canvas-current-run').addEventListener('click',event=>this.openCurrentRun(event.currentTarget));
+    document.getElementById('team-canvas-runs').addEventListener('click',event=>this.openRunHistory(event.currentTarget));
     document.getElementById('team-canvas-refresh').addEventListener('click',()=>this.refresh(true));
     document.getElementById('team-canvas-fit').addEventListener('click',()=>this.fitAll());
     document.getElementById('team-canvas-zoom-out').addEventListener('click',()=>this.zoomAt(this.transform.scale/1.2));
@@ -320,7 +321,52 @@ class TeamCanvasController{
     const run=this.visibleCurrentRun();if(!run)return;
     this.openLiveDetail({issue:null,run,trigger,selection});
   }
+  /* 执行记录：列出团队全部 Run（含已结束、已从画布隐藏的），保证每个 Run 都能
+     从团队聊天打开（docs/navigation-states.md N7）；需处理的排在前面并标出。 */
+  openRunHistory(trigger){
+    const team=this.current;if(!team)return;
+    this.livePanel?.close();
+    document.getElementById('team-canvas-detail-error').textContent='';
+    this.restoreDetail=null;this.detailIssue=null;this.detailRun=null;this.detailMode='runs';this.detailTrigger=trigger;
+    this.detail.hidden=false;this.detail.classList.add('open');this.detail.setAttribute('aria-modal',String(window.matchMedia('(max-width:720px)').matches));
+    this.detail.setAttribute('aria-label',this.t('执行记录'));
+    this.syncDetailResizeValue();this.syncDetailLayout();
+    document.getElementById('team-canvas-detail-id').textContent=team.name||'';
+    document.getElementById('team-canvas-detail-title').textContent=this.t('执行记录');
+    document.getElementById('team-canvas-detail-status').textContent='';
+    document.getElementById('team-canvas-delete-issue').hidden=true;
+    document.getElementById('team-canvas-open-run').hidden=true;
+    const body=document.getElementById('team-canvas-detail-body');
+    body.replaceChildren(this.node('p',this.t('正在读取…'),'muted'));
+    const token=this.detailRequestToken={};
+    this.request('/api/teams/'+encodeURIComponent(team.id)+'/runs').then(result=>{
+      if(this.detailRequestToken!==token||this.detailMode!=='runs')return;
+      this.renderRunHistory(team,result.runs||[]);
+    }).catch(error=>{
+      if(this.detailRequestToken!==token)return;
+      body.replaceChildren();document.getElementById('team-canvas-detail-error').textContent=error.message;
+    });
+    document.getElementById('team-canvas-detail-close').focus({preventScroll:true});
+  }
+  renderRunHistory(team,runs){
+    const body=document.getElementById('team-canvas-detail-body');body.replaceChildren();
+    if(!runs.length){body.append(this.node('p',this.t('还没有执行记录。'),'muted'));return;}
+    const group=run=>typeof teamRunGroup==='function'?teamRunGroup(run):'';
+    const at=run=>Date.parse(run.updatedAt||run.createdAt||'')||0;
+    const rows=[...runs].sort((a,b)=>(group(b)==='attention')-(group(a)==='attention')||at(b)-at(a));
+    for(const run of rows){
+      const status=this.t(typeof teamRunStatusLabel==='function'?teamRunStatusLabel(run.status):run.status);
+      const parts=[status];
+      if(group(run)==='attention')parts.unshift(this.t('需处理'));
+      if(run.outcome?.label&&!run.outcome.closed)parts.push(this.t(run.outcome.label));
+      if(at(run))parts.push(new Date(at(run)).toLocaleString(typeof BridgeI18n!=='undefined'?BridgeI18n.locale():undefined));
+      const button=this.button((run.goal||run.id)+'\n'+parts.join(' · '),'plain team-canvas-source team-canvas-run-row',()=>this.openRun?.(team.id,run.id));
+      button.dataset.runId=run.id;button.dataset.group=group(run);
+      body.append(button);
+    }
+  }
   openLiveDetail({issue,run,trigger,selection}){
+    document.getElementById('team-canvas-open-run').hidden=false;
     document.getElementById('team-canvas-detail-error').textContent='';
     this.restoreDetail=null;this.detailIssue=issue;this.detailRun=run;this.detailMode=issue?'issue':'current';this.detailTrigger=trigger;
     this.detail.hidden=false;this.detail.classList.add('open');this.detail.setAttribute('aria-modal',String(window.matchMedia('(max-width:720px)').matches));

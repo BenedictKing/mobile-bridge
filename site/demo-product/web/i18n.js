@@ -2372,6 +2372,11 @@ const en={
   // 成员/任务名的动态句（等待 X 完成当前任务、回音摘要）按 stopReason 先例
   // 保持原文直出，不整句翻译。
   "需处理": "Needs attention",
+  "运行中事项": "Items in progress",
+  "还没有执行记录。": "No runs yet.",
+  "需处理事项": "Items needing attention",
+  "运行中 Run": "Runs in progress",
+  "需处理 Run": "Runs needing attention",
   "运行筛选": "Run filters",
   "全部": "All",
   "最近活动": "Recent activity",

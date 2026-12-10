@@ -920,9 +920,9 @@ class TeamsPanel{
   teamRuns(teamId){return (this.runs.get(teamId)||{}).rows||[];}
   teamIssues(teamId){return (this.issues.get(teamId)||{}).rows||[];}
   explicitPlan(run){return run.autoPlan===false&&!run.scheduledFrom&&!run.classificationOnly;}
-  teamViewRuns(teamId){
+  teamViewRuns(teamId,view=this.view){
     const rows=this.teamRuns(teamId);
-    return this.view==='plans'?rows.filter(run=>this.explicitPlan(run)):rows;
+    return view==='plans'?rows.filter(run=>this.explicitPlan(run)):rows;
   }
   /* 团队卡先展示需处理项，其次运行中项，最后才展示最近终态。 */
   teamLatestRun(teamId){
@@ -933,10 +933,11 @@ class TeamsPanel{
       ||latest[0]
       ||null;
   }
-  runStats(){
+  /* 按视图统计；页头摘要固定传 'records'，口径不随所选视图漂移（navigation-states W1）。 */
+  runStats(view=this.view){
     const stats={teams:this.teams.length,members:0,active:0,attention:0,total:0};
     for(const team of this.teams)stats.members+=(team.members||[]).length;
-    if(this.view==='issues'){
+    if(view==='issues'){
       for(const entry of this.issues.values())for(const issue of entry.rows||[]){
         stats.total++;
         if(issue.status==='in_progress')stats.active++;
@@ -944,7 +945,7 @@ class TeamsPanel{
       }
       return stats;
     }
-    for(const team of this.teams)for(const run of this.teamViewRuns(team.id)){
+    for(const team of this.teams)for(const run of this.teamViewRuns(team.id,view)){
       stats.total++;
       const group=teamRunGroup(run);
       if(group==='attention')stats.attention++;
@@ -1010,9 +1011,10 @@ class TeamsPanel{
       return;
     }
     const stats=this.runStats();
+    // KPI 与筛选按所选视图统计，放在视图切换之下，标签写明计数对象。
+    root.append(this.renderViewTabs());
     root.append(this.renderKpis(stats));
     root.append(this.renderFilters(stats));
-    root.append(this.renderViewTabs());
     root.append(this.renderActivity());
     if(this.teamId)return;
     const teams=this.filteredTeams();
@@ -1045,7 +1047,8 @@ class TeamsPanel{
       return item;
     };
     box.append(cell(this.teamId?stats.total:stats.teams,this.teamId?(this.view==='issues'?'事项':'Run 记录'):'团队'),cell(stats.members,'成员'),
-      cell(stats.active,'运行中','active'),cell(stats.attention,'需处理','attention'));
+      cell(stats.active,this.view==='issues'?'运行中事项':'运行中 Run','active'),
+      cell(stats.attention,this.view==='issues'?'需处理事项':'需处理 Run','attention'));
     return box;
   }
   renderFilters(stats){
