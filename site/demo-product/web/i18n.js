@@ -208,6 +208,7 @@ const en={
 "查看并补齐必要的验证证据":"Inspect and provide required verification evidence",
 "查看未满足项并创建修订 Run":"Review unmet criteria and create a revised Run",
 "本轮执行已结束，目标结果待核对":"Execution ended; goal outcome needs assessment",
+"本轮执行已结束":"Execution ended",
 "自动审批审查":"Automatic approval review",
 "审批决定":"Approval decision",
 "审查依据":"Review rationale",

@@ -734,8 +734,8 @@ class TeamCanvasController{
     const owner=teamCanvasOwnerLine(issue,value=>this.t(value),kind=>typeof BridgeI18n!=='undefined'?BridgeI18n.agentLabel(kind):kind);
     const meta=this.node('div',undefined,'team-canvas-issue-meta');
     if(owner)meta.append(this.node('span',owner,'team-canvas-owner'));
-    if(issue.lastUpdate?.summary)meta.append(this.node('span',this.t('最近回音')+' · '+issue.lastUpdate.summary,'team-canvas-recent-update'));
-    if(issue.nextAction?.label)meta.append(this.node('span',this.t('下一步')+' · '+issue.nextAction.label,'team-canvas-next-action'));
+    if(issue.lastUpdate?.summary)meta.append(this.node('span',this.t('最近回音')+' · '+this.t(issue.lastUpdate.summary),'team-canvas-recent-update'));
+    if(issue.nextAction?.label)meta.append(this.node('span',this.t('下一步')+' · '+this.t(issue.nextAction.label),'team-canvas-next-action'));
     button.append(meta,this.node('span',this.t('查看事项详情')+' ↗','team-canvas-open-hint'));
     button.setAttribute('aria-label',this.shortID(issue.id)+' '+(issue.title||'')+' · '+this.statusLabel(issue)+' · '+this.t('查看事项详情'));
     button.addEventListener('click',()=>{if(Date.now()>=(this.suppressClickUntil||0))this.openDetail(issue,button);});
@@ -844,8 +844,8 @@ class TeamCanvasController{
     document.getElementById('team-canvas-delete-issue').hidden=!!issue.scheduled;
     if(!this.detailRun)body.append(this.detailSection('当前着落',[
       teamCanvasOwnerLine(issue,value=>this.t(value),kind=>typeof BridgeI18n!=='undefined'?BridgeI18n.agentLabel(kind):kind),
-      this.progress(issue)?this.t('Agent 任务')+' '+this.progress(issue).completed+'/'+this.progress(issue).total+' '+this.t('正常结束'):'进度待同步',
-      issue.nextAction?.label?this.t('下一步')+' · '+issue.nextAction.label:'',
+      this.progress(issue)?this.t('Agent 任务')+' '+this.progress(issue).completed+'/'+this.progress(issue).total+' '+this.t('正常结束'):this.t('进度待同步'),
+      issue.nextAction?.label?this.t('下一步')+' · '+this.t(issue.nextAction.label):'',
     ].filter(Boolean)));
     if(this.detailRun){this.syncLivePanel(issue);if(this.livePanel)body.append(this.liveRoot);}else this.livePanel?.close();
     this.livePanel?.restoreFocus(focus);
@@ -878,7 +878,7 @@ class TeamCanvasController{
         feedback:()=>this.askIssueFeedback(issue)}));
     }
     body.append(this.detailSection('最近回音',[
-      issue.lastUpdate?.summary||this.t('暂无最近回音'),
+      issue.lastUpdate?.summary?this.t(issue.lastUpdate.summary):this.t('暂无最近回音'),
       issue.lastUpdate?.at?new Date(issue.lastUpdate.at).toLocaleString(BridgeI18n.locale()):'',
     ].filter(Boolean)));
     const sources=(this.lastRecords?.issues||[]).find(row=>row.issue.id===issue.id)?.bubbles||[];
@@ -899,8 +899,8 @@ class TeamCanvasController{
       const progress=this.progress(run),parts=[this.statusLabel(run)];
       if(progress)parts.push(this.t('Agent 任务')+' '+progress.completed+'/'+progress.total+' '+this.t('正常结束'));
       const owner=teamCanvasOwnerLine(run,value=>this.t(value),kind=>typeof BridgeI18n!=='undefined'?BridgeI18n.agentLabel(kind):kind);if(owner)parts.push(owner);
-      if(run.nextAction?.label)parts.push(this.t('下一步')+' · '+run.nextAction.label);
-      if(run.lastUpdate?.summary)parts.push(this.t('最近回音')+' · '+run.lastUpdate.summary);
+      if(run.nextAction?.label)parts.push(this.t('下一步')+' · '+this.t(run.nextAction.label));
+      if(run.lastUpdate?.summary)parts.push(this.t('最近回音')+' · '+this.t(run.lastUpdate.summary));
       sections.push(this.detailSection('Run · '+this.shortID(run.id),parts));
       if(this.openRun){const teamID=this.current.id;sections[0].append(this.button(this.t('打开 Run 详情'),'plain',()=>this.openRun(teamID,run.id)));}
       const evidence=teamCanvasDeliveryRows(run,value=>this.t(value));
