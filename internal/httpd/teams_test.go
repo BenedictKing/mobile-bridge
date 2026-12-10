@@ -4361,3 +4361,35 @@ func TestRunCompletedEchoDoesNotClaimPendingOutcome(t *testing.T) {
 		t.Fatalf("Run 结束回音不应断言目标结果状态: %q", got)
 	}
 }
+
+// 回音拆成模板与参数供前端本地化；summary 仍是同一模板拼出的中文整句（兼容旧客户端）。
+func TestTeamEchoSplitsTemplateAndParams(t *testing.T) {
+	teamRow := &team.Team{Members: []team.TeamMember{{ID: "dev", AgentKind: "zcode", Effort: "low"}}}
+	run := &team.Run{Tasks: []team.Task{{ID: "t1", MemberID: "dev"}}}
+	cases := []struct {
+		event    *team.Event
+		template string
+		params   map[string]string
+		summary  string
+	}{
+		{&team.Event{Type: team.EventTaskCompleted, Payload: map[string]any{"taskId": "t1"}}, "任务 {task} 已完成", map[string]string{"task": "t1"}, "任务 t1 已完成"},
+		{&team.Event{Type: team.EventTaskRunning, Payload: map[string]any{"taskId": "t1"}}, "{member} 开始执行 {task}", map[string]string{"task": "t1", "member": "ZCode · low"}, "ZCode · low 开始执行 t1"},
+		{&team.Event{Type: team.EventRunStalled, Payload: map[string]any{"reasonCode": team.StallReasonMemberRunning, "taskId": "t1"}}, "运行停滞：{stall} · {member}", map[string]string{"stall": team.StallReasonMemberRunning, "member": "ZCode · low"}, "运行停滞：成员任务长时间未回报 · ZCode · low"},
+		{&team.Event{Type: team.EventRunWaitingInput, Payload: map[string]any{"stopReason": team.StopReasonBudgetExhausted}}, "等待处理：{stopReason}", map[string]string{"stopReason": team.StopReasonBudgetExhausted}, "等待处理：" + team.DisplayStopReason(team.StopReasonBudgetExhausted)},
+		{&team.Event{Type: team.EventRunCompleted}, "本轮执行已结束", nil, "本轮执行已结束"},
+	}
+	for _, c := range cases {
+		template, params := teamEchoEvent(teamRow, run, c.event)
+		if template != c.template || !reflect.DeepEqual(params, c.params) {
+			t.Fatalf("%s: template=%q params=%v", c.event.Type, template, params)
+		}
+		if got := teamEchoEventText(teamRow, run, c.event); got != c.summary {
+			t.Fatalf("%s: summary=%q want %q", c.event.Type, got, c.summary)
+		}
+		for key := range params {
+			if !strings.Contains(template, "{"+key+"}") {
+				t.Fatalf("%s: 参数 %s 没有对应占位符", c.event.Type, key)
+			}
+		}
+	}
+}

@@ -48,3 +48,14 @@ test('server-generated goal outcome texts all have english entries',()=>{
   }
   assert.deepEqual(missing,[]);
 });
+
+test('team echo templates all have english entries',()=>{
+  // 最近回音由前端按模板本地化（teams.go teamEchoEvent）；漏登记英文的模板会在英文界面显示中文。
+  const {dictionary}=loadI18n('en');
+  const source=fs.readFileSync(path.join(__dirname,'../internal/httpd/teams.go'),'utf8');
+  const start=source.indexOf('func teamEchoEvent('),end=source.indexOf('\nfunc ',start+1);
+  assert.ok(start>0&&end>start,'未找到 teamEchoEvent');
+  const missing=[...source.slice(start,end).matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(match=>match[1])
+    .filter(text=>/[一-鿿]/.test(text)&&dictionary[text]===undefined);
+  assert.deepEqual(missing,[]);
+});

@@ -543,7 +543,7 @@ class TeamChatController{
     if(run.lastUpdate&&run.lastUpdate.summary){
       const row=this.node('div',undefined,'team-workflow-echo-row');
       const at=typeof teamTimeText==='function'?teamTimeText(run.lastUpdate.at):'';
-      row.append(this.node('span',t_safe(run.lastUpdate.summary),'team-workflow-echo-main'));
+      row.append(this.node('span',typeof teamLastUpdateText==='function'?teamLastUpdateText(run.lastUpdate):t_safe(run.lastUpdate.summary),'team-workflow-echo-main'));
       if(at)row.append(this.node('small',at,'team-workflow-echo-time'));
       echo.append(row);
     }

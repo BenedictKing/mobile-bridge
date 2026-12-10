@@ -819,3 +819,22 @@ test('agent-written text renders as markdown, falling back to source only before
   const {task}=render();
   assert.ok(classes(task).includes('pre.task-result-text'));
 });
+
+test('last update echoes localize templates and keep dynamic values',()=>{
+  const {teamLastUpdateText}=require('../web/team.js');
+  const cases=[
+    [{template:'任务 {task} 已完成',params:{task:'lead-d1-2'},summary:'任务 lead-d1-2 已完成'},'Task lead-d1-2 completed'],
+    [{template:'{member} 开始执行 {task}',params:{task:'t1',member:'ZCode · low'}},'ZCode · low started t1'],
+    [{template:'运行停滞：{stall} · {member}',params:{stall:'member_running',member:'Kimi'}},'Run stalled: '+BridgeI18n.t('成员任务长时间未回报')+' · Kimi'],
+    [{template:'等待处理：{stopReason}',params:{stopReason:'budget_exhausted'}},'Waiting for action: '+teamRunStopReasonText({stopReason:'budget_exhausted'})],
+    [{template:'状态：{status}',params:{status:'dispatching'}},'Status: '+BridgeI18n.t('执行中')],
+    [{template:'本轮执行已结束'},'Execution ended'],
+    // 旧数据只有中文整句：按整句查词条。
+    [{summary:'运行已暂停'},'Run paused'],
+  ];
+  for(const [update,want] of cases){
+    const got=teamLastUpdateText(update);
+    assert.equal(got,want);
+    assert.doesNotMatch(got,/[一-鿿]/,got);
+  }
+});

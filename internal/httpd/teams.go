@@ -3134,7 +3134,16 @@ var teamEchoEventKinds = map[string]bool{
 
 // teamEchoEventText 生成事件的用户可读摘要（≤60 字符级短句；成员名内联）。
 // 只用事件 payload 与 Run 快照派生，绝不带 prompt 全文、transcript 或凭据。
+// teamEchoEventText 是回音的中文整句（summary 字段，兼容只读 summary 的客户端）。
 func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) string {
+	template, params := teamEchoEvent(teamRow, run, event)
+	return formatTeamEcho(template, params)
+}
+
+// teamEchoEvent 把回音拆成中文模板与参数：模板是前端的翻译词条，动态内容（任务 ID、
+// 成员、原因码、停止原因、退出码、提问摘要）放在 params，前端按当前语言拼句，
+// 不再把中文整句直接显示在英文界面。占位符与参数键一一对应。
+func teamEchoEvent(teamRow *team.Team, run *team.Run, event *team.Event) (string, map[string]string) {
 	taskID, _ := event.Payload["taskId"].(string)
 	memberOf := func() string {
 		for i := range run.Tasks {
@@ -3144,67 +3153,102 @@ func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) str
 		}
 		return ""
 	}
+	task := map[string]string{"task": taskID}
 	switch event.Type {
 	case team.EventTaskPlanned:
-		return "已规划任务 " + taskID
+		return "已规划任务 {task}", task
 	case team.EventTaskDispatching:
-		return "正在派发 " + taskID + " · " + memberOf()
+		return "正在派发 {task} · {member}", map[string]string{"task": taskID, "member": memberOf()}
 	case team.EventTaskRunning:
-		return memberOf() + " 开始执行 " + taskID
+		return "{member} 开始执行 {task}", map[string]string{"task": taskID, "member": memberOf()}
 	case team.EventTaskCompleted:
-		return "任务 " + taskID + " 已完成"
+		return "任务 {task} 已完成", task
 	case team.EventTaskFailed:
-		return "任务 " + taskID + " 执行失败"
+		return "任务 {task} 执行失败", task
 	case team.EventTaskOutcomeUnknown:
-		return "任务 " + taskID + " 结果未知"
+		return "任务 {task} 结果未知", task
 	case team.EventTaskStopped:
-		return "任务 " + taskID + " 已停靠"
+		return "任务 {task} 已停靠", task
 	case team.EventTaskCacheHit:
-		return "任务 " + taskID + " 复用了上次结果"
+		return "任务 {task} 复用了上次结果", task
 	case team.EventTaskRetryScheduled:
-		return "任务 " + taskID + " 已安排重试"
+		return "任务 {task} 已安排重试", task
 	case team.EventRunStalled:
 		code, _ := event.Payload["reasonCode"].(string)
-		if text := team.StallReasonText(code); text != "" {
+		if team.StallReasonText(code) != "" {
 			if member := memberOf(); member != "" {
-				return "运行停滞：" + text + " · " + member
+				return "运行停滞：{stall} · {member}", map[string]string{"stall": code, "member": member}
 			}
-			return "运行停滞：" + text
+			return "运行停滞：{stall}", map[string]string{"stall": code}
 		}
-		return "运行停滞，等待成员回报"
+		return "运行停滞，等待成员回报", nil
 	case team.EventRunVerify:
 		if code, ok := event.Payload["exitCode"]; ok {
-			return "验证闸门完成，退出码 " + fmt.Sprint(code)
+			return "验证闸门完成，退出码 {exitCode}", map[string]string{"exitCode": fmt.Sprint(code)}
 		}
-		return "验证闸门执行中"
+		return "验证闸门执行中", nil
 	case team.EventRunWaitingInput:
 		if reason, ok := event.Payload["stopReason"].(string); ok && reason != "" {
-			return "等待处理：" + team.DisplayStopReason(reason)
+			return "等待处理：{stopReason}", map[string]string{"stopReason": reason}
 		}
-		return "运行等待处理"
+		return "运行等待处理", nil
 	case team.EventQuestionOpened:
 		if summary, ok := event.Payload["summary"].(string); ok && summary != "" {
-			return "成员提问：" + truncateSubText(summary, 40)
+			return "成员提问：{question}", map[string]string{"question": truncateSubText(summary, 40)}
 		}
-		return "成员提出了问题"
+		return "成员提出了问题", nil
 	case team.EventRunCreated:
-		return "Run 已创建，开始受理"
+		return "Run 已创建，开始受理", nil
 	case team.EventRunCompleted:
 		// 只陈述执行结束：目标是否达成由「下一步」（goalNextAction）按当前评估给出，
 		// 回音再写「待核对」会与已确认的结果互相矛盾。
-		return "本轮执行已结束"
+		return "本轮执行已结束", nil
 	case team.EventRunFailed:
-		return "运行失败"
+		return "运行失败", nil
 	case team.EventRunCancelled:
-		return "运行已取消"
+		return "运行已取消", nil
 	case team.EventRunOutcomeUnknown:
-		return "运行结束，有任务结果待核查"
+		return "运行结束，有任务结果待核查", nil
 	case team.EventRunPaused:
-		return "运行已暂停"
+		return "运行已暂停", nil
 	case team.EventWorkspaceLost:
-		return "任务工作区丢失，需人工处理"
+		return "任务工作区丢失，需人工处理", nil
 	}
-	return event.Type
+	return event.Type, nil
+}
+
+// formatTeamEcho 按中文口径填入参数：原因码与停止原因换成中文显示词，其余原样。
+func formatTeamEcho(template string, params map[string]string) string {
+	for key, value := range params {
+		switch key {
+		case "stall":
+			value = team.StallReasonText(value)
+		case "stopReason":
+			value = team.DisplayStopReason(value)
+		case "status":
+			value = teamRunStatusLabelText(value)
+		}
+		template = strings.ReplaceAll(template, "{"+key+"}", value)
+	}
+	return template
+}
+
+// setTeamEcho 写入回音的三种形态：summary（中文整句）、template 与 params（前端本地化）。
+func setTeamEcho(update *jsoncompat.Object, template string, params map[string]string) {
+	update.Set("summary", formatTeamEcho(template, params))
+	update.Set("template", template)
+	if len(params) > 0 {
+		object := jsoncompat.NewObject()
+		keys := make([]string, 0, len(params))
+		for key := range params {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			object.Set(key, params[key])
+		}
+		update.Set("params", object)
+	}
 }
 
 // teamRunLastUpdate 是「最近回音」投影：从事件缓冲的尾部找最近一条有意义
@@ -3222,7 +3266,8 @@ func teamRunLastUpdate(teamRow *team.Team, run *team.Run, feed *team.EventFeed) 
 			update := jsoncompat.NewObject()
 			update.Set("kind", event.Type)
 			update.Set("at", event.CreatedAt.Format(time.RFC3339Nano))
-			update.Set("summary", teamEchoEventText(teamRow, run, event))
+			template, params := teamEchoEvent(teamRow, run, event)
+			setTeamEcho(update, template, params)
 			if taskID, _ := event.Payload["taskId"].(string); taskID != "" {
 				update.Set("taskId", taskID)
 			}
@@ -3232,7 +3277,7 @@ func teamRunLastUpdate(teamRow *team.Team, run *team.Run, feed *team.EventFeed) 
 	update := jsoncompat.NewObject()
 	update.Set("kind", "status")
 	update.Set("at", run.UpdatedAt.Format(time.RFC3339Nano))
-	update.Set("summary", "状态："+teamRunStatusLabelText(run.Status))
+	setTeamEcho(update, "状态：{status}", map[string]string{"status": run.Status})
 	return update
 }
 

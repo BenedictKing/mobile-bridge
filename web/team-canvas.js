@@ -734,7 +734,7 @@ class TeamCanvasController{
     const owner=teamCanvasOwnerLine(issue,value=>this.t(value),kind=>typeof BridgeI18n!=='undefined'?BridgeI18n.agentLabel(kind):kind);
     const meta=this.node('div',undefined,'team-canvas-issue-meta');
     if(owner)meta.append(this.node('span',owner,'team-canvas-owner'));
-    if(issue.lastUpdate?.summary)meta.append(this.node('span',this.t('最近回音')+' · '+this.t(issue.lastUpdate.summary),'team-canvas-recent-update'));
+    if(issue.lastUpdate?.summary)meta.append(this.node('span',this.t('最近回音')+' · '+this.echo(issue.lastUpdate),'team-canvas-recent-update'));
     if(issue.nextAction?.label)meta.append(this.node('span',this.t('下一步')+' · '+this.t(issue.nextAction.label),'team-canvas-next-action'));
     button.append(meta,this.node('span',this.t('查看事项详情')+' ↗','team-canvas-open-hint'));
     button.setAttribute('aria-label',this.shortID(issue.id)+' '+(issue.title||'')+' · '+this.statusLabel(issue)+' · '+this.t('查看事项详情'));
@@ -878,7 +878,7 @@ class TeamCanvasController{
         feedback:()=>this.askIssueFeedback(issue)}));
     }
     body.append(this.detailSection('最近回音',[
-      issue.lastUpdate?.summary?this.t(issue.lastUpdate.summary):this.t('暂无最近回音'),
+      issue.lastUpdate?.summary?this.echo(issue.lastUpdate):this.t('暂无最近回音'),
       issue.lastUpdate?.at?new Date(issue.lastUpdate.at).toLocaleString(BridgeI18n.locale()):'',
     ].filter(Boolean)));
     const sources=(this.lastRecords?.issues||[]).find(row=>row.issue.id===issue.id)?.bubbles||[];
@@ -900,7 +900,7 @@ class TeamCanvasController{
       if(progress)parts.push(this.t('Agent 任务')+' '+progress.completed+'/'+progress.total+' '+this.t('正常结束'));
       const owner=teamCanvasOwnerLine(run,value=>this.t(value),kind=>typeof BridgeI18n!=='undefined'?BridgeI18n.agentLabel(kind):kind);if(owner)parts.push(owner);
       if(run.nextAction?.label)parts.push(this.t('下一步')+' · '+this.t(run.nextAction.label));
-      if(run.lastUpdate?.summary)parts.push(this.t('最近回音')+' · '+this.t(run.lastUpdate.summary));
+      if(run.lastUpdate?.summary)parts.push(this.t('最近回音')+' · '+this.echo(run.lastUpdate));
       sections.push(this.detailSection('Run · '+this.shortID(run.id),parts));
       if(this.openRun){const teamID=this.current.id;sections[0].append(this.button(this.t('打开 Run 详情'),'plain',()=>this.openRun(teamID,run.id)));}
       const evidence=teamCanvasDeliveryRows(run,value=>this.t(value));
@@ -962,6 +962,8 @@ class TeamCanvasController{
       button.textContent=this.t(this.detailIssue&&this.activeRuns(this.detailIssue).length?'取消 Run 并删除':'删除事项与对话');
     }
   }
+  // 最近回音按模板本地化（team.js teamLastUpdateText）；单独加载画布时退回整句翻译。
+  echo(update){return typeof teamLastUpdateText==='function'?teamLastUpdateText(update):this.t(update?.summary||'');}
   detailSection(title,rows){
     const section=this.node('section',undefined,'team-canvas-detail-section');section.append(this.node('h3',this.t(title)));
     for(const row of rows)section.append(this.node('p',row));return section;
