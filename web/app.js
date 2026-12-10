@@ -782,6 +782,8 @@ async function openChat(id,host="local",teamId="",refresh=false){
   catch(error){if(request===openChatRequest)lazyFailed('团队画布加载失败，请重新打开团队聊天重试：',error);return false;}
   if(request!==openChatRequest)return false;
   if(teamDashboardPage&&!teamDashboardPage.hidden)hideTeamDashboard({fromRoute:true});
+  // 主控会话无论从哪一行、哪条深链进入都显示团队聊天，下方写 hash 时统一用 #team=
+  // （URL 只由右侧内容决定，docs/navigation-states.md N3）。
   currentTeam=nextTeam;
   syncChatRunSource(id,host);
   $('app').classList.remove('team-open');
@@ -792,7 +794,7 @@ async function openChat(id,host="local",teamId="",refresh=false){
 // 收起 Run 页（停订阅、隐藏区块），否则两块 height:100% 的 section 叠层破版
 // 且 Run 页在后台继续轮询。
 if(typeof teamRunScreen!=='undefined'&&teamRunScreen)teamRunScreen.close();$('team-run').hidden=true;openRunRoute='';syncWorkspaceNavigation();
-messageActions.dialog.close();saveDraft();rememberChatPosition();closeSkillSuggestions();chatTimeline?.dispose();currentId=id;currentHost=host;state=null;renderAPKDownload([]);syncDocumentTitle();workModes.open(chatKey(id,host));const draft=loadComposerDraft(id,host);if(draft&&['default','plan','goal'].includes(draft.workMode))workModes.selection=draft.workMode;attachments.open(chatKey(id,host));catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();$('permission-dialog').close();permissionState={supported:false,options:[],current:null};renderPermissionState();$('rename-dialog').close();$('chat-details-dialog').close();compactMethod='';renderCompactState();$('notify-button').disabled=true;renderNotificationState();try{selectedSkills=new Set(draft?draft.skills:JSON.parse(sessionStorage.getItem('skills:'+chatKey(id,host))||'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('message').value=draft?.text||'';if(draft)requestAnimationFrame(()=>{if(currentId===id&&currentHost===host)$('message').setSelectionRange(draft.selectionStart,draft.selectionEnd);});$('send-error').textContent='';$('chat-title').textContent=currentTeam?currentTeam.name:t('正在连接…');setChatStatus('连接中');$('chat-meta').textContent='';$('chat-context').textContent='';$('chat-context').removeAttribute('title');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');syncSendButton();showDetailRoute('#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.teamId?currentTeam?.id===n.dataset.teamId:n.dataset.id===id&&n.dataset.host===host));const timeline=chatTimeline=new ChatTimeline({url:action=>sessionUrl(id,action,host),request:api,initialTurnId:chatRunSource(id,host)?.turnId,renderMeta:renderState,renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>sessionUrl(id,'files/'+file.id,host),{fullText}),onAction:(action,row,timeline)=>{const pendingKey='fork-edit:'+host+'|'+id;let pending;try{pending=JSON.parse(sessionStorage.getItem(pendingKey));}catch{}if(pending&&pending.sourceTurnId===row.turnId&&action==='edit'){sessionStorage.setItem('message-edit:'+timeline.url('message-action')+':'+row.key,pending.text);sessionStorage.removeItem(pendingKey);}return messageActions.open(action,row,timeline);},status:(text,error)=>{
+messageActions.dialog.close();saveDraft();rememberChatPosition();closeSkillSuggestions();chatTimeline?.dispose();currentId=id;currentHost=host;state=null;renderAPKDownload([]);syncDocumentTitle();workModes.open(chatKey(id,host));const draft=loadComposerDraft(id,host);if(draft&&['default','plan','goal'].includes(draft.workMode))workModes.selection=draft.workMode;attachments.open(chatKey(id,host));catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();$('permission-dialog').close();permissionState={supported:false,options:[],current:null};renderPermissionState();$('rename-dialog').close();$('chat-details-dialog').close();compactMethod='';renderCompactState();$('notify-button').disabled=true;renderNotificationState();try{selectedSkills=new Set(draft?draft.skills:JSON.parse(sessionStorage.getItem('skills:'+chatKey(id,host))||'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('message').value=draft?.text||'';if(draft)requestAnimationFrame(()=>{if(currentId===id&&currentHost===host)$('message').setSelectionRange(draft.selectionStart,draft.selectionEnd);});$('send-error').textContent='';$('chat-title').textContent=currentTeam?currentTeam.name:t('正在连接…');setChatStatus('连接中');$('chat-meta').textContent='';$('chat-context').textContent='';$('chat-context').removeAttribute('title');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');syncSendButton();showDetailRoute(currentTeam?'#team='+encodeURIComponent(currentTeam.id):'#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.teamId?currentTeam?.id===n.dataset.teamId:n.dataset.id===id&&n.dataset.host===host));const timeline=chatTimeline=new ChatTimeline({url:action=>sessionUrl(id,action,host),request:api,initialTurnId:chatRunSource(id,host)?.turnId,renderMeta:renderState,renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>sessionUrl(id,'files/'+file.id,host),{fullText}),onAction:(action,row,timeline)=>{const pendingKey='fork-edit:'+host+'|'+id;let pending;try{pending=JSON.parse(sessionStorage.getItem(pendingKey));}catch{}if(pending&&pending.sourceTurnId===row.turnId&&action==='edit'){sessionStorage.setItem('message-edit:'+timeline.url('message-action')+':'+row.key,pending.text);sessionStorage.removeItem(pendingKey);}return messageActions.open(action,row,timeline);},status:(text,error)=>{
   if(text==='unauthorized'){showLogin();return;}
   if(error?.code==='stale_empty_chat'){recreateStaleChat(id,host,error.body);return;}
   if(request!==openChatRequest||currentId!==id||currentHost!==host)return;
@@ -2623,10 +2625,8 @@ async function openTeamChat(team){
   const fromDashboard=!!teamDashboardPage&&!teamDashboardPage.hidden;
   if(fromDashboard){hideTeamDashboard({fromRoute:true});teamDashboardNavigation=true;teamRunReturnsToDashboard=false;}
   $('teams-dialog').close();
-  if((await openChat(team.leadSessionId,'local',team.id))===false)return;
-  // 团队会话复用 Lead 会话：openChat 已按列表→详情压过栈，这里只把 hash 换成
-  // #team=，转发/通知落 URL 时能还原成团队视图。
-  showDetailRoute('#team='+encodeURIComponent(team.id));
+  // 团队会话复用 Lead 会话：openChat 按 chatRoute 写 #team=，并负责列表→详情压栈。
+  await openChat(team.leadSessionId,'local',team.id);
 }
 function syncTeamComposer(){
   const enabled=!!currentTeam;
@@ -2782,7 +2782,7 @@ function renderTeamSidebarTeams(teams=teamChat?.teams||[]){
 }
 function renderTeamDashboardSummary(panel=teamsPanel){
   if(!panel||!teamDashboardSummary)return;
-  const stats=panel.runStats();
+  const stats=panel.runStats('records');
   const parts=[stats.teams+' '+t('团队'),stats.active+' '+t('运行中'),stats.attention+' '+t('需处理')];
   if(panel.lastSynced)parts.push(t('同步于')+' '+panel.lastSynced);
   teamDashboardSummary.textContent=parts.join(' · ');
@@ -2799,7 +2799,8 @@ function openTeamDashboard({fromRoute=false}={}){
   teamDashboardPage.hidden=false;
   $('welcome').hidden=true;$('chat').hidden=true;$('team-run').hidden=true;
   $('app').classList.remove('chat-open');$('app').classList.add('team-open');
-  showSidebarView('teams');
+  // 深链 #teams、「管理团队」等入口不改写侧栏 Tab（N1），只刷新高亮。
+  syncWorkspaceNavigation();
   renderTeamDashboardSummary();
   if(wasHidden){teamRunScreen?.close();$('team-run').hidden=true;openRunRoute='';teamsPanel?.refreshAll();teamsPanel?.startPolling();}
 }
