@@ -347,3 +347,17 @@ test('explicit steer sends to a live Codex turn and keeps a disconnected draft',
   assert.equal(calls[0].body.mode,'steer');
   assert.ok(!calls[0].body.workMode);
 });
+
+test('outcome_unknown Goal names when it lost track, what to check and which button fits each answer',()=>{
+  const {modes,root}=setup();
+  modes.render({...modes.view,goal:{...modes.view.goal,status:'outcome_unknown',stopReason:'dispatch outcome unknown',updatedAt:'2026-12-10T01:02:03Z'}},'send',false);
+  const texts=[];
+  const walk=node=>{if(node.textContent)texts.push(node.textContent);(node.children||[]).forEach(walk);};
+  walk(root);
+  const all=texts.join('\n');
+  assert.match(all,/提示已发出但未确认送达/,'固定停止原因要换成可读文案，不能直出英文码');
+  assert.doesNotMatch(all,/dispatch outcome unknown/);
+  assert.match(all,/失联时间：.+ · 网关不会自动重发。/);
+  assert.match(all,/核实方法：/);
+  assert.match(all,/已核实，进入复核.+人工继续一轮/);
+});

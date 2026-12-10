@@ -1,5 +1,28 @@
 'use strict';
 
+// 网关托管 Goal 的固定停止原因（internal/acpgoal/store.go）：账本存的是英文码，
+// 显示前映射为可翻译的源文案；其余（评估给出的自由文本）原样显示。
+const GATEWAY_GOAL_STOP_REASONS={
+  'gateway restarted during prompt dispatch':'派发过程中网关重启，无法确认提示是否送达',
+  'dispatch outcome unknown':'提示已发出但未确认送达',
+  'gateway restarted; verify agent turn':'网关重启，请核对 Agent 回合',
+  'gateway restarted during Goal assessment':'网关在目标评估中重启',
+  'auto step limit reached':'已用完自动轮数',
+  'dispatch outcome requires reconciliation':'派发结果需要核对'
+};
+// 结果未知时的核实指引：给出失联时刻、该看什么、两种结论分别点哪里。
+// 托管 Goal 的提示直接写入 ACP 会话、不经聊天提交账本，网关无法替用户对账，
+// 也不能按历史正文认领回合，所以只能把证据位置交代清楚。
+function goalUnknownGuide(goal,node){
+  const t=value=>typeof BridgeI18n!=='undefined'?BridgeI18n.t(value):value;
+  const at=Date.parse(goal.updatedAt||'');
+  const when=Number.isFinite(at)?new Date(at).toLocaleString(typeof BridgeI18n!=='undefined'?BridgeI18n.locale():undefined):'';
+  return [
+    node('p',(when?t('失联时间：')+when+' · ':'')+t('网关不会自动重发。'),'muted'),
+    node('p',t('核实方法：在聊天里查看这之后有没有发出目标提示的用户消息和对应的助手回复。'),'muted'),
+    node('p',t('有回复：已送达，点「已核实，进入复核」评估结果。没有：未送达，进入复核后用「人工继续一轮」重新发送。'),'muted')
+  ];
+}
 class WorkModes {
   constructor({select,control,goalRoot,goalToggle,storage=sessionStorage,onChange,onCancel,onStatus,onEdit,onContinue,onComplete,onReview,newId=()=>crypto.randomUUID()}) {
     this.select=select;this.control=control;this.items=[...control.querySelectorAll('[data-work-mode]')];this.goalRoot=goalRoot;this.goalToggle=goalToggle;this.storage=storage;this.onChange=onChange;this.onCancel=onCancel;this.onStatus=onStatus;this.onEdit=onEdit;this.onContinue=onContinue;this.onComplete=onComplete;this.onReview=onReview;this.newId=newId;this.sending=false;this.editing=false;this.editText="";
@@ -81,8 +104,8 @@ class WorkModes {
       goalDetails.append(node('p',goal.objective,'goal-objective'));
       if(goal.provider==='gateway'){
         goalDetails.append(node('p',t('剩余自动轮数：')+Math.max(0,goal.autoStepsLimit-goal.autoStepsUsed),'muted'));
-        if(goal.stopReason)goalDetails.append(node('p',goal.stopReason,'muted'));
-        if(goal.status==='outcome_unknown')goalDetails.append(node('p',t('请核实上一轮是否已送达；网关不会自动重发。'),'muted'));
+        if(goal.stopReason)goalDetails.append(node('p',t(GATEWAY_GOAL_STOP_REASONS[goal.stopReason]||goal.stopReason),'muted'));
+        if(goal.status==='outcome_unknown')goalDetails.append(...goalUnknownGuide(goal,node));
         goalDetails.append(node('p',t('目标和最近输出摘要会发送给已配置的 Jev 服务。'),'muted'));
       }
       if(Number.isFinite(goal.tokensUsed))goalDetails.append(node('p',t('已用 Token：')+goal.tokensUsed.toLocaleString()+(Number.isFinite(goal.tokenBudget)?' / '+goal.tokenBudget.toLocaleString():''),'muted'));

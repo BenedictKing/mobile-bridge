@@ -49,6 +49,11 @@ func gatewayGoalView(goal acpgoal.Goal) *jsoncompat.Object {
 	value.Set("autoStepsLimit", jsoncompat.Num(goal.AutoStepsLimit))
 	value.Set("stopReason", goal.StopReason)
 	value.Set("pendingControl", goal.PendingControl)
+	// updatedAt 是最近一次状态变更时间；结果未知时就是派发结果失联的时刻，
+	// 前端据此告诉用户去聊天里核对哪个时间点之后的回合。
+	if !goal.UpdatedAt.IsZero() {
+		value.Set("updatedAt", goal.UpdatedAt.UTC().Format(time.RFC3339))
+	}
 	return value
 }
 
