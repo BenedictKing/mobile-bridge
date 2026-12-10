@@ -812,3 +812,21 @@ func TestGoalWorkflowCappedRoundKeepsActionsVisible(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanningBriefingExplainsWorkflowSessions 规划说明要讲清会话分配：同一成员在同一
+// workflow 里的任务共用一个会话、逐个执行，需要并行的独立任务要各建 workflow。实测曾有
+// Lead 把三个「并行」只读调研放进同一 workflow，结果串行执行，还对用户说成并行。
+func TestPlanningBriefingExplainsWorkflowSessions(t *testing.T) {
+	run := &Run{ID: "run", AutoPlan: true, Goal: "逐文件调研", Planning: &GoalPlanningState{Criteria: goalTestPlan().Criteria, Workflows: goalTestPlan().Workflows, MaxIterations: 3}}
+	lead := &Task{ID: "lead", MemberID: "lead", ExecutionContext: ExecutionContextLeadControl}
+	got := goalPlanningBriefing(testTeam(), run, lead)
+	for _, want := range []string{"同一成员在同一 workflow 里的任务共用一个会话、只能逐个执行", "各建一个 workflow", "不要把同一 workflow 的任务说成并行"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("规划说明缺少「%s」:\n%s", want, got)
+		}
+	}
+	// 说明必须与实际分配一致：同成员同 workflow 共用线程，不同 workflow 分开。
+	if workflowThreadID("run", "dev", "a") != workflowThreadID("run", "dev", "a") || workflowThreadID("run", "dev", "a") == workflowThreadID("run", "dev", "b") {
+		t.Fatal("执行线程应按成员 + workflow 分配")
+	}
+}
