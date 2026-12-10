@@ -61,13 +61,50 @@ test('messages without envelopes render as before',()=>{
   assert.match(text(node),/<team-actions> 字样/);
 });
 
+// 预览卡上「展开/收起」与「下载」是两个互不包含的点击区：标题行不带链接，点了只切换
+// 预览；「下载」带 download 属性，和其他文件一样下载，而不是在新标签打开页面。
+function assertPreviewCard(card,url,name){
+  const [details]=tagged(card,'details'),[summary]=tagged(card,'summary');
+  assert.ok(details&&summary,'the card is a disclosure');
+  assert.equal(tagged(summary,'a').length,0,'tapping the title row only toggles the preview');
+  const links=tagged(card,'a');
+  assert.equal(links.length,1);
+  assert.equal(links[0].className,'artifact-download');
+  assert.equal(links[0].href,url);assert.equal(links[0].download,name);assert.equal(links[0].textContent,'下载');
+  assert.ok(!details.children.includes(links[0]),'the download link stays visible while the preview is collapsed');
+  assert.doesNotMatch(text(card),/在新标签打开/);
+  const [frame]=tagged(card,'iframe');
+  assert.equal(frame.attributes.sandbox,'allow-scripts');
+  assert.equal(frame.src,undefined,'the sandboxed frame loads nothing before it is expanded');
+  details.open=true;details.ontoggle();
+  assert.equal(frame.src,url,'expanding loads the artifact');
+  details.ontoggle();
+  assert.equal(frame.src,url,'a later toggle event does not reload the frame');
+}
+
 test('Codex visualize directives render their HTML artifact preview',()=>{
   const path='/tmp/chart.html';
   const directive='\uE200visualize\uE202'+JSON.stringify({path,mode:'wide'})+'\uE201';
   const node=render('前文\n'+directive+'\n后文',[{id:'file-1',reference:path,name:'chart.html'}]);
-  assert.equal(find(node,'artifact-preview').length,1);
-  assert.match(text(node),/chart\.html/);
+  const [card]=find(node,'artifact-preview');
+  assert.ok(card);
+  assert.match(text(card),/chart\.html/);
+  assertPreviewCard(card,'/files/file-1','chart.html');
   assert.doesNotMatch(text(node),/visualize/);
+});
+
+test('markdown links and images to HTML artifacts download like other files',()=>{
+  // 工作目录里的页面引用同目录的样式和脚本，单个文件取到时预览不出完整效果：
+  // 正文里的 .html 链接、图片写法和文件引用都按普通文件下载，不长出预览卡。
+  const page={id:'page-1',reference:'/repo/web/index.html',name:'index.html'},readme={id:'readme-1',reference:'/repo/README.md',name:'README.md'};
+  const files=[page,readme,{id:'shot-1',reference:'/repo/shot.png',name:'shot.png',image:'image/png'}];
+  const node=render('- 前端：[web/index.html](/repo/web/index.html) · [README](/repo/README.md)\n\n![页面](/repo/web/index.html)\n\n![示意图](/repo/shot.png)',files);
+  assert.equal(find(node,'artifact-preview').length,0);
+  assert.deepEqual(tagged(node,'a').map(link=>[text(link),link.download]),[['web/index.html','index.html'],['README','README.md'],['页面','index.html'],['',undefined]]);
+  assert.equal(tagged(node,'img').length,1,'images still render in place');
+  const cited=render('改了 :codex-file-citation{path="/repo/web/index.html"}',[page]);
+  assert.equal(find(cited,'artifact-preview').length,0);
+  assert.equal(tagged(cited,'a')[0].download,'index.html');
 });
 
 test('visualize directives inside code blocks stay literal',()=>{
@@ -161,6 +198,7 @@ test('Codex inline visualization directives render the thread visualization prev
   const node=render('Before\n::codex-inline-vis{file="chart.html"}\nAfter\n\n:::codex-inline-vis{file="missing.html"}\n\n::codex-inline-vis{file="chart.html"} trailing\n\n```\n::codex-inline-vis{file="chart.html"}\n```',[chart]);
   assert.equal(find(node,'artifact-preview').length,1,'found by file name although the entry was registered by absolute path');
   assert.match(text(find(node,'artifact-preview')[0]),/chart\.html/);
+  assertPreviewCard(find(node,'artifact-preview')[0],'/files/v1','chart.html');
   assert.equal(find(node,'visualization-unavailable').length,1);
   const visible=without(node,'artifact-preview','visualization-unavailable');
   assert.equal(visible,'BeforeAfter::codex-inline-vis{file="chart.html"} trailing复制代码::codex-inline-vis{file="chart.html"}\n','trailing text and fenced examples stay literal');

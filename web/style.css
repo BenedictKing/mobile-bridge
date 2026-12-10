@@ -164,7 +164,6 @@
 .apk-download-copy{min-width:0}.apk-download-copy strong{display:block;font-size:13px}.apk-download-copy small{display:block;margin-top:3px;color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:720px){.apk-download{margin:8px 16px 0}}
 
-/* HTML 工件内联预览：默认折叠，展开时才加载 iframe src；跟随两套主题变量 */
 .code-comments{margin:12px 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
 .code-comments>summary{padding:10px 14px;font-weight:600;cursor:pointer}
 .code-comment{border-top:1px solid var(--line)}
@@ -181,9 +180,11 @@ a.file-citation{color:inherit}
 .git-receipt code{white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
 .code-comment-location{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .code-comment-body{padding:0 14px 10px;overflow-wrap:anywhere}
-.artifact-preview{margin:12px 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
-.artifact-preview>summary{cursor:pointer;padding:9px 12px;font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
-.artifact-preview>summary a{color:var(--green);text-decoration:underline}
+/* 可视化预览卡：默认折叠，展开时才加载 iframe src；跟随两套主题变量。
+   「下载」是 details 的兄弟节点，绝对定位在标题行右侧：折叠时也可见，点击不展开。 */
+.artifact-preview{position:relative;margin:12px 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
+.artifact-preview>details>summary{cursor:pointer;padding:9px calc(36px + 5em) 9px 12px;font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.artifact-preview>.artifact-download{position:absolute;top:0;right:0;padding:9px 12px;font-size:12px;line-height:1.6;background:var(--surface);color:var(--green);text-decoration:underline}
 .artifact-frame{display:block;width:100%;height:60vh;border:0;border-top:1px solid var(--line);background:var(--raised)}
 
 /* 图片 lightbox：全屏查看，双指/滚轮缩放、拖动平移、双击切换，点背景或 Esc 关闭 */

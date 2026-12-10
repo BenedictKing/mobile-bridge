@@ -1632,6 +1632,7 @@ const en={
   "开启后，手机发送的消息会附带一条约定，请 Agent 在回复末尾用 Markdown 链接列出产出或修改的文件路径，便于手机端预览和下载。仅对 ACP agents 生效。": "When on, messages sent from the phone ask the agent to link produced or modified files at the end of its reply for preview and download. Only applies to ACP agents.",
   "下载最新 APK": "Download latest APK",
   "预览": "Preview",
+  "下载": "Download",
   "在新标签打开": "Open in new tab",
   "在新标签打开图片": "Open image in a new tab",
   "关闭图片预览": "Close image preview",

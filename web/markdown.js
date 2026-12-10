@@ -413,17 +413,20 @@
       else if (!remote) element.title = path;
       parent.append(element);
     }
-    // Collapsed in-chat preview for .html/.htm artifacts: a sandboxed iframe
-    // that only fetches its src when expanded, plus a keep-new-tab link.
+    // 可视化预览卡。「预览 文件名」是 <details> 的标题行，只负责展开/收起沙箱
+    // iframe（展开时才加载 src）；「下载」放在 details 之外、绝对定位在标题行右侧，
+    // 折叠时也可见，点击只下载，不会连带展开。同一张卡上两个点击区互不重叠。
     function htmlPreview(file, url) {
       const name = file.name || file.reference;
+      const card = document.createElement('div');
+      card.className = 'artifact-preview';
+      const download = link(url, null);
+      download.className = 'artifact-download';
+      download.textContent = t('下载');
+      download.download = name;
       const details = document.createElement('details');
-      details.className = 'artifact-preview';
       const summary = document.createElement('summary');
-      summary.append(t('预览') + ' ' + name + ' · ');
-      const opener = link(url, null);
-      opener.textContent = t('在新标签打开');
-      summary.append(opener);
+      summary.textContent = t('预览') + ' ' + name;
       const frame = document.createElement('iframe');
       frame.className = 'artifact-frame';
       frame.title = name;
@@ -432,7 +435,8 @@
       frame.setAttribute('referrerpolicy', 'no-referrer');
       details.ontoggle = () => { if (details.open && !frame.src) frame.src = url; };
       details.append(summary, frame);
-      return details;
+      card.append(download, details);
+      return card;
     }
     let codeIndex=0;
     // plain：只取文字与行内格式，不生成链接（后续操作按钮里不能再嵌链接）。
@@ -504,9 +508,7 @@
         } else if (token.type === 'image') {
           const destination = target(token.attrGet('src') || '');
           const label = token.content || destination?.file?.name || '图片';
-          if (destination?.file && htmlArtifact(destination.file)) {
-            parent.append(htmlPreview(destination.file, destination.url));
-          } else if (destination?.file?.image) {
+          if (destination?.file?.image) {
             // The lightbox opens the image in place; the anchor keeps the
             // full-size new-tab entry for long-press / modifier clicks.
             const imageUrl = BridgeConnection.url(destination.url);
@@ -523,16 +525,14 @@
           } else if (destination) {
             // Remote images remain links instead of making background requests.
             const anchor = link(destination.url, token.attrGet('title'));
+            // 本地 HTML 与其他文件引用一样下载：页面依赖同目录的样式和脚本，
+            // 单个文件取到时无法完整呈现，不做页内预览。
+            if (htmlArtifact(destination.file)) anchor.download = destination.file.name || '';
             anchor.textContent = label;
             parent.append(anchor);
           } else parent.append(document.createTextNode(label));
         } else if (token.nesting === -1) {
-          const closed = parents.pop();
-          // An inline link to an HTML artifact gains its preview right after
-          // the anchor (the anchor is the parent's last child here).
-          if (closed?.dataset?.artifactPreview && closed.parentNode) {
-            closed.parentNode.append(htmlPreview(closed.previewFile, closed.previewUrl));
-          }
+          parents.pop();
         } else {
           let element;
           if (token.type === 'link_open') {
@@ -542,12 +542,8 @@
             if (thread) {
               if (!options.threadUrl) { element = document.createElement('span'); element.title = reference; }
               else { element = document.createElement('a'); element.href = options.threadUrl(thread); }
-            } else if (destination?.file && htmlArtifact(destination.file)) {
-              element = link(destination.url, token.attrGet('title'));
-              element.dataset.artifactPreview = '1';
-              element.previewFile = destination.file;
-              element.previewUrl = destination.url;
             } else {
+              // 本地文件（含 .html/.htm）一律按下载链接展示，不做页内预览。
               element = destination ? link(destination.url, token.attrGet('title')) : document.createElement('span');
               if (destination?.file) element.download = destination.file.name || '';
             }
