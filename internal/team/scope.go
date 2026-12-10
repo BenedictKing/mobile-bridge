@@ -100,6 +100,45 @@ func TaskScopeBriefing(task *Task) string {
 	return builder.String()
 }
 
+// ForbiddenPathHits 返回任务实际编辑过、却落在禁改范围内的仓库相对路径
+// （TouchedPaths 来自编辑工具活动，见 reducer.go mineActivitySummaries）。
+// 三要素只是协作声明、不做文件系统隔离；这里补上事后核对，让越界写入
+// 进入交付事实与任务卡，而不是只靠后续审查碰运气发现。禁改项按路径或
+// 目录前缀匹配（"internal/x" 命中 "internal/x/a.go"），不支持通配符。
+func ForbiddenPathHits(task *Task) []string {
+	if task == nil || len(task.ForbiddenPaths) == 0 || task.ResultDetail == nil || len(task.ResultDetail.TouchedPaths) == 0 {
+		return nil
+	}
+	var hits []string
+	for _, touched := range task.ResultDetail.TouchedPaths {
+		touched = cleanScopePath(touched)
+		for _, forbidden := range task.ForbiddenPaths {
+			forbidden = cleanScopePath(forbidden)
+			if forbidden == "" || forbidden == "." {
+				continue
+			}
+			if touched == forbidden || strings.HasPrefix(touched, forbidden+"/") {
+				hits = append(hits, touched)
+				break
+			}
+		}
+	}
+	return hits
+}
+
+func cleanScopePath(path string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(path), "./"), "/")
+}
+
+// forbiddenWriteNote 是越界写入的交付提示；未命中返回空串。
+func forbiddenWriteNote(task *Task) string {
+	hits := ForbiddenPathHits(task)
+	if len(hits) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("注意：任务 %s 改动了禁改范围内的文件（%s），需核实这些改动是否应保留。", task.ID, truncateRunes(strings.Join(hits, "、"), 300))
+}
+
 // addTaskScopePayload 把三要素写入任务创建事实（journal 重建依赖它）。
 func addTaskScopePayload(payload map[string]any, task *Task) {
 	if task == nil {

@@ -57,19 +57,48 @@ func IsAdvisorTask(team *Team, task *Task) bool {
 	return team.memberRole(task.MemberID) == RoleAdvisor
 }
 
-// BuildMemberBriefing 返回顾问任务的只读协议与用户原话；其他任务返回空串——
-// 普通成员（含广播与显式计划）的任务原文须原样送达，提问约定由 Lead 写进 task。
-// 内容只依赖 Run 快照，保证派发文本与 inputHash 确定。
+// BuildMemberBriefing 返回成员任务的交付约定：顾问任务带只读协议、固定返回
+// 格式与用户原话；普通执行任务带一段交付格式说明（任务原文仍原样送达，
+// 任务自带格式要求时以任务为准）。Lead、汇总、评审、修复、侦察与 Swarm
+// 任务各有自己的协议，返回空串。内容只依赖 Run 快照，保证派发文本与
+// inputHash 确定。
+//
+// 固定交付格式的动机：成员结果会作为依赖上下文进入下游与汇总，自由长文在
+// MaxContextChars 预算里被截断（2026-12-09 真实 Run 的 12 路扇入）；先写结论、
+// 细节留在会话里，再标明「查过 / 推测」，主控汇总时才分得清可信程度。
 func BuildMemberBriefing(team *Team, run *Run, task *Task) string {
 	if IsAdvisorTask(team, task) {
 		briefing := "[Team advisor]\n你是本团队的方案顾问，本任务只提供独立方案或意见，不要修改文件，也不要执行会改变状态的命令。" +
-			"请基于下方用户原话独立判断，不要只附和任务描述里的既有思路；结论写清推荐方案、理由、主要风险与备选。" + memberQuestionRule + "\n"
+			"请基于下方用户原话独立判断，不要只附和任务描述里的既有思路。" + memberQuestionRule +
+			"把完整意见写在最后一条回复里，按下面各项写，没有内容写「无」：结论（三五句）；建议（逐条编号，每条写做什么、依据与代价，" +
+			"依据写代码位置或核对到的事实并标明「查过」或「推测」）；风险；需要用户拍板的（问题、可选做法、推荐哪个）；没查到的。\n"
 		if run != nil {
 			briefing += "[User original]\n" + truncateRunes(RunGoalScopeText(run), advisorOriginalLimit) + "\n"
 		}
 		return briefing
 	}
+	if isPlainMemberTask(team, run, task) {
+		return memberDeliveryBriefing
+	}
 	return ""
+}
+
+// memberDeliveryBriefing 是普通执行任务的交付格式说明。
+const memberDeliveryBriefing = "[Team member]\n完成后把交付写在最后一条回复里：这一条会作为结果交给主控和下游任务，过程细节留在会话里，需要时会续读。" +
+	"先写结论，篇幅尽量精炼；改了文件的写明「改动」（每个文件一行，改了什么）与「验证」（跑了什么、几条通过几条失败，没跑的写明未验证）；" +
+	"有没做完或没把握的单独列出。说到事实标明「查过」还是「推测」。任务另有输出格式要求时以任务为准。\n"
+
+// isPlainMemberTask 报告任务是否为普通成员执行任务（不是 Lead、汇总、评审、
+// 顾问、修复、侦察、分类或 Swarm 任务）。广播展开的分支也不加：同一条目
+// 各分支（含 Lead 分支）必须收到同一份原文，才能公平对照。
+func isPlainMemberTask(team *Team, run *Run, task *Task) bool {
+	if team == nil || task == nil || task.Reduction || task.IssueClassificationOnly || task.GoalFeedback || task.BroadcastGroup != "" ||
+		task.MemberID == team.LeadID || task.ExecutionContext != "" || IsScoutTask(task) ||
+		strings.HasPrefix(task.ID, actionRepairPrefix) || strings.HasPrefix(task.ID, reviewRepairPrefix) ||
+		IsReviewTask(team, task) || IsAdvisorTask(team, task) {
+		return false
+	}
+	return SwarmBriefing(run, task) == ""
 }
 
 // readOnlyWriteNote 为只读任务（审查/顾问）记录到文件编辑时返回警示；FileSummary

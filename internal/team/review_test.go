@@ -83,7 +83,7 @@ func TestReviewTaskDefaultsReadOnlyAndGetsBriefing(t *testing.T) {
 	}
 	// Lead 兼任评审时不注入（其任务是编排/汇总，不是独立 Review）。
 	team.ReviewerID = "lead"
-	if BuildReviewBriefing(team, &Task{ID: "lead", MemberID: "lead"}) != "" {
+	if BuildReviewBriefing(team, nil, &Task{ID: "lead", MemberID: "lead"}) != "" {
 		t.Fatal("Lead 兼任评审不应注入裁决协议")
 	}
 }

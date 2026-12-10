@@ -4003,7 +4003,11 @@ func TestAutoPlanLeadBriefingDispatchComposition(t *testing.T) {
 		"修复任务":      {&Run{TeamID: h.team.ID, AutoPlan: true}, &Task{ID: "actfix-lead-1", MemberID: "lead", Prompt: "修复任务"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := composeTaskDispatchMessage(h.team, testCase.run, testCase.task, h.team.Policy).text; got != testCase.task.Prompt {
+			got := composeTaskDispatchMessage(h.team, testCase.run, testCase.task, h.team.Policy).text
+			if testCase.task.MemberID == "dev" {
+				got = strings.TrimPrefix(got, memberDeliveryBriefing+assignedTaskHeader+"\n") // 普通成员只多交付格式说明
+			}
+			if got != testCase.task.Prompt {
 				t.Fatalf("不应注入 Lead 简报: want %q got %q", testCase.task.Prompt, got)
 			}
 		})
@@ -4049,7 +4053,7 @@ func TestAutoPlanLeadDynamicBriefingDispatchComposition(t *testing.T) {
 		t.Fatal("动态简报应随 SentText 固定，后续重算不得漂移")
 	}
 	ordinary := &Task{ID: "dev-task", MemberID: "dev", Prompt: "普通成员任务"}
-	if got := composeTaskDispatchMessageWithBriefing(h.team, &Run{TeamID: h.team.ID, AutoPlan: true}, ordinary, h.team.Policy, dynamic).text; got != ordinary.Prompt || strings.Contains(got, dynamic) {
+	if got := composeTaskDispatchMessageWithBriefing(h.team, &Run{TeamID: h.team.ID, AutoPlan: true}, ordinary, h.team.Policy, dynamic).text; got != memberDeliveryBriefing+assignedTaskHeader+"\n"+ordinary.Prompt || strings.Contains(got, dynamic) {
 		t.Fatalf("普通成员不得收到 Lead 动态简报:\n%s", got)
 	}
 }

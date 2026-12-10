@@ -66,6 +66,8 @@ func TestTitleFromTextStripsProtocolWrappers(t *testing.T) {
 		{"local stdout", "<local-command-stdout>Kept model</local-command-stdout>", ""},
 		{"caveat then prompt", `<system-reminder data-role="command-caveat">x</system-reminder>修复列表标题`, "修复列表标题"},
 		{"member envelope", "[Team context]\n来源成员：a\n来源任务：lead\n结果\n\n[Assigned task]\n排查失败", "排查失败"},
+		{"member envelope with guide", "[Team context]\n以下是依赖任务交付给你的结果；来源会话保存完整过程。\n来源成员：a\n来源任务：lead\n结果\n\n[Assigned task]\n排查失败", "排查失败"},
+		{"member delivery envelope", "[Team member]\n完成后把交付写在最后一条回复里：这一条会作为结果交给主控。\n[Assigned task]\n写接口", "写接口"},
 		{"nested envelope", "[Team context]\n来源成员：a\n[Assigned task]\n旧任务\n\n[Assigned task]\n新任务", "新任务"},
 		{"briefing with header", "[Team delegation]\n你是本次自动规划的 Lead。\n[Assigned task]\n实现头像上传", "实现头像上传"},
 		{"briefing without header", "[Team delegation]\n你是本次自动规划的 Lead", ""},

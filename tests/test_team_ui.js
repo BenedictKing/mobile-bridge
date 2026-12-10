@@ -753,3 +753,12 @@ test('run control actions are disabled in flight and confirm success',async()=>{
   assert.equal(screen.actionBusy,false);
   assert.match(text(screen.root),/Run paused/);
 });
+
+test('task card flags edits inside forbidden paths with the same rules as the gateway',()=>{
+  const {teamForbiddenPathHits}=require('../web/team.js');
+  const task={forbiddenPaths:['internal/auth/','./go.mod'],result:{touchedPaths:['internal/auth/token.go','internal/authz/x.go','go.mod','web/app.js']}};
+  assert.deepEqual(teamForbiddenPathHits(task),['internal/auth/token.go','go.mod']);
+  assert.deepEqual(teamForbiddenPathHits({forbiddenPaths:['go.mod'],result:{touchedPaths:['web/app.js']}}),[]);
+  assert.deepEqual(teamForbiddenPathHits({result:{touchedPaths:['go.mod']}}),[]);
+  assert.deepEqual(teamForbiddenPathHits({forbiddenPaths:['go.mod'],result:'旧结果'}),[]);
+});

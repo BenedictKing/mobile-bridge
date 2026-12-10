@@ -193,7 +193,7 @@ func defaultReviewWriteLock(team *Team, memberID, writeLock string, review ...*b
 
 // BuildReviewBriefing 返回评审任务的裁决协议；非评审任务返回空串。内容只
 // 依赖常量，保证派发文本与 inputHash 确定。
-func BuildReviewBriefing(team *Team, task *Task) string {
+func BuildReviewBriefing(team *Team, run *Run, task *Task) string {
 	if !IsReviewTask(team, task) {
 		return ""
 	}
@@ -203,7 +203,8 @@ func BuildReviewBriefing(team *Team, task *Task) string {
 		"把发现的问题分两节列出：「阻塞问题」只收能写出具体触发场景（什么输入或状态 → 产生什么错误结果）、" +
 		"且影响正确性、数据、安全或验收条件的问题，每条附文件位置与场景；" +
 		"风格、命名、可选优化、难以触发的极端情况和仅凭推测的风险一律列为「建议」。" +
-		"不要为了显得严格把建议升级为阻塞问题。" +
+		"不要为了显得严格把建议升级为阻塞问题。提出疑点前先核对调用方、既有设计取舍与已有检查，说不出在本项目现行用法下怎么发生的不报；" +
+		"同一原因引出的问题合成一条，列出全部同类位置。" +
 		"审查结束后，请在回复的最后一行单独输出裁决：没有阻塞问题时写 " +
 		reviewVerdictOpenTag + ReviewVerdictPassed + reviewVerdictCloseTag +
 		"（建议照常列出，不构成返工理由），有阻塞问题时写 " + reviewVerdictOpenTag + ReviewVerdictFailed + reviewVerdictCloseTag +
@@ -215,7 +216,57 @@ func BuildReviewBriefing(team *Team, task *Task) string {
 			strings.Join(task.ReviewOf, "、") +
 			"。请以你实际查看的当前工作区内容为准；本裁决绑定当前工作区版本，之后发生的改动会使它过期，需重新审查。\n"
 	}
+	briefing += reReviewBriefing(team, run, task)
 	return briefing
+}
+
+// reReviewPreviousRunes 是复核轮附上一轮审查结论的 rune 上限。
+const reReviewPreviousRunes = 2000
+
+// reReviewBriefing 在复核轮收窄审查范围：同一 workflow（或同为无 workflow）
+// 已有审查判定不通过时，本轮只核对修复。没有这层约束，每轮审查都会从头
+// 再挑一遍，返工上限（maxFailedReviewsPerWorkflow）只能硬性截停，换不来收敛。
+// 实现方写明不改并给出理由的条目视为结案——裁决权不在审查者。
+func reReviewBriefing(team *Team, run *Run, task *Task) string {
+	previous := previousFailedReview(team, run, task)
+	if previous == nil {
+		return ""
+	}
+	text := fmt.Sprintf("[Team re-review]\n这是复核轮：上一轮审查（任务 %s）判定不通过，实现方已据此处理。"+
+		"实现方对上一轮问题写明不改并给出理由的，视为已结案，不要再提、不要争。"+
+		"本轮只核对：上一轮的阻塞问题是否修对、修全；这些修法是否引入新的阻塞问题。"+
+		"不翻上一轮没报的旧代码，不列「建议」；仍未修好的写明对应上一轮哪一条。裁决格式同上。\n", previous.ID)
+	if !containsString(task.DependsOn, previous.ID) {
+		result := previous.Result
+		if previous.ResultDetail != nil && previous.ResultDetail.Result != "" {
+			result = previous.ResultDetail.Result
+		}
+		if result = strings.TrimSpace(stripTeamEnvelope(stripActionBlocks(result))); result != "" {
+			text += "[上一轮审查结论]\n" + truncateRunes(result, reReviewPreviousRunes) + "\n"
+		}
+	}
+	return text
+}
+
+// previousFailedReview 返回本审查之前、同一 workflow 内最近一次判定不通过的
+// 审查任务；没有则返回 nil。只依赖 Run 快照，派发文本保持确定。
+func previousFailedReview(team *Team, run *Run, task *Task) *Task {
+	if run == nil || task == nil {
+		return nil
+	}
+	var previous *Task
+	for i := range run.Tasks {
+		candidate := &run.Tasks[i]
+		if candidate.ID == task.ID || candidate.Ordinal >= task.Ordinal || candidate.WorkflowID != task.WorkflowID ||
+			candidate.Status != TaskCompleted || candidate.ResultDetail == nil ||
+			candidate.ResultDetail.ReviewVerdict != ReviewVerdictFailed || !IsReviewTask(team, candidate) {
+			continue
+		}
+		if previous == nil || candidate.Ordinal > previous.Ordinal {
+			previous = candidate
+		}
+	}
+	return previous
 }
 
 // ExtractReviewVerdict 从评审回复全文解析裁决：只看最后一个非空行，且该行
@@ -375,6 +426,14 @@ func BuildDeliveryBriefing(team *Team, run *Run) string {
 	if !found {
 		builder.WriteString("- 本 Run 未安排独立审查任务。摘要必须明确写「未安排独立审查」，不得声称已经过审查。\n")
 	}
-	builder.WriteString("你的自然语言总结不能覆盖以上机器状态。\n")
+	for i := range run.Tasks {
+		if note := forbiddenWriteNote(&run.Tasks[i]); note != "" {
+			builder.WriteString("- " + note + "\n")
+		}
+	}
+	builder.WriteString("你的自然语言总结不能覆盖以上机器状态。")
+	// 成员结论是线索：汇总要分清出处与可信程度，不把推测或没看全的内容写成定论。
+	builder.WriteString("汇总时写明关键结论出自哪个成员或任务；成员标为「推测」或你未核实的内容不要写成确定事实；" +
+		"上下文里列为未纳入或已截断的来源，如实说明没有看到完整结果。\n")
 	return builder.String()
 }

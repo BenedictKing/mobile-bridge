@@ -475,7 +475,7 @@ func composeTaskDispatchMessageWithHandoff(team *Team, run *Run, task *Task, pol
 	if lead != "" || (leadTask && leadBriefing != "") {
 		lead += leadBriefing
 	}
-	briefing := lead + BuildReviewBriefing(team, task) + BuildMemberBriefing(team, run, task)
+	briefing := lead + BuildReviewBriefing(team, run, task) + BuildMemberBriefing(team, run, task)
 	briefing += SwarmBriefing(run, task)
 	if task.IssueClassificationOnly {
 		briefing = leadBriefing

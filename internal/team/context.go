@@ -6,15 +6,29 @@ package team
 // 结果与截断全部就地决定，真实 I/O 由 dispatcher 执行。
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 )
 
 // §7.1 信封的固定文案与标记。
 const (
-	teamContextHeader     = "[Team context]"
-	assignedTaskHeader    = "[Assigned task]"
+	teamContextHeader  = "[Team context]"
+	assignedTaskHeader = "[Assigned task]"
+	// contextTruncationNote 是旧版每块都带的笼统截断提示：新派发不再使用（改为
+	// 只在真被截断的块上写明保留比例），仍保留用于剥离旧结果里的信封，并供
+	// 转发信封（forward.go）沿用。
 	contextTruncationNote = "内容可能已截断；来源任务与来源会话指向只追加原始记录，需要完整上下文时请续读原始记录，不要根据摘要补写未知细节。"
+	// contextGuideNote 在 [Team context] 头后只出现一次：说明来源块是交付结果，
+	// 完整过程在来源会话里。
+	contextGuideNote = "以下是依赖任务交付给你的结果；来源会话保存完整过程，需要细节时续读原始记录，不要根据摘要补写未知细节。"
+	// contextTruncatedPrefix 标记真被截断的来源块（后接原文与保留字数）。
+	contextTruncatedPrefix = "本段已截断："
+	// contextOmittedPrefix 列出因预算不足整块未纳入的来源：读者必须知道它们
+	// 存在过，不能把「没看到」当成「没有」。
+	contextOmittedPrefix = "未纳入的来源（上下文预算不足）："
+	// omittedNoteMaxRunes 是未纳入来源行的 rune 上限（含换行），按上限预留预算。
+	omittedNoteMaxRunes = 200
 )
 
 // ContextSource 记录一段注入上下文的来源（§7.2「记录实际注入长度和来源任务」）。
@@ -46,6 +60,8 @@ type contextBlock struct {
 	sessionID string
 	content   string
 	truncated bool
+	// origChars 是截断前的内容 rune 数，截断提示据此写明保留比例。
+	origChars int
 }
 
 // BuildTaskContext 构造 task 的注入上下文（§7.1/7.2）：依赖任务的已完成结果
@@ -108,6 +124,7 @@ func BuildTaskContext(run *Run, task *Task, policy TeamPolicy) ContextResult {
 			// 再剥 [Team context] 信封（§7.2 防多轮接力指数增长）。
 			content: appendSourceSummaries(stripTeamEnvelope(stripActionBlocks(content)), dep.ResultDetail),
 		})
+		blocks[len(blocks)-1].origChars = len([]rune(blocks[len(blocks)-1].content))
 	}
 	if len(blocks) == 0 {
 		return result
@@ -115,25 +132,41 @@ func BuildTaskContext(run *Run, task *Task, policy TeamPolicy) ContextResult {
 
 	// 第一遍：按 rune 预算从最新（Ordinal 最大）往前收块。[Team context]
 	// 头本身也计入预算（InjectedChars 量的是整段 Text）。
-	bodyBudget := policy.MaxContextChars - (len([]rune(teamContextHeader)) + 1)
+	bodyBudget := policy.MaxContextChars - (len([]rune(teamContextHeader)) + 1) - (len([]rune(contextGuideNote)) + 1)
 	if bodyBudget <= 0 {
 		return result
 	}
-	var dropped bool
-	if task.Reduction {
-		// 汇总任务扇入的是并列的兄弟结果，「保最新、丢最旧」会让先完成的
-		// 子任务整块消失（2026-12-09 真实 Run：12 份结果只进来 4 份）。
-		blocks, dropped = fitFairShare(blocks, bodyBudget)
-	} else {
-		blocks, dropped = fitRuneBudget(blocks, bodyBudget)
+	all := blocks
+	fit := func(budget int) ([]contextBlock, bool) {
+		candidates := append([]contextBlock(nil), all...) // fitFairShare 就地截内容，每次从原件开始
+		if task.Reduction {
+			// 汇总任务扇入的是并列的兄弟结果，「保最新、丢最旧」会让先完成的
+			// 子任务整块消失（2026-12-09 真实 Run：12 份结果只进来 4 份）。
+			return fitFairShare(candidates, budget)
+		}
+		return fitRuneBudget(candidates, budget)
+	}
+	blocks, dropped := fit(bodyBudget)
+	// 有来源整块丢弃时，按上限预留「未纳入的来源」一行后重排，保证总量仍不超预算；
+	// 预算连这一行都放不下时只保留截断标记。
+	listOmitted := false
+	if dropped && bodyBudget > omittedNoteMaxRunes {
+		blocks, dropped = fit(bodyBudget - omittedNoteMaxRunes)
+		listOmitted = true
+	}
+	omitted := func() []contextBlock {
+		if !listOmitted {
+			return nil
+		}
+		return omittedBlocks(all, blocks)
 	}
 	// 第二遍：合成全文超过账本字节硬上限时继续收缩（仍优先保最新）。
-	for len(blocks) > 0 && len(composeContext(blocks))+assignedFraming(task.Prompt) > promptHardLimit {
+	for len(blocks) > 0 && len(composeContext(blocks, omitted()))+assignedFraming(task.Prompt) > promptHardLimit {
 		blocks = shrinkOldest(blocks)
 		dropped = true
 	}
 
-	result.Text = composeContext(blocks)
+	result.Text = composeContext(blocks, omitted())
 	result.InjectedChars = len([]rune(result.Text))
 	for _, block := range blocks {
 		result.Sources = append(result.Sources, ContextSource{
@@ -162,14 +195,21 @@ func ComposeTaskMessage(contextText, prompt string) string {
 	return contextText + assignedTaskHeader + "\n" + prompt
 }
 
-// composeContext 把来源块渲染为 [Team context] 段文本。
-func composeContext(blocks []contextBlock) string {
+// composeContext 把来源块渲染为 [Team context] 段文本；omitted 是因预算整块
+// 未纳入的来源，渲染为一行有界清单。
+func composeContext(blocks, omitted []contextBlock) string {
 	if len(blocks) == 0 {
 		return ""
 	}
 	var builder strings.Builder
 	builder.WriteString(teamContextHeader)
 	builder.WriteString("\n")
+	builder.WriteString(contextGuideNote)
+	builder.WriteString("\n")
+	if note := omittedNote(omitted); note != "" {
+		builder.WriteString(note)
+		builder.WriteString("\n")
+	}
 	for _, block := range blocks {
 		builder.WriteString(block.header())
 		builder.WriteString("\n\n")
@@ -185,17 +225,69 @@ func assignedFraming(prompt string) int {
 	return len(assignedTaskHeader) + 1 + len(prompt)
 }
 
-func (b *contextBlock) header() string {
+// omittedBlocks 返回 all 中未出现在 kept 里的来源（保持拓扑序）。
+func omittedBlocks(all, kept []contextBlock) []contextBlock {
+	keptIDs := make(map[string]bool, len(kept))
+	for _, block := range kept {
+		keptIDs[block.taskID] = true
+	}
+	var omitted []contextBlock
+	for _, block := range all {
+		if !keptIDs[block.taskID] {
+			omitted = append(omitted, block)
+		}
+	}
+	return omitted
+}
+
+// omittedNote 渲染未纳入来源清单，连同换行不超过 omittedNoteMaxRunes。
+func omittedNote(omitted []contextBlock) string {
+	if len(omitted) == 0 {
+		return ""
+	}
+	items := make([]string, 0, len(omitted))
+	for _, block := range omitted {
+		items = append(items, block.taskID+"（"+block.memberID+"）")
+	}
+	tail := fmt.Sprintf("，共 %d 个；需要时续读其来源会话。", len(omitted))
+	limit := omittedNoteMaxRunes - 1 - len([]rune(contextOmittedPrefix)) - len([]rune(tail))
+	return contextOmittedPrefix + truncateRunes(strings.Join(items, "、"), max(limit, 0)) + tail
+}
+
+func (b *contextBlock) sourceLines() string {
 	header := "来源成员：" + b.memberID + "\n来源任务：" + b.taskID
 	if b.sessionID != "" {
 		header += "\n来源会话：" + b.sessionID
 	}
-	return header + "\n" + contextTruncationNote
+	return header
 }
 
-// chars 是该来源块的 rune 数（含来源头与空行）。
+func truncationLine(original, kept int) string {
+	return fmt.Sprintf("%s原文 %d 字，保留 %d 字；完整内容见来源会话的原始记录。", contextTruncatedPrefix, original, kept)
+}
+
+// header 是来源头：只有真被截断的块才带截断行。
+func (b *contextBlock) header() string {
+	if !b.truncated {
+		return b.sourceLines()
+	}
+	return b.sourceLines() + "\n" + truncationLine(b.origChars, len([]rune(b.content)))
+}
+
+// budgetHeaderChars 按「已截断」的最长来源头计预算：截断与否在收块时才确定，
+// 预先按上界留出截断行，保证截断后总量仍不超预算。
+func (b *contextBlock) budgetHeaderChars() int {
+	return len([]rune(b.sourceLines())) + 1 + len([]rune(truncationLine(b.origChars, b.origChars)))
+}
+
+// chars 是该来源块实际渲染的 rune 数（含来源头与空行）。
 func (b *contextBlock) chars() int {
 	return len([]rune(b.header())) + 2 + len([]rune(b.content)) + 2
+}
+
+// budgetChars 是收块时使用的保守块开销（截断行按上界计）。
+func (b *contextBlock) budgetChars() int {
+	return b.budgetHeaderChars() + 2 + len([]rune(b.content)) + 2
 }
 
 // fitRuneBudget 从最新到最旧收块：整块放得下就整块收；放不下但剩余预算
@@ -206,13 +298,13 @@ func fitRuneBudget(blocks []contextBlock, budget int) ([]contextBlock, bool) {
 	remaining := budget
 	for i := len(blocks) - 1; i >= 0; i-- {
 		block := blocks[i]
-		chars := block.chars()
+		chars := block.budgetChars()
 		if chars <= remaining {
 			kept = append(kept, block)
 			remaining -= chars
 			continue
 		}
-		if headerChars := len([]rune(block.header())) + 4; remaining > headerChars {
+		if headerChars := block.budgetHeaderChars() + 4; remaining > headerChars {
 			// 块总开销 = 来源头 + 头后空行 + 内容 + 尾随空行。
 			block.content = truncateRunes(block.content, remaining-headerChars)
 			block.truncated = true
@@ -234,7 +326,7 @@ func fitRuneBudget(blocks []contextBlock, budget int) ([]contextBlock, bool) {
 func fitFairShare(blocks []contextBlock, budget int) ([]contextBlock, bool) {
 	overhead := 0
 	for i := range blocks {
-		overhead += blocks[i].chars() - len([]rune(blocks[i].content))
+		overhead += blocks[i].budgetChars() - len([]rune(blocks[i].content))
 	}
 	if overhead >= budget {
 		return fitRuneBudget(blocks, budget)
@@ -319,7 +411,8 @@ func stripTeamEnvelope(text string) string {
 			continue
 		case strings.HasPrefix(trimmed, "变更文件："), strings.HasPrefix(trimmed, "执行命令："):
 			continue
-		case trimmed == contextTruncationNote:
+		case trimmed == contextTruncationNote, trimmed == contextGuideNote,
+			strings.HasPrefix(trimmed, contextTruncatedPrefix), strings.HasPrefix(trimmed, contextOmittedPrefix):
 			continue
 		}
 		kept = append(kept, line)

@@ -40,8 +40,11 @@ const assignedTaskHeader = "[Assigned task]"
 // 信封，用户正文以「[Team review] …」开头时原样保留。
 var teamEnvelopes = []struct{ header, marker string }{
 	{"[Team context]", "来源成员："},
+	{"[Team context]", "以下是依赖任务交付给你的结果"},
 	{"[Team delegation]", "你是本次自动规划的 Lead"},
 	{"[Team review]", "你是本团队的评审成员"},
+	{"[Team member]", "完成后把交付写在最后一条回复里"},
+	{"[Team advisor]", "你是本团队的方案顾问"},
 }
 
 // Migration and fork prompts (internal/httpd migrate.go / acp_fork.go). Agents

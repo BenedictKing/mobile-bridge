@@ -52,10 +52,10 @@ func TestBuildTaskContextEnvelopeMatchesPlanSample(t *testing.T) {
 	task := Task{ID: "fix", MemberID: "dev", Prompt: "请修复上述问题，并说明修改了哪些文件。", DependsOn: []string{"task-reviewer-1"}, Status: TaskPlanned}
 	result := BuildTaskContext(contextRun(design, task), &task, DefaultPolicy())
 	want := `[Team context]
+以下是依赖任务交付给你的结果；来源会话保存完整过程，需要细节时续读原始记录，不要根据摘要补写未知细节。
 来源成员：reviewer
 来源任务：task-reviewer-1
 来源会话：s-task-reviewer-1
-内容可能已截断；来源任务与来源会话指向只追加原始记录，需要完整上下文时请续读原始记录，不要根据摘要补写未知细节。
 
 发现两个错误处理问题。
 
@@ -345,5 +345,35 @@ func TestStripTeamEnvelopeStripsSummaryAndForwardLines(t *testing.T) {
 	}
 	if strings.Contains(result.Text, "src/old.go") {
 		t.Fatalf("上游回显的旧摘要不应残留:\n%s", result.Text)
+	}
+}
+
+// 截断提示要准确：只有真被截断的来源写「本段已截断」并给出原文/保留字数；
+// 整块未纳入的来源要列出来，读者不能把「没看到」当成「没有」。
+func TestBuildTaskContextNamesTruncatedAndOmittedSources(t *testing.T) {
+	run := contextRun(
+		completedDep("a", "m1", 0, strings.Repeat("甲", 900)),
+		completedDep("b", "m2", 1, strings.Repeat("乙", 900)),
+		completedDep("c", "m3", 2, "短结果"),
+		Task{ID: "next", MemberID: "dev", Prompt: "继续", DependsOn: []string{"a", "b", "c"}, Status: TaskPlanned},
+	)
+	policy := DefaultPolicy()
+	policy.MaxContextChars = 1000 // c 整块、b 截断，最旧的 a 放不下被整块丢弃
+	result := BuildTaskContext(run, &run.Tasks[3], policy)
+	if result.InjectedChars > policy.MaxContextChars {
+		t.Fatalf("注入长度 %d 超过上限 %d", result.InjectedChars, policy.MaxContextChars)
+	}
+	if !strings.Contains(result.Text, contextOmittedPrefix+"a（m1），共 1 个") {
+		t.Fatalf("应列出未纳入的来源 a:\n%s", result.Text)
+	}
+	if strings.Count(result.Text, contextTruncatedPrefix) != 1 || !strings.Contains(result.Text, "本段已截断：原文 900 字，保留 ") {
+		t.Fatalf("只有被截断的 b 应带截断行:\n%s", result.Text)
+	}
+	if strings.Contains(result.Text, contextTruncationNote) {
+		t.Fatal("不再给每块都加笼统的「可能已截断」")
+	}
+	// 回显进下游结果的新信封行同样要被剥掉。
+	if stripped := stripTeamEnvelope(result.Text); strings.Contains(stripped, contextTruncatedPrefix) || strings.Contains(stripped, contextOmittedPrefix) || strings.Contains(stripped, contextGuideNote) {
+		t.Fatalf("信封行未剥离:\n%s", stripped)
 	}
 }

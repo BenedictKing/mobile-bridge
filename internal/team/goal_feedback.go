@@ -58,6 +58,9 @@ func goalPlanningBriefing(team *Team, run *Run, task *Task) string {
 			if note := readOnlyWriteNote(team, &executed); note != "" {
 				facts.WriteString(note + "\n")
 			}
+			if note := forbiddenWriteNote(&executed); note != "" {
+				facts.WriteString(note + "\n")
+			}
 			if executed.ExecutionContext == ExecutionContextLeadControl && !executed.GoalFeedback {
 				fmt.Fprintf(&facts, "控制输入：%s\n", truncateRunes(executed.Prompt, 1000))
 			}
