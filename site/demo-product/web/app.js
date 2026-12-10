@@ -1935,8 +1935,9 @@ async function retryLocalSubmission(row,target,host,{auto=false}={}){
   finally{sending=false;syncSendButton();if(currentId===target&&currentHost===host)renderQueue(state?.submissions||[]);}
 }
 function canSteerCurrentTurn(view){
-  return !currentTeam&&view?.agent==='codex'&&view.status==='active'&&view.connected&&
-    !!view.executionOwner&&!view.readOnly&&view.capabilities?.includes('steer');
+  // Codex 需要已接入实时控制；ACP Agent 的 steer 能力已由网关按运行时证据门控。
+  return !currentTeam&&view?.status==='active'&&view.connected&&!view.readOnly&&
+    (view.agent!=='codex'||!!view.executionOwner)&&!!view.capabilities?.includes('steer');
 }
 function syncSendButton(){
   const unavailable=!!state?.readOnly||sending||!state||state.loadingHistory||state.activating;
