@@ -299,7 +299,9 @@ func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
 
 func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks map[string]string) string {
 	if text, ok := content.(string); ok {
-		return foldUserText(builder, text)
+		// String content gets the same display cleanup as block content
+		// (reminders, paste wrappers); acpview.Text applies it to both shapes.
+		return foldUserText(builder, acpview.Text(text))
 	}
 	blocks, _ := content.(*jsoncompat.Array)
 	if blocks == nil {

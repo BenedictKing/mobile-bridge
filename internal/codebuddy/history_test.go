@@ -45,6 +45,24 @@ func TestTranscriptReaderBuildsTurnsAndIgnoresMetaOnlyCopy(t *testing.T) {
 	}
 }
 
+func TestTranscriptReaderCleansStringUserContent(t *testing.T) {
+	home := t.TempDir()
+	const id = "sess-pasted"
+	path := filepath.Join(ProjectsDir(home), "Users-test-work", id+".jsonl")
+	writeTranscript(t, path, `{"type":"message","role":"user","content":"<system-reminder>内部</system-reminder>\n<pasted_content id=\"ab12\">\ngit push 被拒\n</pasted_content id=\"ab12\">","cwd":"/work"}
+{"type":"message","role":"assistant","content":[{"type":"text","text":"好"}]}
+`)
+	snapshot, err := TranscriptReader(home)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	messages := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	text, _ := messages.Items[0].(*jsoncompat.Object).MustGet("text").(string)
+	if strings.Contains(text, "pasted_content") || strings.Contains(text, "内部") || !strings.Contains(text, "git push 被拒") {
+		t.Fatalf("user text=%q", text)
+	}
+}
+
 func TestReadHistoryDerivesContextUsage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sess-usage.jsonl")
 	lines := []string{

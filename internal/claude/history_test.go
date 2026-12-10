@@ -57,6 +57,32 @@ func TestTranscriptReaderBuildsNativeTurnsAndList(t *testing.T) {
 	}
 }
 
+// Claude Code writes typed prompts as plain-string content; the display cleanup
+// must apply to it just as it does to block content.
+func TestTranscriptReaderCleansStringUserContent(t *testing.T) {
+	root := t.TempDir()
+	const id = "session-pasted"
+	path := filepath.Join(root, "project", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "\n\n<pasted_content id=\"aa3a\">\n\n➜  repo git:(main) git push\n ! [rejected]        main -> main (fetch first)\n</pasted_content id=\"aa3a\">\n\n"
+	line, _ := json.Marshal(map[string]any{"type": "user", "cwd": "/work", "message": map[string]any{"role": "user", "content": prompt}})
+	content := string(line) + "\n" + `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"好"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := TranscriptReader(root)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	messages := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	text, _ := messages.Items[0].(*jsoncompat.Object).MustGet("text").(string)
+	if strings.Contains(text, "pasted_content") || !strings.Contains(text, "git push") || !strings.Contains(text, "[rejected]") {
+		t.Fatalf("user text=%q", text)
+	}
+}
+
 func TestTranscriptReaderSettlesInterruptedTail(t *testing.T) {
 	root := t.TempDir()
 	const id = "session-interrupted"

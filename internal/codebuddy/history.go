@@ -173,6 +173,8 @@ func applyUser(builder *acpview.NativeBuilder, content any) string {
 	blocks, _ := content.(*jsoncompat.Array)
 	if blocks == nil {
 		if text, ok := content.(string); ok {
+			// Same display cleanup as block content (reminders, paste wrappers).
+			text = acpview.Text(text)
 			builder.User(text)
 			return text
 		}
