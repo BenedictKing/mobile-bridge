@@ -1207,7 +1207,7 @@ class TeamsPanel{
     const progress=issue.progress||{},progressText=progress.known===false||!progress.total?t('进度待同步'):(progress.completed||0)+'/'+progress.total;
     summary.append(this.node('small',team.name+' · '+(issue.scheduled?t('定时事项')+' · ':'')+(labels[issue.status]||labels.waiting)+' · '+progressText,'muted'));
     details.append(summary);
-    if(issue.nextAction?.label)details.append(this.node('p',t('下一步')+' · '+issue.nextAction.label,'muted'));
+    if(issue.nextAction?.label)details.append(this.node('p',t('下一步')+' · '+t(issue.nextAction.label),'muted'));
     const runs=[...(issue.runs||[])].reverse();
     if(!runs.length)details.append(this.node('p',t('暂无关联 Run'),'muted'));
     for(const run of runs){

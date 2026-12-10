@@ -4352,3 +4352,12 @@ func TestTeamRunNextActionFailedPointsToRevision(t *testing.T) {
 		t.Fatalf("下一步原因应翻译机器前缀: %v", reason)
 	}
 }
+
+// Run 结束的回音只陈述执行结束：目标是否达成由「下一步」按当前评估给出。曾固定写
+// 「目标结果待核对」，与已确认结果的「查看已确认的结果」同屏矛盾。
+func TestRunCompletedEchoDoesNotClaimPendingOutcome(t *testing.T) {
+	event := &team.Event{Type: team.EventRunCompleted}
+	if got := teamEchoEventText(&team.Team{}, &team.Run{}, event); got != "本轮执行已结束" {
+		t.Fatalf("Run 结束回音不应断言目标结果状态: %q", got)
+	}
+}

@@ -3190,7 +3190,9 @@ func teamEchoEventText(teamRow *team.Team, run *team.Run, event *team.Event) str
 	case team.EventRunCreated:
 		return "Run 已创建，开始受理"
 	case team.EventRunCompleted:
-		return "本轮执行已结束，目标结果待核对"
+		// 只陈述执行结束：目标是否达成由「下一步」（goalNextAction）按当前评估给出，
+		// 回音再写「待核对」会与已确认的结果互相矛盾。
+		return "本轮执行已结束"
 	case team.EventRunFailed:
 		return "运行失败"
 	case team.EventRunCancelled:
