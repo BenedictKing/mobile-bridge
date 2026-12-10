@@ -101,7 +101,8 @@ func packageDependencyViolation(internalPrefix, importer, dependency string) str
 	var allowed []string
 	switch importerName {
 	case "team":
-		allowed = []string{"acpruntime", "atomicfile", "jsoncompat", "runnotification", "submission", "swarmeval"}
+		// textutil 是无依赖的展示文本清理；team 把成员结果压成纯文本预览时用它收掉回复指令。
+		allowed = []string{"acpruntime", "atomicfile", "jsoncompat", "runnotification", "submission", "swarmeval", "textutil"}
 	case "atomicfile", "jsoncompat", "textutil", "runnotification", "submission":
 		allowed = []string{}
 	case "model":
@@ -146,6 +147,8 @@ func TestPackageDependencyRules(t *testing.T) {
 		{internal + "team", internal + "acpruntime", true},
 		{internal + "team", internal + "runnotification", true},
 		{internal + "team", internal + "submission", true},
+		{internal + "team", internal + "textutil", true},
+		{internal + "team", internal + "artifacts", false},
 		{internal + "team", "github.com/google/uuid", true},
 		{internal + "model", internal + "jsoncompat", true},
 		{internal + "model", internal + "textutil", true},

@@ -1,0 +1,124 @@
+package textutil
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestScanAssistantDirectiveFollowsCodexGrammar(t *testing.T) {
+	// Cases from codex-rs/tui/src/assistant_directives_tests.rs.
+	remaining := " remaining text"
+	comment := `:::code-comment{title="Fix class" body="Keep \"px-${size}\" literal." file="C:\Users\me\app.ts" start=10 priority=2}`
+	directive, ok := ScanAssistantDirective(comment+remaining, 0, true)
+	want := map[string]string{
+		"title": "Fix class", "body": `Keep "px-${size}" literal.`, "file": `C:\Users\me\app.ts`, "start": "10", "priority": "2",
+	}
+	if !ok || directive.Name != "code-comment" || !reflect.DeepEqual(directive.Attrs, want) || directive.Start != 0 || directive.End != len(comment) {
+		t.Fatalf("comment directive=%+v ok=%v", directive, ok)
+	}
+	// Git receipts keep backslashes: \" is not an escape, so the quote right
+	// after the backslash closes cwd and the value keeps its trailing slash.
+	receipt := `::git-create-pr{cwd="/repo\" branch="feature/report" isDraft=true}`
+	directive, ok = ScanAssistantDirective(receipt, 0, false)
+	want = map[string]string{"cwd": "/repo\\", "branch": "feature/report", "isDraft": "true"}
+	if !ok || directive.Name != "git-create-pr" || !reflect.DeepEqual(directive.Attrs, want) || directive.End != len(receipt) {
+		t.Fatalf("receipt directive=%+v ok=%v", directive, ok)
+	}
+	directive, ok = ScanAssistantDirective(`:artifact{path='Quarterly Report.xlsx' label='team\'s report' sheet='Revenue' range='A1:D8'}`, 0, true)
+	if !ok || directive.Attrs["label"] != "team's report" || directive.Attrs["path"] != "Quarterly Report.xlsx" {
+		t.Fatalf("single-quoted directive=%+v ok=%v", directive, ok)
+	}
+	directive, ok = ScanAssistantDirective("text "+receipt, 5, false)
+	if !ok || directive.Start != 5 || directive.End != 5+len(receipt) || directive.Attrs["branch"] != "feature/report" {
+		t.Fatalf("directive after text=%+v ok=%v", directive, ok)
+	}
+	for _, label := range []string{"Add charts", "Add **revenue charts**", "Inspect `items[0]`", "Inspect [nested [labels]]", `Inspect \] and \[ brackets`, "Type a ` character"} {
+		source := ":codex-followup[" + label + "]{prompt=\"Go\"}"
+		if directive, ok = ScanAssistantDirective(source, 0, true); !ok || directive.Label != label || directive.End != len(source) {
+			t.Errorf("label %q: directive=%+v ok=%v", label, directive, ok)
+		}
+	}
+	if directive, ok = ScanAssistantDirective(`:codex-followup[Format `+"`"+`Sheet1`+"`"+`]{prompt="Format the spreadsheet"}`, 0, false); !ok || directive.Attrs["prompt"] != "Format the spreadsheet" {
+		t.Fatalf("unquoted prompt directive=%+v ok=%v", directive, ok)
+	}
+	for _, source := range []string{
+		`::git-push{cwd="/repo" cwd="/other"}`,
+		`::git-push{cwd="/repo" branch="feature"`,
+		"::git-push[anything]{cwd=/repo branch=main}",
+		"::code-comment[anything]{body=comment file=foo}",
+		":codex-file-citation[caption]{path=foo}",
+		"::::code-comment{title=comment}",
+		":artifact{path=/tmp/a path=:artifact{path=/tmp/b}}",
+		":artifact{invalid:key=:artifact{path=/tmp/a}}",
+		":artifact{path=/tmp/a\nnext=value}",
+		":9file{path=/tmp/a}",
+		":artifact{path=}",
+		":codex-followup[Cross\nline]{prompt=x}",
+	} {
+		for _, escaped := range []bool{false, true} {
+			if directive, ok := ScanAssistantDirective(source, 0, escaped); ok {
+				t.Errorf("%q escaped=%v parsed as %+v", source, escaped, directive)
+			}
+		}
+	}
+}
+
+func TestAssistantDirectivesListsRequestedNames(t *testing.T) {
+	text := "a \\:codex-file-citation{path=/escaped} b :codex-file-citation{path=/tmp/b purpose=\"source\"}" +
+		" :::zcode-file-citation{path='/tmp/c'} ::::codex-file-citation{path=/four} ::git-stage{cwd=\"/repo\"} :codex-file-citation{path=/tmp/d}"
+	var paths []string
+	for _, directive := range AssistantDirectives(text, true, "codex-file-citation", "zcode-file-citation") {
+		paths = append(paths, directive.Attrs["path"])
+	}
+	if want := []string{"/tmp/b", "/tmp/c", "/tmp/d"}; !reflect.DeepEqual(paths, want) {
+		t.Fatalf("paths=%v want %v", paths, want)
+	}
+	if found := AssistantDirectives(text, true, "code-comment"); len(found) != 0 {
+		t.Fatalf("other names must be skipped: %+v", found)
+	}
+	// Git receipts prefer the literal convention, so a trailing backslash survives.
+	found := AssistantDirectives(text, false, "git-stage")
+	if len(found) != 1 || found[0].Attrs["cwd"] != "/repo" {
+		t.Fatalf("receipts=%+v", found)
+	}
+}
+
+func TestPlainAssistantDirectives(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"citations keep file names and locations",
+			"见 :codex-file-citation{path=\"/a/b/报告.pdf\" purpose=\"source\"} 与 :::zcode-file-citation{path='/a/b/app.rs:10:2-20:4'} 与 :codex-file-citation{path=\"https://e.com/x?y=1\"} 与 :codex-file-citation{path=\"C:\\repo\\\"}",
+			"见 报告.pdf 与 app.rs:10:2-20:4 与 https://e.com/x?y=1 与 repo"},
+		{"followups keep labels, never prompts",
+			"接下来：\n- :codex-followup[继续 **回查**]{prompt=\"secret prompt\"} ::git-commit{cwd=\"/r\"}",
+			"接下来：\n- 继续 **回查** "},
+		{"receipts leave the line, incomplete closed ones too",
+			"Done ::git-stage{cwd=\"/r\"} ::git-push{cwd=\"/r\" branch=\"b\"} ::git-anything{a=1} ::git-push{cwd=\"/r\"",
+			"Done    ::git-push{cwd=\"/r\""},
+		{"comments read like the terminal fallback",
+			"::code-comment{title=\"修复\" body=\"说明\" file=\"a/b.ts\" start=3 end=3} ::git-stage{cwd=\"/r\"}\n::code-comment{body=\"只有说明\"}",
+			"修复 — a/b.ts:3 — 说明 \n只有说明"},
+		{"visualizations and the voice marker drop out",
+			"[analysis] ::codex-realtime-inline{}\n正文\n::codex-inline-vis{file=\"chart.html\"}\n\uE200visualize\uE202{\"path\":\"/tmp/chart.html\"}\uE201\n结尾",
+			"正文\n结尾"},
+		{"voice marker with its tag on the line before",
+			"[final]\n::codex-realtime-inline{}\n文本",
+			"文本"},
+		{"a bracketed first line that is not a tag stays",
+			"[Update]\n普通首行",
+			"[Update]\n普通首行"},
+		{"examples stay literal",
+			"```text\n:codex-file-citation{path=\"/a\"}\n```\n`::git-stage{cwd=\"/r\"}` 与 \\:codex-followup[标签]{prompt=\"x\"} 与 :codex-followup[]{prompt=\"x\"} 与 ::codex-realtime-inline{}\n[标签](codex://threads/019e60fc-0518-7c21-9596-980fe97225ba)",
+			"```text\n:codex-file-citation{path=\"/a\"}\n```\n`::git-stage{cwd=\"/r\"}` 与 \\:codex-followup[标签]{prompt=\"x\"} 与 :codex-followup[]{prompt=\"x\"} 与 ::codex-realtime-inline{}\n[标签](codex://threads/019e60fc-0518-7c21-9596-980fe97225ba)"},
+		{"voice marker alone on a not-first line stays",
+			"Intro\n::codex-realtime-inline{}\nText",
+			"Intro\n::codex-realtime-inline{}\nText"},
+	}
+	for _, c := range cases {
+		if got := PlainAssistantDirectives(c.in); got != c.want {
+			t.Errorf("%s: PlainAssistantDirectives(%q)\n = %q\nwant %q", c.name, c.in, got, c.want)
+		}
+	}
+	if got := PlainAssistantDirectives("普通回复"); got != "普通回复" {
+		t.Errorf("plain text must pass through: %q", got)
+	}
+}

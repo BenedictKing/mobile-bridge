@@ -1,0 +1,454 @@
+package textutil
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Assistant directives are the markers Codex and ZCode embed in replies, with
+// the grammar of codex-rs/tui/src/assistant_directives.rs: one to three colons,
+// a name, an optional label for codex-followup, then {key="value" key='value'
+// key=bare}. web/markdown.js renders them in the browser; this file serves the
+// gateway-side readers (artifact lookup, plain-text previews). Keep them in step.
+
+// AssistantDirective is one parsed marker. Start is the offset of its first
+// colon and End the offset just past its closing brace.
+type AssistantDirective struct {
+	Name  string
+	Label string
+	Attrs map[string]string
+	Start int
+	End   int
+}
+
+func isNameByte(char byte) bool {
+	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_' || char == '-'
+}
+
+func isLetter(char byte) bool {
+	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+}
+
+// labelEnd returns the index of the ] that closes the follow-up label opening
+// at text[from-1] == '[', or -1. Brackets nest, brackets inside a backtick run
+// do not count and \] is literal. A backtick run still open at the end of the
+// line is read again as a plain character, as Codex does; restarts bounds that.
+func labelEnd(text string, from, restarts int) int {
+	depth, code, codeStart := 1, 0, 0
+	replay := func() int {
+		if code > 0 && restarts > 0 {
+			return labelEnd(text, codeStart, restarts-1)
+		}
+		return -1
+	}
+	for index := from; index < len(text); index++ {
+		char := text[index]
+		if char == '\n' || char == '\r' {
+			return replay()
+		}
+		switch {
+		case code > 0:
+			if char != '`' {
+				continue
+			}
+			run := 1
+			for index+run < len(text) && text[index+run] == '`' {
+				run++
+			}
+			if run == code {
+				code = 0
+			}
+			index += run - 1
+		case char == '\\' && index+1 < len(text):
+			index++
+		case char == '`':
+			run := 1
+			for index+run < len(text) && text[index+run] == '`' {
+				run++
+			}
+			code, codeStart = run, index+run
+			index += run - 1
+		case char == '[':
+			depth++
+		case char == ']':
+			depth--
+			if depth == 0 {
+				return index
+			}
+		}
+	}
+	return replay()
+}
+
+// ScanAssistantDirective parses the directive that starts at text[at]: one to
+// three colons, a name, then {key="value" key='value' key=bare}. Values never
+// span lines; duplicate or empty keys and a missing closing brace do not parse.
+// escaped selects the quoting convention: true reads \" as an escaped quote
+// (review comments, follow-ups), false keeps backslashes literal (Git receipts
+// and file paths, so cwd="C:\repo\" still closes).
+func ScanAssistantDirective(text string, at int, escaped bool) (directive AssistantDirective, ok bool) {
+	directive.Attrs = map[string]string{}
+	space := func() {
+		for at < len(text) && (text[at] == ' ' || text[at] == '\t') {
+			at++
+		}
+	}
+	colons := 0
+	for at < len(text) && text[at] == ':' {
+		at++
+		colons++
+	}
+	if colons < 1 || colons > 3 {
+		return directive, false
+	}
+	directive.Start = at - colons
+	start := at
+	for at < len(text) && isNameByte(text[at]) {
+		at++
+	}
+	directive.Name = text[start:at]
+	if directive.Name == "" || !isLetter(directive.Name[0]) {
+		return directive, false
+	}
+	if directive.Name == "codex-followup" && at < len(text) && text[at] == '[' {
+		end := labelEnd(text, at+1, 8)
+		if end < 0 {
+			return directive, false
+		}
+		directive.Label = text[at+1 : end]
+		at = end + 1
+	}
+	if at >= len(text) || text[at] != '{' {
+		return directive, false
+	}
+	for at++; ; {
+		space()
+		if at >= len(text) {
+			return directive, false
+		}
+		if text[at] == '}' {
+			directive.End = at + 1
+			return directive, true
+		}
+		start = at
+		for at < len(text) && isNameByte(text[at]) {
+			at++
+		}
+		key := text[start:at]
+		_, duplicate := directive.Attrs[key]
+		space()
+		if key == "" || duplicate || at >= len(text) || text[at] != '=' {
+			return directive, false
+		}
+		at++
+		space()
+		if at >= len(text) {
+			return directive, false
+		}
+		if quote := text[at]; quote == '"' || quote == '\'' {
+			at++
+			var value strings.Builder
+			for closed := false; !closed; {
+				if at >= len(text) || text[at] == '\n' || text[at] == '\r' {
+					return directive, false
+				}
+				switch char := text[at]; {
+				case char == '\\' && escaped && at+1 < len(text) && text[at+1] == quote:
+					value.WriteByte(quote)
+					at += 2
+				case char == quote:
+					at++
+					closed = true
+				default:
+					value.WriteByte(char)
+					at++
+				}
+			}
+			directive.Attrs[key] = value.String()
+			continue
+		}
+		start = at
+		for at < len(text) && !strings.ContainsRune(" \t}\n\r", rune(text[at])) {
+			at++
+		}
+		if at == start {
+			return directive, false
+		}
+		directive.Attrs[key] = text[start:at]
+	}
+}
+
+// backslashEscaped reports whether the byte at is preceded by an odd number of
+// backslashes, i.e. the colon there is escaped Markdown rather than a directive.
+func backslashEscaped(text string, at int) bool {
+	count := 0
+	for at-count-1 >= 0 && text[at-count-1] == '\\' {
+		count++
+	}
+	return count%2 == 1
+}
+
+// inCodeSpan reports whether offset falls inside a backtick code span of text.
+func inCodeSpan(text string, offset int) bool {
+	open := 0
+	for at := 0; at < offset; {
+		if text[at] != '`' {
+			at++
+			continue
+		}
+		run := 1
+		for at+run < len(text) && text[at+run] == '`' {
+			run++
+		}
+		if open == 0 {
+			open = run
+		} else if open == run {
+			open = 0
+		}
+		at += run
+	}
+	return open > 0
+}
+
+// AssistantDirectives lists the directives whose name is one of names, in order.
+// literalFirst picks the quoting convention tried first for each marker; the
+// other is tried when the first does not parse. A colon run only matches at its
+// first colon and an escaped \: is never a directive.
+func AssistantDirectives(text string, literalFirst bool, names ...string) []AssistantDirective {
+	found := []AssistantDirective{}
+	for at := 0; at < len(text); at++ {
+		if text[at] != ':' || at > 0 && (text[at-1] == ':' || backslashEscaped(text, at)) {
+			continue
+		}
+		directive, ok := ScanAssistantDirective(text, at, !literalFirst)
+		if !ok {
+			directive, ok = ScanAssistantDirective(text, at, literalFirst)
+		}
+		if !ok || !slices.Contains(names, directive.Name) {
+			continue
+		}
+		found = append(found, directive)
+		at = directive.End - 1
+	}
+	return found
+}
+
+var locationSuffix = regexp.MustCompile(`:[0-9]+(?::[0-9]+)?(?:[-–][0-9]+(?::[0-9]+)?)?$`)
+
+// StripSourceLocation removes the source location a citation path may end with
+// (codex-rs/tui/src/markdown_render/local_links.rs): :line, :line:column,
+// :start-end or :start:column-end:column.
+func StripSourceLocation(path string) string {
+	return locationSuffix.ReplaceAllString(path, "")
+}
+
+var (
+	tagLine       = regexp.MustCompile(`^\[[^\]\n]*\][ \t]*$`)
+	realtimeLine  = regexp.MustCompile(`^(?:\[[^\]\n]*\][ \t]*)?:{1,3}codex-realtime-inline\{\}[ \t]*$`)
+	visualizeLine = regexp.MustCompile(`^\x{E200}visualize\x{E202}.*\x{E201}$`)
+	remoteURL     = regexp.MustCompile(`^https?://\S+$`)
+)
+
+// fenceLine reports whether a line opens or closes a fenced code block and
+// returns the fence state after it: "" outside, "`" or "~" inside.
+func fenceLine(fence, trimmed string) (string, bool) {
+	switch {
+	case strings.HasPrefix(trimmed, "```") && (fence == "" || fence == "`"):
+		if fence == "`" {
+			return "", true
+		}
+		return "`", true
+	case strings.HasPrefix(trimmed, "~~~") && (fence == "" || fence == "~"):
+		if fence == "~" {
+			return "", true
+		}
+		return "~", true
+	}
+	return fence, false
+}
+
+func leadingDirective(body string) (AssistantDirective, bool) {
+	if !strings.HasPrefix(body, ":") {
+		return AssistantDirective{}, false
+	}
+	directive, ok := ScanAssistantDirective(body, 0, true)
+	if !ok {
+		directive, ok = ScanAssistantDirective(body, 0, false)
+	}
+	if !ok || directive.Name != "code-comment" && directive.Name != "codex-inline-vis" {
+		return AssistantDirective{}, false
+	}
+	return directive, true
+}
+
+// plainComment flattens a review comment the way the Codex terminal does:
+// "title — file:start-end body".
+func plainComment(directive AssistantDirective) string {
+	location := directive.Attrs["file"]
+	if start := directive.Attrs["start"]; start != "" {
+		location += ":" + start
+		if end := directive.Attrs["end"]; end != "" && end != start {
+			location += "-" + end
+		}
+	}
+	parts := []string{}
+	for _, part := range []string{directive.Attrs["title"], location, directive.Attrs["body"]} {
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, " — ")
+}
+
+// citationName is what a file citation shows: the file name with its source
+// location, or the URL itself.
+func citationName(path string) string {
+	if remoteURL.MatchString(path) {
+		return path
+	}
+	location := strings.TrimPrefix(path, StripSourceLocation(path))
+	leaf := path
+	for _, segment := range strings.FieldsFunc(StripSourceLocation(path), func(char rune) bool { return char == '/' || char == '\\' }) {
+		leaf = segment
+	}
+	return leaf + location
+}
+
+// stripReceipts removes the Git receipts of one line. A receipt that is closed
+// but incomplete goes too; one whose braces never close, and anything inside
+// inline code, stays.
+func stripReceipts(line string) string {
+	if !strings.Contains(line, "::git-") {
+		return line
+	}
+	var out strings.Builder
+	cursor := 0
+	for cursor < len(line) {
+		at := strings.Index(line[cursor:], "::git-")
+		if at < 0 {
+			break
+		}
+		at += cursor
+		if inCodeSpan(line, at) {
+			out.WriteString(line[cursor : at+len("::git-")])
+			cursor = at + len("::git-")
+			continue
+		}
+		out.WriteString(line[cursor:at])
+		rest := line[at:]
+		directive, ok := ScanAssistantDirective(rest, 0, false)
+		open := strings.IndexByte(rest, '{')
+		if !ok && (open < 0 || !strings.Contains(rest[open:], "}")) {
+			out.WriteString(rest)
+			return out.String()
+		}
+		if ok {
+			cursor = at + directive.End
+		} else {
+			cursor = at + open + strings.Index(rest[open:], "}") + 1
+		}
+	}
+	out.WriteString(line[cursor:])
+	return out.String()
+}
+
+// plainInline reduces the citations and follow-ups of one line. Citations
+// prefer the literal quoting convention, follow-ups the escaped one, as in
+// web/markdown.js.
+func plainInline(line string) string {
+	line = stripReceipts(line)
+	directives := append(AssistantDirectives(line, true, "codex-file-citation", "zcode-file-citation"),
+		AssistantDirectives(line, false, "codex-followup")...)
+	slices.SortFunc(directives, func(left, right AssistantDirective) int { return left.Start - right.Start })
+	var out strings.Builder
+	last := 0
+	for _, directive := range directives {
+		if directive.Start < last {
+			continue
+		}
+		var plain string
+		switch directive.Name {
+		case "codex-followup":
+			if label := strings.TrimSpace(directive.Label); label != "" {
+				plain = label
+			}
+		default:
+			if path := directive.Attrs["path"]; path != "" {
+				plain = citationName(path)
+			}
+		}
+		if plain == "" {
+			continue
+		}
+		out.WriteString(line[last:directive.Start])
+		out.WriteString(plain)
+		last = directive.End
+	}
+	if last == 0 {
+		return line
+	}
+	out.WriteString(line[last:])
+	return out.String()
+}
+
+// PlainAssistantDirectives reduces the directives in a reply to what a reader
+// sees, for plain-text previews: file citations become file names, follow-ups
+// keep their label but never the prompt, review comments read as
+// "title — location body", and Git receipts, visualization references and the
+// voice marker drop out. Fenced code, inline code and markers that do not parse
+// stay as written; Markdown itself is left to the caller.
+func PlainAssistantDirectives(text string) string {
+	if !strings.Contains(text, ":") && !strings.Contains(text, "\uE200") {
+		return text
+	}
+	var out strings.Builder
+	fence, held := "", ""
+	for index, whole := range strings.SplitAfter(text, "\n") {
+		if whole == "" {
+			continue
+		}
+		line := strings.TrimRight(whole, "\r\n")
+		next, isFence := fenceLine(fence, strings.TrimSpace(line))
+		if isFence || next != "" {
+			fence = next
+			out.WriteString(whole)
+			continue
+		}
+		// The voice marker ([tag] + ::codex-realtime-inline{}) introduces a
+		// voice message; only what follows it is meant to be read.
+		if index == 0 && tagLine.MatchString(line) && strings.HasSuffix(whole, "\n") {
+			held = whole
+			continue
+		}
+		if (index == 0 || index == 1 && held != "") && realtimeLine.MatchString(line) && strings.HasSuffix(whole, "\n") {
+			held = ""
+			continue
+		}
+		out.WriteString(held)
+		held = ""
+		if visualizeLine.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		body := strings.TrimLeft(line, " \t")
+		indent := line[:len(line)-len(body)]
+		if directive, ok := leadingDirective(body); ok {
+			rest := body[directive.End:]
+			switch directive.Name {
+			case "codex-inline-vis":
+				if strings.TrimSpace(rest) == "" {
+					continue
+				}
+			case "code-comment":
+				if directive.Attrs["title"] != "" || directive.Attrs["body"] != "" {
+					out.WriteString(plainComment(directive))
+					body = rest
+				}
+			}
+		}
+		out.WriteString(plainInline(indent + body))
+		out.WriteString(whole[len(line):])
+	}
+	out.WriteString(held)
+	return out.String()
+}

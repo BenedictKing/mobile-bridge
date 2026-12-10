@@ -749,7 +749,7 @@ class ChatTimeline {
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       if((row.text||'').trim()){
-        const copy=document.createElement('button');copy.type='button';copy.className='plain icon-action message-copy';iconAction(copy,'copy',timelineText('复制'));copy.onclick=()=>window.BridgeClipboard?.copy(()=>this.fullText(row),copy);actions.append(copy);
+        const copy=document.createElement('button');copy.type='button';copy.className='plain icon-action message-copy';iconAction(copy,'copy',timelineText('复制'));copy.onclick=()=>window.BridgeClipboard?.copy(async()=>{const text=await this.fullText(row);return window.markdownCopyText?window.markdownCopyText(text):text;},copy);actions.append(copy);
       }
       node.append(actions);
     }

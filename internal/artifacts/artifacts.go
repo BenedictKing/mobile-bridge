@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 // MaxFile bounds regular artifacts, which are read whole into memory. Streamed
@@ -28,12 +29,6 @@ const MaxStreamFile = 512 * 1024 * 1024
 // included: `!?\[[^\]\n]*\]\((?:<target>|target)\)`.
 var markdownPath = regexp.MustCompile(`!?\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\n]+))\)`)
 var visualizationPath = regexp.MustCompile(`(?m)^[\t ]*\x{E200}visualize\x{E202}([^\r\n]+)\x{E201}[\t ]*\r?$`)
-
-// citationPath matches Codex inline file citations
-// (:codex-file-citation{path="…" purpose="source"}) and captures the path
-// attribute, quoted (with \" escapes) or bare.
-var citationPath = regexp.MustCompile(`::?codex-file-citation\{(?:[^}"\n]|"(?:[^"\\\n]|\\.)*")*?\bpath=(?:"((?:[^"\\\n]|\\.)*)"|([^\s}]+))`)
-var citationEscape = regexp.MustCompile(`\\(.)`)
 
 // User scope references may be bare absolute paths, quoted paths with spaces,
 // or Markdown targets. Relative prose never grants access outside the cwd.
@@ -248,8 +243,7 @@ func Collect(view *jsoncompat.Object, cwd string, extraRoots ...string) map[stri
 		return result
 	}
 	roots := append(Roots(cwd, extraRoots...), userRoots(turns)...)
-	add := func(raw string, trusted bool) {
-		path := ReferencePath(raw, cwd)
+	addResolved := func(raw, path string, trusted bool) {
 		if path == "" {
 			return
 		}
@@ -278,6 +272,8 @@ func Collect(view *jsoncompat.Object, cwd string, extraRoots ...string) map[stri
 			Name: filepath.Base(resolved), Image: imageSuffixes[strings.ToLower(filepath.Ext(resolved))],
 			Size: info.Size(), ModTime: info.ModTime().UnixMilli()}
 	}
+	add := func(raw string, trusted bool) { addResolved(raw, ReferencePath(raw, cwd), trusted) }
+	threadID, _ := view.MustGet("id").(string)
 	for _, turnValue := range turns.Items {
 		turn, _ := turnValue.(*jsoncompat.Object)
 		if turn == nil {
@@ -311,14 +307,21 @@ func Collect(view *jsoncompat.Object, cwd string, extraRoots ...string) map[stri
 						add(payload.Path, false)
 					}
 				}
-			}
-			if text, _ := message.MustGet("text").(string); role == "assistant" && text != "" {
-				for _, match := range citationPath.FindAllStringSubmatch(text, -1) {
-					reference := match[2]
-					if match[1] != "" {
-						reference = citationEscape.ReplaceAllString(match[1], "$1")
+				// File citations (:codex-file-citation{path="…"}; ZCode spells it
+				// zcode-file-citation) may end with a :line[-end] location.
+				for _, directive := range textutil.AssistantDirectives(text, true, "codex-file-citation", "zcode-file-citation") {
+					raw := directive.Attrs["path"]
+					addResolved(raw, ReferencePath(textutil.StripSourceLocation(raw), cwd), false)
+				}
+				// Inline visualizations (::codex-inline-vis{file="chart.html"}) name
+				// a file relative to the thread's own visualization directory.
+				for _, line := range inlineVisLine.FindAllString(text, -1) {
+					for _, directive := range textutil.AssistantDirectives(line, false, "codex-inline-vis") {
+						file := directive.Attrs["file"]
+						if path, ok := InlineVisualizationPath(threadID, file); ok {
+							addResolved(file, path, false)
+						}
 					}
-					add(reference, false)
 				}
 			}
 			addAttachmentPaths(message.MustGet("attachments"), add)

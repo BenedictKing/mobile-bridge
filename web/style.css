@@ -173,6 +173,12 @@
 .code-comment-priority{flex:none;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 6px;font-size:11px;color:var(--muted)}
 .file-citation{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 6px;font-size:.9em;color:var(--muted)}
 a.file-citation{color:inherit}
+.file-citation-url{white-space:normal;overflow-wrap:anywhere}
+.markdown-body .followup{display:inline-block;max-width:100%;margin:2px 6px 2px 0;padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--text);font-size:13px;line-height:1.5;text-align:left;overflow-wrap:anywhere}
+.markdown-body .followup:hover{border-color:var(--accent)}
+.git-receipts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
+.git-receipt{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font-size:12px;line-height:1.6;text-decoration:none}
+.git-receipt code{white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
 .code-comment-location{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .code-comment-body{padding:0 14px 10px;overflow-wrap:anywhere}
 .artifact-preview{margin:12px 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden}

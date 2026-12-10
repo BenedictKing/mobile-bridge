@@ -128,7 +128,7 @@ Team、Run 通知及工作区注册表的重复实现已迁入 `atomicfile`。�
 
 ### ADR-007 Team Run 通知词汇与投递基础设施分离
 
-Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/runnotification 只定义 Team 事件生产方与 internal/notifications 投递账本共用的类别词汇；Gateway 负责把类别交给持久账本。Team 内部依赖白名单限于 acpruntime、atomicfile、jsoncompat、runnotification、submission、swarmeval。
+Team 独立持有 Run 状态到通知类别的映射和通知文案。internal/runnotification 只定义 Team 事件生产方与 internal/notifications 投递账本共用的类别词汇；Gateway 负责把类别交给持久账本。Team 内部依赖白名单限于 acpruntime、atomicfile、jsoncompat、runnotification、submission、swarmeval、textutil；textutil 只做无依赖的展示文本清理，team 用它把成员结果里的回复指令（文件引用、后续操作、Git 回执）收成纯文本预览，不借此接触通知账本或 HTTP。
 
 ### ADR-008 Team 核心通过端口隔离 HTTP 与历史夹具
 

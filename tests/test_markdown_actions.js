@@ -22,12 +22,16 @@ require(path.join(web,'markdown.js'));
 
 function find(node,cls,out=[]){if(String(node.className).split(/\s+/).includes(cls))out.push(node);node.children.forEach(child=>find(child,cls,out));return out;}
 function text(node){return node.textContent+node.children.map(text).join('');}
-function render(source,files=[]){
+function render(source,files=[],options={}){
   copies.length=0;
   const node=new Node('div');
-  window.renderMarkdown(node,source,files,file=>'/files/'+file.id,{fullText:async()=>source});
+  window.renderMarkdown(node,source,files,file=>'/files/'+file.id,{fullText:async()=>source,...options});
   return node;
 }
+const ID='019e60fc-0518-7c21-9596-980fe97225ba';
+function tagged(node,tag,out=[]){if(node.tag===tag)out.push(node);node.children.forEach(child=>tagged(child,tag,out));return out;}
+const without=(node,...classes)=>classes.reduce((visible,cls)=>find(node,cls).reduce((left,item)=>left.replace(text(item),''),visible),text(node));
+const CLICKS=[];
 const envelope='<team-actions>\n{"actions":[{"type":"delegate","member":"m1","task":"go"}]}\n</team-actions>';
 
 test('code copy buttons stay aligned after an envelope becomes a card',async()=>{
@@ -102,4 +106,117 @@ test('code-comment directives become one collapsible comments card outside code 
   const rest=text(node).replace(card,'');
   assert.match(rest,/发现的 bug/);assert.match(rest,/我没有动代码/);
   assert.equal(rest.split('::code-comment{').length,2,'only the fenced example stays as raw text');
+});
+
+test('Codex followups render as buttons that hand the prompt to the composer',()=>{
+  const source='Next actions:\n\n- :codex-followup[Add **revenue charts**]{prompt="Add a \\"Q3\\" chart with } labels"}\n- :codex-followup[Inspect `items[0]`]{prompt="Format the spreadsheet"}\n\nOr :codex-followup[explain café totals]{prompt="Explain $x$ and *all* totals"}.';
+  const node=render(source,[],{followup:prompt=>CLICKS.push(prompt)});
+  const buttons=find(node,'followup');
+  assert.deepEqual(buttons.map(text),['Add revenue charts','Inspect items[0]','explain café totals']);
+  assert.deepEqual(buttons[0].children.map(child=>child.tag),['#text','strong','#text'],'labels keep inline Markdown');
+  assert.equal(buttons[1].children[1].tag,'code');
+  assert.equal(find(node,'file-citation').length+buttons.flatMap(button=>find(button,'a')).length,0,'no link ends up inside a button');
+  buttons.forEach(button=>button.onclick());
+  assert.deepEqual(CLICKS,['Add a "Q3" chart with } labels','Format the spreadsheet','Explain $x$ and *all* totals']);
+  assert.doesNotMatch(text(node),/codex-followup|prompt=/);
+  assert.match(text(node),/^Next actions:Add revenue chartsInspect items\[0\]Or explain café totals\.$/);
+  // 没有输入框可填、或缺提示词时，和 Codex 终端一样只留标签。
+  const plain=render('- :codex-followup[Open settings]{prompt="/config"}\n- :codex-followup[No prompt]{}');
+  assert.equal(find(plain,'followup').length,0);
+  assert.match(text(plain),/^Open settingsNo prompt$/);
+});
+
+test('followups stay literal in code, links, escaped form and incomplete output',()=>{
+  const directive=':codex-followup[Add charts]{prompt="secret"}';
+  // 反斜杠转义后的冒号按 Markdown 规则照常显示，所以 \:codex… 显示成 :codex…。
+  const literal='`'+directive+'`|\\:'+directive+'|[label](:codex-followup[Add]{prompt="secret"})|::'+directive+'|'+directive.slice(0,-8);
+  const node=render(literal);
+  assert.equal(find(node,'followup').length,0);
+  // 链接目标里的指令不显示：目标不是行内正文，链接又打不开，只剩链接文字。
+  assert.equal(text(node).split('codex-followup[').length,5);
+  assert.match(text(node),/\|label\|/,'a directive in a link destination is not a label');
+  const titled=render('[link](https://a.b ":codex-followup[L]{prompt=\\"p\\"}")');
+  assert.equal(find(titled,'followup').length,0);
+  assert.equal(tagged(titled,'a')[0].href,'https://a.b');
+});
+
+test('Git receipts fold into one read-only record and leave the message body',()=>{
+  const source='Done\n\n::git-stage{cwd="/repo"} ::git-push{cwd="/repo" branch="feat/x"} ::git-stage{cwd="/repo"} ::git-create-branch{cwd="C:\\repo\\" branch="feat"} ::git-create-pr{cwd="/repo" branch="feat/x" url="https://github.com/o/r/pull/46" isDraft=true}\n\nSecond ::git-commit{cwd="/repo"} ::git-push{cwd="/repo"} ::git-anything{a="b"} ::git-push{cwd="/repo"';
+  const node=render(source);
+  const records=find(node,'git-receipts');
+  assert.deepEqual(records.map(record=>text(record)),['已暂存已推送 feat/x已创建分支 feat已创建草稿 PR feat/x','已提交']);
+  const items=records.flatMap(record=>find(record,'git-receipt'));
+  assert.deepEqual(items.map(item=>item.tag),['span','span','span','a','span'],'only the PR with an https url opens');
+  assert.equal(items[0].title,'/repo');assert.equal(items[2].title,'C:\\repo\\','the literal quoting convention keeps the trailing backslash');
+  assert.equal(items[3].href,'https://github.com/o/r/pull/46');
+  assert.equal(without(node,'git-receipts'),'DoneSecond    ::git-push{cwd="/repo"','deduplicated receipts and malformed closed ones disappear; an unclosed one stays');
+  const fenced=render('```\n::git-stage{cwd="/repo"}\n```\n\nMention `::git-commit{cwd="/repo"}` and ::git-push{cwd="/repo" branch="b" url="javascript:alert(1)"}');
+  assert.equal(find(fenced,'git-receipts').length,1);
+  assert.equal(find(fenced,'git-receipt')[0].tag,'span','non-https urls never become links');
+  assert.match(text(fenced),/^复制代码::git-stage\{cwd="\/repo"\}\nMention ::git-commit\{cwd="\/repo"\} and已推送 b$/);
+});
+
+test('Codex inline visualization directives render the thread visualization preview',()=>{
+  const chart={id:'v1',reference:'/Users/me/.codex/visualizations/2026/11/08/'+ID+'/chart.html',name:'chart.html'};
+  const node=render('Before\n::codex-inline-vis{file="chart.html"}\nAfter\n\n:::codex-inline-vis{file="missing.html"}\n\n::codex-inline-vis{file="chart.html"} trailing\n\n```\n::codex-inline-vis{file="chart.html"}\n```',[chart]);
+  assert.equal(find(node,'artifact-preview').length,1,'found by file name although the entry was registered by absolute path');
+  assert.match(text(find(node,'artifact-preview')[0]),/chart\.html/);
+  assert.equal(find(node,'visualization-unavailable').length,1);
+  const visible=without(node,'artifact-preview','visualization-unavailable');
+  assert.equal(visible,'BeforeAfter::codex-inline-vis{file="chart.html"} trailing复制代码::codex-inline-vis{file="chart.html"}\n','trailing text and fenced examples stay literal');
+});
+
+test('voice realtime marker on the first line is not shown',()=>{
+  const inline=render('[analysis] ::codex-realtime-inline{}\nVisible explanation');
+  assert.equal(text(inline),'Visible explanation');
+  assert.equal(text(render('::codex-realtime-inline{}\nNext message')),'Next message');
+  assert.equal(text(render('[final]\n::codex-realtime-inline{}\nText')),'Text');
+  // 只有标记、标记不在首行或首行只是普通方括号文字时，原文照旧。
+  assert.equal(text(render('::codex-realtime-inline{}')),'::codex-realtime-inline{}');
+  assert.equal(text(render('Intro\n::codex-realtime-inline{}\nText')),'Intro::codex-realtime-inline{}Text');
+  assert.equal(text(render('[Update]\nFixed the bug')),'[Update]Fixed the bug');
+});
+
+test('file citations follow the Codex grammar and keep source locations',()=>{
+  const inside='/Users/me/docs/扫描 样本.pdf',source='/Users/me/proj/src/app.rs';
+  const files=[{id:'file-1',reference:inside,name:'扫描 样本.pdf'},{id:'file-2',reference:source+':10:2-20:4',name:'app.rs'}];
+  const node=render("A :::zcode-file-citation{path='"+inside+"'} B :codex-file-citation{path=\""+source+":10:2-20:4\" purpose=\"source\"} C :codex-file-citation{path=\""+source+'\"} D :codex-file-citation{path="https://example.com/report:10"} E :codex-file-citation{path="/Users/me/C:\\repo\\"} F :codex-file-citation{purpose="output"} G ::::codex-file-citation{path="'+inside+'"}',files);
+  const chips=find(node,'file-citation');
+  assert.deepEqual(chips.map(text),['扫描 样本.pdf','app.rs:10:2-20:4','app.rs','https://example.com/report:10','repo']);
+  assert.deepEqual(chips.map(chip=>chip.tag),['a','a','span','a','span']);
+  assert.equal(chips[1].href,'/files/file-2','the location suffix is dropped for the lookup only');
+  assert.equal(chips[2].title,source);
+  assert.equal(chips[3].target,'_blank');
+  assert.equal(chips[4].title,'/Users/me/C:\\repo\\');
+  assert.match(text(node),/F :codex-file-citation\{purpose="output"\}/,'a citation without a path is not a directive');
+  assert.equal(text(node).split('codex-file-citation').length,3,'four colons are not a directive either');
+});
+
+test('codex thread links open inside the gateway',()=>{
+  const node=render('[other thread](codex://threads/'+ID+') [bad](codex://threads/not-a-thread) [cite](https://example.com)',[],{threadUrl:thread=>'#'+thread+'~local'});
+  const anchors=tagged(node,'a');
+  assert.deepEqual(anchors.map(anchor=>[anchor.href,anchor.target]),[['#'+ID+'~local',undefined],['https://example.com','_blank']]);
+  assert.equal(text(anchors[0]),'other thread');
+  const bare=render('[other thread](codex://threads/'+ID+')');
+  assert.equal(tagged(bare,'a').length,0,'without a route the link stays plain text');
+  const citation=render(':codex-file-citation{path="codex://threads/'+ID+'"}',[],{threadUrl:thread=>'#'+thread+'~local'});
+  assert.equal(find(citation,'file-citation')[0].href,'#'+ID+'~local');
+});
+
+test('copy text keeps followup labels but never their prompts, and drops receipts',()=>{
+  const source='Next\n\n- :codex-followup[Add charts]{prompt="secret prompt"}\n\n```text\n:codex-followup[In code]{prompt="keep"}\n```\n\nDone ::git-stage{cwd="/repo"} ::git-push{cwd="/repo" branch="x"}\n`::git-commit{cwd="/x"}`';
+  assert.equal(window.markdownCopyText(source),'Next\n\n- Add charts\n\n```text\n:codex-followup[In code]{prompt="keep"}\n```\n\nDone  \n`::git-commit{cwd="/x"}`');
+  assert.equal(window.markdownCopyText('[analysis] ::codex-realtime-inline{}\nVisible'),'Visible');
+  assert.equal(window.markdownCopyText('[final]\n::codex-realtime-inline{}\nText'),'Text');
+  assert.equal(window.markdownCopyText('普通回复'),'普通回复');
+});
+
+test('code comments take the priority from the title before the attribute',()=>{
+  const node=render("::code-comment{title='[P1] Clamp the range' body='The line range should match.' file='src/range.ts' start=8 end=2 priority=3}");
+  const item=find(node,'code-comment')[0];
+  assert.equal(text(find(item,'code-comment-priority')[0]),'P1','the title priority wins over priority=3');
+  assert.equal(text(tagged(item,'strong')[0]),'Clamp the range');
+  const plain=render("::code-comment{title='Second' body='Body' file='a.ts' priority='P0'}");
+  assert.equal(text(find(plain,'code-comment-priority')[0]),'P0');
+  assert.equal(text(find(item,'code-comment-location')[0]),'src/range.ts:8-2');
 });

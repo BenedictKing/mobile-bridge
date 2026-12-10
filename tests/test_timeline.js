@@ -524,6 +524,22 @@ test('annotation Markdown code-copy suppliers return each rendered fragment whil
   assert.equal(await fragments[0].fullText(),comment);assert.equal(await fragments[1].fullText(),request);assert.equal(await timeline.fullText(row),raw);timeline.dispose();
 });
 
+test('message copy runs the full text through the reply directive cleanup when it is loaded',async()=>{
+  const descendants=(node,cls,out=[])=>{if(String(node.className).split(/\s+/).includes(cls))out.push(node);node.children.filter(child=>typeof child!=='string').forEach(child=>descendants(child,cls,out));return out;};
+  const raw='Next\n\n- :codex-followup[Add charts]{prompt="secret"}\n\nDone ::git-stage{cwd="/repo"}';
+  for(const loaded of [true,false]){
+    const {timeline}=setup({renderText(){}});
+    const row={key:'a',role:'assistant',order:0,text:raw,version:'v1'};
+    timeline.rows.set(row.key,{row,sequence:1});
+    let producer=null;
+    global.window={BridgeClipboard:{copy:getText=>{producer=getText;}},...(loaded?{markdownCopyText:text=>text.replace('secret','<label>')}:{})};
+    try{
+      descendants(timeline.renderRow(row,false),'message-copy')[0].onclick();
+      assert.equal(await producer(),loaded?'Next\n\n- :codex-followup[Add charts]{prompt="<label>"}\n\nDone ::git-stage{cwd="/repo"}':raw);
+    }finally{delete global.window;timeline.dispose();}
+  }
+});
+
 test('truncated annotations remain raw until all detail pages arrive, then update the jump label',async()=>{
   const rendered=[],{timeline,ids}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});timeline.epoch='e';
   const raw=annotatedMessage([{id:'hidden',text:'所选回复',comment:'用户评论'}]),cut=raw.indexOf('</response-annotations>')+5;
