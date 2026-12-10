@@ -2575,6 +2575,8 @@ function selectPoolTab(index,refresh=true){
     const active=other===index;section.root.hidden=!active;
     section.button.classList.toggle('active',active);section.button.setAttribute('aria-selected',String(active));section.button.tabIndex=active?0:-1;
   }
+  // 手机上标签横向滚动：选中的标签（含从「全部」卡片跳转过去的）要滚进可见区。
+  poolTabSections[index].button.scrollIntoView?.({block:'nearest',inline:'nearest'});
   try{localStorage.setItem('bridge-pool-tab',poolTabSections[index].key);}catch{}
   if(refresh)poolTabSections[index].refresh();
 }

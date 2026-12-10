@@ -21,8 +21,9 @@ const WORKBUDDY_AI_REGIONS=[
 ];
 
 class PoolPanel {
-  constructor({root,read,request,readLogin,kind,label}){
-    Object.assign(this,{root,read,request,readLogin,kind,label});
+  constructor({root,read,request,readLogin,kind,label,onRender=()=>{},onFocus=()=>{}}){
+    // onRender：每次重绘后通知「全部」视图同步；onFocus：从「全部」里发起需要登录框的操作时切到本池标签。
+    Object.assign(this,{root,read,request,readLogin,kind,label,onRender,onFocus});
     this.value=null;this.loading=false;this.busy=false;this.error='';this.notice='';
     this.login=null; // {session, challenge, provider, reauthId, timer, deadline}
   }
@@ -105,13 +106,13 @@ class PoolPanel {
   async checkin(row){
     await this.perform('checkin',{id:row.id});
     const done=this.value&&this.value.checkin;
-    if(done&&done.message){this.notice=done.message;this.render();}
+    if(done&&done.message)this.showNotice(done.message);
   }
   // 国际版待开通账号：提交所选地区并领取一次性 trial。
   async provision(row,region){
     await this.perform('provision',{id:row.id,region});
     const done=this.value&&this.value.provision;
-    if(done&&done.message){this.notice=done.message;this.render();}
+    if(done&&done.message)this.showNotice(done.message);
   }
   async capture(){
     const t=BridgeI18n.t;
@@ -205,7 +206,9 @@ class PoolPanel {
     const box=this.node('section',undefined,'account-bucket pool-login');
     const config=POOL_LOGIN[this.kind];
     if(login.phase==='pick'){
-      box.append(this.node('h3',login.reauthId?t('重新登录'):t('添加账号')));
+      // 从卡片发起的重登写明是哪个账号，免得在多个失效账号之间搞混。
+      const target=login.reauthId&&(this.rows().find(row=>row.id===login.reauthId)||{});
+      box.append(this.node('h3',target?t('重新登录')+' · '+(target.label||login.reauthId):t('添加 {name} 账号').replace('{name}',this.label)));
       if(config.providers){
         const label=this.node('label',undefined,'pool-login-provider');
         const select=document.createElement('select');
@@ -241,74 +244,70 @@ class PoolPanel {
     box.append(cancel);
     return box;
   }
+  // 一条额度窗口：标题 + 读数 + 进度条 + 重置/到期说明；非辅助窗口用量 ≥85% 时用警示色突出。
+  quotaWindow(box,{label,value,pct=null,meta='',title='',hint='',high=false}){
+    const t=BridgeI18n.t,line=this.node('div',undefined,'pool-window'+(high?' high':''));
+    const head=this.node('div',undefined,'pool-window-title'),name=this.node('span',label);
+    if(hint)name.title=hint;
+    head.append(name,this.node('strong',value));line.append(head);
+    if(pct!=null){const progress=this.node('progress',undefined,'pool-meter');progress.max=100;progress.value=pct;progress.setAttribute('aria-label',t('已用额度'));line.append(progress);}
+    if(meta)line.append(this.node('p',meta,'pool-window-meta'));
+    if(title)line.title=title;
+    box.append(line);
+  }
+  // 「X 后重置 · 12/10 17:13」：相对时长便于判断，短日期便于和别的账号对齐比较。
+  resetMeta(value,suffix){
+    const at=new Date(value);
+    const short=isNaN(at.getTime())?'':at.toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    return [this.untilText(value,suffix),short].filter(Boolean).join(' · ');
+  }
   quotaRows(card,row){
-    const t=BridgeI18n.t,box=this.node('div',undefined,'accounts-usage');
-    if(row.quotaError)box.append(this.node('span',t(row.quotaError),'error'));
+    const t=BridgeI18n.t,box=this.node('div',undefined,'pool-quota');
+    if(row.quotaError)box.append(this.node('p',t(row.quotaError),'error'));
     const quota=row.quota;
-    if(!quota){box.append(this.node('span',row.quotaError?t('额度读取失败'):t('尚未读取额度'),'account-muted'));}
-    else{
-      const membership=quota.membership;
-      if(membership&&membership.hasTokenPlan===false)box.append(this.node('span',t('未订阅 Coding Plan'),'error'));
-      else if(membership&&membership.tier)box.append(this.node('span',membership.tier,'account-muted'));
-      const resets=quota.resetCredits;
-      if(this.kind==='zcode'&&resets){
-        const line=this.node('div',undefined,'accounts-window');
-        line.append(this.node('span',t('重置卡')),this.node('strong',resets.availableCount));
-        line.append(this.node('span',t('5 小时：')+resets.fiveHourCards+' · '+t('周卡：')+resets.weekCards,'account-muted'));
-        box.append(line);
-      }
-      const credits=quota.credits;
-      if(credits){
-        const asNumber=value=>typeof value==='number'?value:(Number(value)||0);
-        const badges=(expired,expiringSoon)=>(expired?' · '+t('已到期'):'')+(expiringSoon?' · '+t('7 天内到期'):'');
-        // 一条额度行：标题 + 「已用 x / y · z%」+ 进度条 + 到期倒计时。
-        const addRow=(label,used,limit,flags,expireAt)=>{
-          const line=this.node('div',undefined,'accounts-window');
-          const pct=limit>0?Math.min(100,Math.max(0,Math.round(used/limit*1000)/10)):null;
-          const amount=limit>0?Math.max(0,Math.round(used))+' / '+Math.round(limit):null;
-          line.append(this.node('span',label+(flags||'')),
-            this.node('strong',amount==null?t('暂未提供'):t('已用 ')+amount+(pct==null?'':' · '+pct+'%')));
-          if(pct!=null){const progress=this.node('progress');progress.max=100;progress.value=pct;progress.setAttribute('aria-label',t('已用额度'));line.append(progress);}
-          if(expireAt){const left=this.untilText(expireAt,'后到期');line.title=t('到期时间：')+this.time(expireAt);if(left)line.append(this.node('span',left,'account-muted'));}
-          box.append(line);
-        };
-        const resources=(credits.resources||[]).filter(r=>r.packageName||r.packageCode);
-        if(resources.length===1&&asNumber(resources[0].total)>0){
-          // 只有一个积分包时，汇总行与明细行是同一组数字，只留带包名的一条。
-          const r=resources[0],total=asNumber(r.total),remaining=asNumber(r.remaining);
-          addRow(r.packageName||r.packageCode,total-remaining,total,badges(r.expired,r.expiringSoon),r.expireAt);
-        }else{
-          const total=asNumber(credits.totalCapacity),remaining=asNumber(credits.totalRemaining);
-          addRow(t('积分'),total-remaining,total,badges(credits.expired,credits.expiringSoon),credits.soonestExpireAt);
-          for(const r of resources){
-            const itemTotal=asNumber(r.total),itemRemaining=asNumber(r.remaining);
-            addRow(r.packageName||r.packageCode,itemTotal-itemRemaining,itemTotal,badges(r.expired,r.expiringSoon),r.expireAt);
-          }
+    if(!quota){box.append(this.node('p',row.quotaError?t('额度读取失败'):t('尚未读取额度'),'account-muted'));card.append(box);return;}
+    const membership=quota.membership;
+    if(membership&&membership.hasTokenPlan===false)box.append(this.node('p',t('未订阅 Coding Plan'),'error'));
+    else if(membership&&membership.tier)box.append(this.node('p',membership.tier,'account-muted'));
+    const resets=quota.resetCredits;
+    if(this.kind==='zcode'&&resets)this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),meta:t('5 小时：')+resets.fiveHourCards+' · '+t('周卡：')+resets.weekCards});
+    const credits=quota.credits;
+    if(credits){
+      const asNumber=value=>typeof value==='number'?value:(Number(value)||0);
+      const badges=(expired,expiringSoon)=>(expired?' · '+t('已到期'):'')+(expiringSoon?' · '+t('7 天内到期'):'');
+      const addRow=(label,used,limit,flags,expireAt)=>{
+        const pct=limit>0?Math.min(100,Math.max(0,Math.round(used/limit*1000)/10)):null;
+        const amount=limit>0?Math.max(0,Math.round(used))+' / '+Math.round(limit):null;
+        this.quotaWindow(box,{
+          label:label+(flags||''),pct,high:pct!=null&&pct>=85,
+          value:amount==null?t('暂未提供'):t('已用 ')+amount+(pct==null?'':' · '+pct+'%'),
+          meta:expireAt?this.resetMeta(expireAt,'后到期'):'',title:expireAt?t('到期时间：')+this.time(expireAt):'',
+        });
+      };
+      const resources=(credits.resources||[]).filter(r=>r.packageName||r.packageCode);
+      if(resources.length===1&&asNumber(resources[0].total)>0){
+        // 只有一个积分包时，汇总行与明细行是同一组数字，只留带包名的一条。
+        const r=resources[0],total=asNumber(r.total),remaining=asNumber(r.remaining);
+        addRow(r.packageName||r.packageCode,total-remaining,total,badges(r.expired,r.expiringSoon),r.expireAt);
+      }else{
+        const total=asNumber(credits.totalCapacity),remaining=asNumber(credits.totalRemaining);
+        addRow(t('积分'),total-remaining,total,badges(credits.expired,credits.expiringSoon),credits.soonestExpireAt);
+        for(const r of resources){
+          const itemTotal=asNumber(r.total),itemRemaining=asNumber(r.remaining);
+          addRow(r.packageName||r.packageCode,itemTotal-itemRemaining,itemTotal,badges(r.expired,r.expiringSoon),r.expireAt);
         }
       }
-      for(const w of quota.limits||[]){
-        const line=this.node('div',undefined,'accounts-window');
-        const pct=w.limit>0?Math.min(100,Math.max(0,Math.round(w.used/w.limit*1000)/10)):null;
-        line.append(this.node('span',t(w.name||'')+this.windowLabel(w)+(w.auxiliary?' · '+t('辅助'):'')),
-          this.node('strong',pct==null?t('暂未提供'):t('已用 ')+pct+'%'));
-        if(w.auxiliary)line.firstChild.title=t('辅助，不影响切换');
-        if(pct!=null){const progress=this.node('progress');progress.max=100;progress.value=pct;progress.setAttribute('aria-label',t('已用额度'));line.append(progress);}
-        if(w.resetAt){const left=this.untilText(w.resetAt,'后重置');line.title=t('恢复时间：')+this.resetTime(w.resetAt);if(left)line.append(this.node('span',left,'account-muted'));}
-        box.append(line);
-      }
-      if(quota.weekly&&quota.weekly.limit>0){
-        const w=quota.weekly,line=this.node('div',undefined,'accounts-window');
-        const pct=Math.min(100,Math.max(0,Math.round(w.used/w.limit*1000)/10));
-        line.append(this.node('span',t('周额度')),this.node('strong',t('已用 ')+pct+'%'));
-        const progress=this.node('progress');progress.max=100;progress.value=pct;progress.setAttribute('aria-label',t('已用额度'));line.append(progress);
-        if(w.resetAt){const left=this.untilText(w.resetAt,'后重置');line.title=t('恢复时间：')+this.resetTime(w.resetAt);if(left)line.append(this.node('span',left,'account-muted'));}
-        box.append(line);
-      }
-      if(!quota.limits?.length&&!quota.weekly&&!quota.credits)box.append(this.node('span',t('暂未提供额度信息'),'account-muted'));
-      const updated=this.node('p',t('更新于：')+(this.agoText(row.quotaUpdatedAt)||this.time(row.quotaUpdatedAt)),'account-muted');
-      if(typeof row.quotaUpdatedAt==='number')updated.title=this.time(row.quotaUpdatedAt);
-      box.append(updated);
     }
+    const usedWindow=(w,label,extra={})=>{
+      const pct=w.limit>0?Math.min(100,Math.max(0,Math.round(w.used/w.limit*1000)/10)):null;
+      this.quotaWindow(box,{
+        label,pct,high:!w.auxiliary&&pct!=null&&pct>=85,value:pct==null?t('暂未提供'):t('已用 ')+pct+'%',
+        meta:w.resetAt?this.resetMeta(w.resetAt,'后重置'):'',title:w.resetAt?t('恢复时间：')+this.resetTime(w.resetAt):'',...extra,
+      });
+    };
+    for(const w of quota.limits||[])usedWindow(w,t(w.name||'')+this.windowLabel(w)+(w.auxiliary?' · '+t('辅助'):''),w.auxiliary?{hint:t('辅助，不影响切换')}:{});
+    if(quota.weekly&&quota.weekly.limit>0)usedWindow(quota.weekly,t('周额度'));
+    if(!quota.limits?.length&&!quota.weekly&&!quota.credits)box.append(this.node('p',t('暂未提供额度信息'),'account-muted'));
     card.append(box);
   }
   thresholdBox(values){
@@ -339,7 +338,101 @@ class PoolPanel {
     save.disabled=this.busy||this.loading;box.append(save);
     return box;
   }
+  // 需要重登（含 WorkBuddy 信封态：读不到额度也切不了号）的账号单独成组，只给重新登录出口。
+  needsLogin(row){return row.status==='reauth_required'||!!row.tokenEnvelope;}
+  pills(row){
+    const t=BridgeI18n.t,pills=[];
+    if(row.active)pills.push(['current',t('当前使用')]);
+    if(row.tokenEnvelope)pills.push(['warning',t('信封态')]);
+    else if(row.status==='reauth_required')pills.push(['warning',t('需重新登录')]);
+    else if(row.status&&row.status!=='active')pills.push(['',({disabled:t('已停用'),cooling_down:t('冷却中')})[row.status]||row.status]);
+    else if(!row.active)pills.push(['',t('备用')]);
+    return pills;
+  }
+  // 账号卡片的通知：池标签不可见（如在「全部」里操作）时改走全局 toast，避免提示无处显示。
+  showNotice(text,error=false){
+    if(!this.root.closest?.('[hidden]')){this.notice=text;this.noticeError=error;this.render();return;}
+    if(!error)globalThis.BridgeFeedback?.ok(text);else{this.error=text;this.render();}
+  }
+  reauth(row){
+    this.onFocus();
+    this.openLogin(row.id,row.region);
+    this.scrollLogin=true;this.render();
+  }
+  moreMenu(row){
+    const t=BridgeI18n.t,box=this.node('details',undefined,'pool-more');
+    const summary=this.node('summary','⋯');summary.setAttribute('aria-label',t('更多操作')+' · '+(row.label||row.id));
+    const menu=this.node('div',undefined,'pool-menu');
+    const remove=this.button(t('删除保存记录'),()=>{box.open=false;this.removeAccount(row);});
+    remove.className='danger';remove.disabled=this.busy||this.loading;
+    menu.append(remove);box.append(summary,menu);
+    // Esc 先收起菜单，不要连带关掉整个账号对话框。
+    box.onkeydown=event=>{if(event.key==='Escape'&&box.open){event.preventDefault();event.stopPropagation();box.open=false;summary.focus();}};
+    return box;
+  }
+  // 一张详细账号卡：身份 + 状态、完整额度窗口、更新时间与就地操作；删除收进 ⋯。
+  card(row,{prefix=false}={}){
+    const t=BridgeI18n.t,disabled=this.busy||this.loading,expired=this.needsLogin(row);
+    const card=this.node('li',undefined,'pool-card'+(expired?' compact':''));
+    card.dataset.account=row.id;card.dataset.kind=this.kind;
+    const head=this.node('div',undefined,'pool-card-head'),identity=this.node('div',undefined,'pool-card-identity');
+    // Codex 与 CodeBuddy 同为 C，WorkBuddy 池用 W 区分。
+    const mark=this.node('span',this.kind==='workbuddy'?'W':String(this.label||this.kind).slice(0,1).toUpperCase(),'pool-card-mark');mark.setAttribute('aria-hidden','true');
+    const name=this.node('div',undefined,'pool-card-name'),title=row.label||row.id;
+    name.append(this.node('h3',title));
+    // 副标题与账号名相同时不再重复显示。
+    const subtitle=row.email||row.nickname||row.userId||row.provider||row.id;
+    const region=row.region?String(row.region).toUpperCase():'';
+    // 「全部」里多种接入混排：副标题前加接入名，账号名本身保持原样。
+    const meta=[prefix?this.label:'',subtitle!==title&&String(subtitle).toUpperCase()!==region?subtitle:'',region].filter(Boolean).join(' · ');
+    if(meta)name.append(this.node('p',meta,'pool-card-meta'));
+    identity.append(mark,name);
+    const pills=this.node('div',undefined,'pool-card-pills');
+    for(const [tone,text] of this.pills(row))pills.append(this.node('span',text,'pool-pill'+(tone?' '+tone:'')));
+    head.append(identity,pills);card.append(head);
+    if(expired)card.append(this.node('p',row.tokenEnvelope?t('捕获到的是加密信封凭据，扫码重新登录后可查看额度。'):t('重新登录后可查看额度。'),'pool-card-empty'));
+    else this.quotaRows(card,row);
+    // 国际版未开通：选地区 + 领 trial（14017 trial not activated 的出口）。
+    if(this.kind==='workbuddy'&&String(row.region||'').toLowerCase()==='ai'&&row.aiProvision==='pending'){
+      const wrap=this.node('div',undefined,'pool-provision'),select=document.createElement('select');
+      select.setAttribute('aria-label',t('地区'));
+      for(const region of WORKBUDDY_AI_REGIONS){const option=document.createElement('option');option.value=region.code;option.textContent=t(region.label);select.append(option);}
+      const go=this.button(t('开通并领 Trial'),()=>this.provision(row,select.value));go.disabled=disabled;
+      wrap.append(select,go);card.append(wrap);
+    }
+    const foot=this.node('div',undefined,'pool-card-foot');
+    if(row.quota&&!expired){
+      const updated=this.node('span',t('更新于：')+(this.agoText(row.quotaUpdatedAt)||this.time(row.quotaUpdatedAt)),'pool-card-updated');
+      if(typeof row.quotaUpdatedAt==='number')updated.title=this.time(row.quotaUpdatedAt);
+      foot.append(updated);
+    }
+    const actions=this.node('div',undefined,'pool-card-actions');
+    if(expired&&POOL_LOGIN[this.kind]){
+      const again=this.button(t(row.tokenEnvelope?'扫码重新登录':'重新登录'),()=>this.reauth(row));
+      again.className='pool-emphasis';again.disabled=disabled;actions.append(again);
+    }else if(!expired&&!row.active){
+      // 当前账号已有「当前使用」标记，不再放一个禁用按钮。
+      const choose=this.button(t('切换到此账号'),()=>this.switchTo(row));
+      choose.className='pool-emphasis';choose.disabled=disabled||(row.status&&row.status!=='active');actions.append(choose);
+    }
+    // CodeBuddy 国内版：每日签到（当天已签则只显示状态，悬浮可见回执）。
+    if(this.kind==='workbuddy'&&!expired&&String(row.region||'').toLowerCase()!=='ai'){
+      if(row.checkinAt&&new Date(row.checkinAt).toDateString()===new Date().toDateString()){
+        const done=this.node('span',t('已签到'),'account-muted pool-checkin-done');done.title=row.checkinNote||'';actions.append(done);
+      }else{
+        const checkinBtn=this.button(t('签到'),()=>this.checkin(row));checkinBtn.disabled=disabled;actions.append(checkinBtn);
+      }
+    }
+    actions.append(this.moreMenu(row));
+    foot.append(actions);card.append(foot);
+    return card;
+  }
+  rows(){return this.value&&!this.value.readOnly?this.value.accounts||[]:[];}
   render(){
+    this.renderPanel();
+    this.onRender();
+  }
+  renderPanel(){
     const t=BridgeI18n.t,root=this.root;root.replaceChildren();
     // 标签已写明是哪个池，这里不再重复“ACP 账号池（xx）”标题。
     if(this.error)root.append(this.node('p',this.error,'error'));
@@ -363,15 +456,16 @@ class PoolPanel {
       if(!accounts.length)root.append(this.node('p',t('暂无已保存的账号。'),'account-muted'));
       return;
     }
+    const disabled=this.busy||this.loading;
+    // 工具栏：刷新 → 导入当前登录 → 添加（主按钮）；当前 Tab 就是要操作的 Agent，不再另选。
     const controls=this.node('div',undefined,'pool-controls');
-    const refresh=this.button(t('刷新额度'),()=>this.perform('refresh'));refresh.disabled=this.busy||this.loading;
-    const captureBtn=this.button(t('捕获当前登录'),()=>this.capture());
-    captureBtn.disabled=this.busy||this.loading;
+    const refresh=this.button(t('刷新额度'),()=>this.perform('refresh'));refresh.disabled=disabled;
+    const captureBtn=this.button(t('导入当前登录'),()=>this.capture());captureBtn.disabled=disabled;
     captureBtn.title=t('读取本机 CLI 当前的登录态：新账号直接导入，已有账号则更新其登录凭证');
     controls.append(refresh,captureBtn);
     if(POOL_LOGIN[this.kind]){
-      const addBtn=this.button(t('添加账号'),()=>this.openLogin(''));
-      addBtn.disabled=this.busy||this.loading;
+      const addBtn=this.button(t('添加 {name} 账号').replace('{name}',this.label),()=>this.openLogin(''));
+      addBtn.className='pool-primary';addBtn.disabled=disabled;
       controls.append(addBtn);
     }
     const autoLabel=this.node('label',undefined,'notification-option');
@@ -380,10 +474,14 @@ class PoolPanel {
     autoLabel.append(this.autoSwitch,this.node('strong',t('额度用尽时自动切换并继续')));
     controls.append(autoLabel);root.append(controls);
     this.autoSwitch.checked=value.autoSwitch!==false;
-    this.autoSwitch.disabled=this.busy||this.loading;
+    this.autoSwitch.disabled=disabled;
     root.append(this.thresholdBox(value.thresholds||{}));
     if(this.notice){root.append(this.node('p',this.notice,this.noticeError?'error':'accounts-credit'));this.notice='';this.noticeError=false;}
-    if(this.login)root.append(this.loginBox());
+    if(this.login){
+      const box=this.loginBox();root.append(box);
+      // 从卡片上点「重新登录」时登录框在工具栏下方，滚过去免得用户以为没反应。
+      if(this.scrollLogin){this.scrollLogin=false;setTimeout(()=>box.scrollIntoView?.({block:'nearest',behavior:'smooth'}),0);}
+    }
     if(value.captureError)root.append(this.node('p',t('当前登录态捕获失败：')+value.captureError,'account-muted'));
     const accounts=value.accounts||[];
     // 信封账号在下方卡片里已经写明了原因，这里不再重复同一条红字。
@@ -392,65 +490,12 @@ class PoolPanel {
       if(envelopeIds.has(id))continue;
       root.append(this.node('p',id+' · '+msg,'error'));
     }
-    if(!accounts.length){root.append(this.node('p',t('账号池为空。点击上方「捕获当前登录」导入本机已登录的账号。'),'account-muted'));return;}
-    for(const row of [...accounts].sort((a,b)=>Number(b.active)-Number(a.active))){
-      const card=this.node('section',undefined,'account-bucket');
-      const identity=this.node('div',undefined,'accounts-identity'),name=this.node('div',undefined,'accounts-name');
-      const heading=this.node('h3');heading.textContent=row.label||row.id;
-      const title=this.node('div',undefined,'accounts-name-heading');title.append(heading);
-      if(row.active)title.append(this.node('span',t('当前使用'),'accounts-credit'));
-      if(row.status&&row.status!=='active')title.append(this.node('span',({reauth_required:t('需重新登录'),disabled:t('已停用'),cooling_down:t('冷却中')})[row.status]||row.status,'error'));
-      if(row.region)title.append(this.node('span',String(row.region).toUpperCase(),'account-muted'));
-      if(row.tokenEnvelope)title.append(this.node('span',t('信封态'),'error'));
-      // 副标题与账号名相同时不再重复显示。
-      const subtitle=row.email||row.nickname||row.userId||row.provider||row.id;
-      name.append(title);
-      if(subtitle&&subtitle!==heading.textContent&&String(subtitle).toUpperCase()!==String(row.region||'').toUpperCase())name.append(this.node('p',subtitle,'account-muted'));
-      identity.append(name);this.quotaRows(identity,row);card.append(identity);
-      // 当前账号已有“当前使用”标记，不再放一个禁用按钮。
-      if(!row.active){
-        const choose=this.button(t('切换到此账号'),()=>this.switchTo(row));
-        choose.disabled=this.busy||this.loading||(row.status&&row.status!=='active');
-        card.append(choose);
-      }
-      const remove=this.button(t('删除'),()=>this.removeAccount(row));
-      remove.disabled=this.busy||this.loading;
-      card.append(remove);
-      // 信封态账号不用删除再重加：直接走网关内扫码，登录完成后原地换掉密文凭据。
-      if((row.status==='reauth_required'||row.tokenEnvelope)&&POOL_LOGIN[this.kind]){
-        const reauth=this.button(t(row.tokenEnvelope?'扫码重新登录':'重新登录'),()=>this.openLogin(row.id,row.region));
-        reauth.disabled=this.busy||this.loading;
-        card.append(reauth);
-      }
-      // CodeBuddy 国内版：每日签到（当天已签则只显示状态，悬浮可见回执）。
-      if(this.kind==='workbuddy'&&String(row.region||'').toLowerCase()!=='ai'){
-        const checkedToday=row.checkinAt&&new Date(row.checkinAt).toDateString()===new Date().toDateString();
-        if(checkedToday){
-          const done=this.node('span',t('已签到'),'account-muted pool-checkin-done');
-          done.title=row.checkinNote||'';
-          card.append(done);
-        }else{
-          const checkinBtn=this.button(t('签到'),()=>this.checkin(row));
-          checkinBtn.disabled=this.busy||this.loading;
-          card.append(checkinBtn);
-        }
-      }
-      // 国际版未开通：选地区 + 领 trial（14017 trial not activated 的出口）。
-      if(this.kind==='workbuddy'&&String(row.region||'').toLowerCase()==='ai'&&row.aiProvision==='pending'){
-        const wrap=this.node('div',undefined,'pool-provision');
-        const select=document.createElement('select');
-        select.setAttribute('aria-label',t('地区'));
-        for(const region of WORKBUDDY_AI_REGIONS){
-          const option=document.createElement('option');
-          option.value=region.code;option.textContent=t(region.label);
-          select.append(option);
-        }
-        const go=this.button(t('开通并领 Trial'),()=>this.provision(row,select.value));
-        go.disabled=this.busy||this.loading;
-        wrap.append(select,go);
-        card.append(wrap);
-      }
-      root.append(card);
+    if(!accounts.length){root.append(this.node('p',t('账号池为空。点击上方「导入当前登录」导入本机已登录的账号。'),'account-muted'));}
+    else{
+      const usable=accounts.filter(row=>!this.needsLogin(row)).sort((a,b)=>Number(b.active)-Number(a.active));
+      const expired=accounts.filter(row=>this.needsLogin(row));
+      if(usable.length)root.append(poolGroup(t('{name} 账号').replace('{name}',this.label),usable.map(row=>this.card(row))));
+      if(expired.length)root.append(poolGroup(t('需要重新登录'),expired.map(row=>this.card(row))));
     }
     const history=value.history||[];
     if(history.length){
@@ -466,4 +511,93 @@ class PoolPanel {
     }
   }
 }
-if(typeof module!=='undefined')module.exports={PoolPanel};
+
+/* 一组账号卡片：组标题 + 数量 + 卡片网格（桌面最多两列、手机单列，由 CSS 容器查询决定）。 */
+function poolGroup(title,cards){
+  const section=document.createElement('section');section.className='pool-group';
+  const head=document.createElement('div');head.className='pool-group-head';
+  const heading=document.createElement('h3');heading.textContent=title;
+  const count=document.createElement('span');count.textContent=String(cards.length);
+  head.append(heading,count);
+  const list=document.createElement('ul');list.className='pool-cards';list.append(...cards);
+  section.append(head,list);
+  return section;
+}
+
+/* 「全部」视图：汇总各 ACP 池与 Codex 已保存接入，按当前 / 其他已保存 / 需要重新登录分组。
+   卡片操作直接委托给所属池的 PoolPanel；Codex 的切换会重启桌面应用，仍回到 Codex 标签操作。 */
+class PoolOverview {
+  constructor({root,panels,codex,openCodex=()=>{}}){
+    Object.assign(this,{root,panels,codex,openCodex});
+  }
+  node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
+  refresh(){
+    for(const panel of this.panels)panel.refresh();
+    this.codex.refresh();
+  }
+  codexRows(){const value=this.codex.value();return value?.accounts||[];}
+  codexCard(row,active){
+    const t=BridgeI18n.t,card=this.node('li',undefined,'pool-card');
+    card.dataset.account=row.id;card.dataset.kind='codex';
+    const head=this.node('div',undefined,'pool-card-head'),identity=this.node('div',undefined,'pool-card-identity');
+    const mark=this.node('span','C','pool-card-mark');mark.setAttribute('aria-hidden','true');
+    const name=this.node('div',undefined,'pool-card-name');
+    name.append(this.node('h3',row.name));
+    const meta=['Codex',row.kind==='chatgpt'?(row.email||t('官方 ChatGPT 账号')):[row.baseUrl,row.model].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');
+    if(meta)name.append(this.node('p',meta,'pool-card-meta'));
+    identity.append(mark,name);
+    const pills=this.node('div',undefined,'pool-card-pills');
+    pills.append(this.node('span',active?t('当前接入'):t('备用'),'pool-pill'+(active?' current':'')));
+    head.append(identity,pills);card.append(head);
+    const usage=row.details?.usage,box=this.node('div',undefined,'pool-quota');
+    if(row.kind==='chatgpt'&&usage?.status==='ready'&&usage.limits?.length){
+      const helper=this.panels[0];
+      for(const bucket of usage.limits)for(const w of bucket.windows||[]){
+        const minutes=w.windowDurationMins;
+        const label=minutes?minutes%1440===0?minutes/1440+t(' 天'):minutes%60===0?minutes/60+t(' 小时'):minutes+t(' 分钟'):t('额度窗口');
+        const pct=w.remainingPercent==null?null:Math.min(100,Math.max(0,Math.round((100-w.remainingPercent)*10)/10));
+        helper.quotaWindow(box,{label:bucket.name+' · '+label,pct,high:pct!=null&&pct>=85,value:pct==null?t('暂未提供'):t('已用 ')+pct+'%',
+          meta:w.resetsAt?helper.resetMeta(w.resetsAt*1000,'后重置'):''});
+      }
+    }else box.append(this.node('p',row.kind==='chatgpt'?t('额度与切换在 Codex 标签中查看。'):t('自定义 API 接入，切换在 Codex 标签中操作。'),'account-muted'));
+    card.append(box);
+    const foot=this.node('div',undefined,'pool-card-foot'),actions=this.node('div',undefined,'pool-card-actions');
+    const open=document.createElement('button');open.type='button';open.textContent=t(active?'在 Codex 中管理':'在 Codex 中切换');open.onclick=()=>this.openCodex();
+    if(!active)open.className='pool-emphasis';
+    actions.append(open);foot.append(actions);card.append(foot);
+    return card;
+  }
+  render(){
+    const t=BridgeI18n.t,root=this.root;root.replaceChildren();
+    root.append(this.node('p',t('选择接入类型后，可刷新额度、导入或添加账号。'),'account-muted pool-overview-hint'));
+    for(const panel of this.panels)if(panel.error)root.append(this.node('p',panel.label+' · '+panel.error,'error'));
+    const current=[],saved=[],expired=[];
+    const codexValue=this.codex.value()||{};
+    for(const row of [...this.codexRows()].sort((a,b)=>Number(b.id===codexValue.activeId)-Number(a.id===codexValue.activeId))){
+      const active=row.id===codexValue.activeId;
+      (active?current:saved).push(this.codexCard(row,active));
+    }
+    for(const panel of this.panels){
+      for(const row of panel.rows()){
+        const card=panel.card(row,{prefix:true});
+        if(panel.needsLogin(row))expired.push(card);else if(row.active)current.push(card);else saved.push(card);
+      }
+    }
+    if(!current.length&&!saved.length&&!expired.length){
+      const loading=this.panels.some(panel=>panel.loading&&!panel.value);
+      root.append(this.node('p',loading?t('正在读取账号池…'):t('尚未保存任何账号。选择上方的接入类型后导入或添加账号。'),'account-muted'));
+      return;
+    }
+    if(current.length)root.append(poolGroup(t('当前账号'),current));
+    if(saved.length)root.append(poolGroup(t('其他已保存'),saved));
+    if(expired.length)root.append(poolGroup(t('需要重新登录'),expired));
+  }
+}
+
+// 点到菜单外面时收起打开的 ⋯ 菜单（<details> 本身不会自动收起）。
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  document.addEventListener('pointerdown',event=>{
+    for(const open of document.querySelectorAll('details.pool-more[open]'))if(!open.contains(event.target))open.open=false;
+  });
+}
+if(typeof module!=='undefined')module.exports={PoolPanel,PoolOverview};

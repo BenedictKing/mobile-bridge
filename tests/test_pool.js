@@ -176,3 +176,29 @@ test('icon copy buttons signal success through state and labels, keeping their i
   assert.equal(button.title,'复制');
   assert.ok(!classes.has('copied'));
 });
+
+test('overview groups every saved account by current / saved / needs sign-in',()=>{
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new FakeNode(tag)};
+  const {PoolOverview}=require('../web/pool.js');
+  const kimi=fixture('kimi').panel,minimax=fixture('minimax').panel;
+  kimi.label='Kimi';minimax.label='MiniMax';
+  kimi.value.accounts=[{id:'k2',label:'备用号',status:'active'},{id:'k1',label:'主号',active:true,status:'active',quota:{limits:[]}}];
+  minimax.value.accounts=[{id:'m1',label:'失效号',status:'reauth_required'}];
+  const root=new FakeNode('div');
+  const overview=new PoolOverview({root,panels:[kimi,minimax],codex:{value:()=>({activeId:'c1',accounts:[{id:'c1',name:'Codex 号',kind:'api',baseUrl:'https://x',model:'m'}]}),refresh(){}}});
+  overview.render();
+  const groups=find(root,node=>node.className==='pool-group').map(group=>({
+    title:group.children[0].children[0].textContent,
+    ids:group.children[1].children.map(card=>card.dataset.account),
+  }));
+  assert.deepEqual(groups,[
+    {title:'当前账号',ids:['c1','k1']},
+    {title:'其他已保存',ids:['k2']},
+    {title:'需要重新登录',ids:['m1']},
+  ]);
+  const expired=find(root,node=>node.dataset?.account==='m1')[0];
+  const labels=find(expired,node=>node.tag==='button').map(node=>node.textContent);
+  assert.ok(labels.includes('重新登录'),'失效账号只给重新登录出口');
+  assert.ok(!labels.includes('切换到此账号'),'失效账号不能切换');
+});
