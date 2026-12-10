@@ -32,6 +32,10 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
 const TEAM_STOP_REASON_PREFIXES={verify_failed:'验证未通过',budget_exhausted:'预算已用完'};
+// 停止原因是写进 Run/任务记录的整句，改文案后旧记录不会跟着变：旧版本句子在展示时
+// 换成现行句子（中英文界面都生效），旧句里暴露的内部协议名不再给用户看到。
+const TEAM_LEGACY_STOP_REASONS={'Lead 执行任务返回了 team-actions，而不是结果正文；请重试该任务':'主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务'};
+function teamStopReasonSource(reason){return TEAM_LEGACY_STOP_REASONS[reason]||reason;}
 /* 团队策略中可就地修改的数值项（服务端 teamPolicyIntFields 同口径的下限）。 */
 const TEAM_POLICY_FIELDS=[
   {key:'budgetUnits',min:0,label:'预算',note:'按任务派发次数计量；0 表示只统计、不因预算暂停。'},
@@ -43,7 +47,7 @@ const TEAM_POLICY_FIELDS=[
 ];
 function teamRunStopReasonText(run){
   // goal_loop: 前缀只供服务端识别续做语义（goal_feedback.go GoalLoopStopPrefix），不展示。
-  const t=BridgeI18n.t,reason=String(run&&run.stopReason||'').replace(/^goal_loop: /,'');
+  const t=BridgeI18n.t,reason=teamStopReasonSource(String(run&&run.stopReason||'').replace(/^goal_loop: /,''));
   if(reason.startsWith('verify_failed')&&run?.delivery?.verify?.status==='unknown')return t('检查验证环境并重新验证');
   // verify_failed / budget_exhausted 前缀供服务端路由续跑语义（goal_feedback.go DisplayStopReason 同口径），展示时换成中文。
   const prefix=Object.keys(TEAM_STOP_REASON_PREFIXES).find(key=>reason.startsWith(key));
@@ -192,15 +196,24 @@ function teamRunSessionsLabel(sessions,running){
 // Run 与事项共用的结果投影。传入 submit 时提供「确认符合要求」入口（走
 // goal-review assess，全部条件记为满足）；补充需求仍统一由聊天入口归集，
 // feedback 回调负责把用户带到团队聊天。
+// 目标操作的接口错误是服务端固定文案；参数校验错误带「目标评估参数无效：」前缀（goal_review.go goalInvalid），前后两段分别翻译。
+function teamGoalErrorText(message){
+  const t=BridgeI18n.t,prefix='目标评估参数无效：';
+  if(!message.startsWith(prefix))return t(message);
+  return t('目标评估参数无效')+(BridgeI18n.language()==='en'?': ':'：')+t(message.slice(prefix.length));
+}
 const teamGoalOperationIDs=new Map(); // 请求签名 -> 操作 ID：失败重试沿用同一 ID，服务端按幂等处理
-function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,runVersion,submit,updated,feedback}={}){
+// stopReasonShown：调用方已在别处展示了同一个 Run 的停止原因（Run 页页头），此处不再重复。
+function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,runVersion,submit,updated,feedback,stopReasonShown=false}={}){
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const box=node('section',undefined,'team-goal-review');
   const reviewable=!executionStatus||executionStatus==='completed';
   // 未正常完成的终局（失败、停止、结果未知）不能确认，但可以关闭追踪，结束「需要处理」。
   const ended=['failed','stopped','outcome_unknown'].includes(executionStatus);
   if(!reviewable&&!ended&&!outcome.closed&&!outcome.result?.text){box.hidden=true;return box;}
-  box.append(node('h3',t(outcome.label||'目标结果')),node('p',outcome.reason||'','muted'));
+  // reason 是服务端固定文案（用户写的关闭理由等原文查不到词条，按原文显示）。
+  box.append(node('h3',t(outcome.label||'目标结果')),node('p',t(outcome.reason||''),'muted'));
+  if(outcome.stopReason&&!stopReasonShown)box.append(node('p',t('停止原因：')+teamRunStopReasonText({stopReason:outcome.stopReason}),'muted'));
   if(outcome.result?.text){
     const result=node('details',undefined,'team-goal-result');result.open=true;
     result.append(node('summary',t(reviewable?'最终结果':'已有结果')));
@@ -220,7 +233,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   const checks=[['验证',outcome.contract?.verify],['审查',outcome.contract?.review]].filter(([,check])=>check&&(check.requirement==='required'||check.status!=='not_configured'));
   if(checks.length)box.append(node('p',checks.map(([label,check])=>t(label)+' · '+(check.requirement==='not_required'?t('本次不需要')+' · '+(check.reason||''):t(labels[check.status]||'未配置'))).join(' / '),'muted'));
   // 未有效通过的检查给出具体原因（如审查结论过期、未绑定工作区版本），告诉用户下一步。
-  for(const [,check] of checks)if(check.requirement!=='not_required'&&check.status!=='passed'&&check.reason)box.append(node('p',check.reason,'muted'));
+  for(const [,check] of checks)if(check.requirement!=='not_required'&&check.status!=='passed'&&check.reason)box.append(node('p',t(check.reason)+(check.taskId?' · '+check.taskId:''),'muted'));
   if(submit&&(reviewable||ended)&&!outcome.closed&&outcome.status!=='satisfied'&&outcome.contract?.criteria?.length){
     const actions=node('div',undefined,'team-run-actions team-goal-actions'),notice=node('p','','muted'),error=node('p','','error');
     // 同一请求签名沿用同一操作 ID：失败重试由服务端幂等处理。
@@ -231,7 +244,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
       payload.id=teamGoalOperationIDs.get(signature);
       control.disabled=true;error.textContent='';notice.textContent=t('正在处理…');
       try{const result=await submit(payload);teamGoalOperationIDs.delete(signature);notice.textContent=t(done);updated?.(result);}
-      catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):(failure.message||String(failure));control.disabled=false;}
+      catch(failure){notice.textContent='';error.textContent=failure.status===409?t('结果已更新，请刷新后重新确认'):teamGoalErrorText(failure.message||String(failure));control.disabled=false;}
     };
     if(reviewable){
       const confirm=node('button',t('确认符合要求'),'primary');confirm.type='button';confirm.disabled=!outcome.canConfirm;
@@ -2284,7 +2297,7 @@ class TeamRunScreen{
     for(const outcome of detail.goalOutcomes||[]){
       // 执行状态取 outcome 自带的视角（事项目标在共享 Run 中可先于整轮收尾）。
       const generation=this.generation;
-      body.append(renderTeamGoalReview(outcome,{runVersion:detail.version,
+      body.append(renderTeamGoalReview(outcome,{runVersion:detail.version,stopReasonShown:!!detail.stopReason,
         submit:payload=>this.request(this.runUrl('goal-review'),{method:'POST',body:payload}),
         updated:result=>{if(this.generation!==generation)return;this.detail=result;this.meta=null;this.render();}}));
     }
@@ -2594,7 +2607,7 @@ class TeamRunScreen{
     const forbiddenHits=teamForbiddenPathHits(task);
     if(forbiddenHits.length)card.append(this.node('p',t('改动了禁改文件：')+scopePaths(forbiddenHits),'error task-forbidden-hits'));
     // 停靠类 outcome 已由下方「停靠原因」按结构化码本地化，服务端整句不再重复展示。
-    if(task.stopReason&&task.status!=='completed'&&!TEAM_BLOCKED_OUTCOMES.has(task.outcome))card.append(this.node('p',t('停止原因：')+t(task.stopReason),'muted'));
+    if(task.stopReason&&task.status!=='completed'&&!TEAM_BLOCKED_OUTCOMES.has(task.outcome))card.append(this.node('p',t('停止原因：')+t(teamStopReasonSource(task.stopReason)),'muted'));
     // 停靠分类（§6.3 错误策略表）：quota/auth/not_configured 等停靠的任务停在
     // 当前分支并等用户处理，提示原因而不自动重试。
     const outcomeLabel=task.outcome?TEAM_TASK_OUTCOME_LABELS[task.outcome]:'';
@@ -3097,4 +3110,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
