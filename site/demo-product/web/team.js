@@ -217,10 +217,7 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
   if(outcome.result?.text){
     const result=node('details',undefined,'team-goal-result');result.open=true;
     result.append(node('summary',t(reviewable?'最终结果':'已有结果')));
-    const body=node('div',undefined,'message-body');
-    if(typeof renderMarkdown==='function')renderMarkdown(body,outcome.result.text,[],()=>'',{});
-    else body.textContent=outcome.result.text;
-    result.append(body);
+    result.append(teamMarkdownBody(outcome.result.text,'task-result-text'));
     if(outcome.result.truncated)result.append(node('p',t('结果摘要已截断，请在来源任务查看完整内容。'),'muted'));
     if(outcome.result.includesShared)result.append(node('p',t('包含共享任务输出'),'muted'));
     box.append(result);
@@ -300,6 +297,15 @@ function renderTeamGoalReview(outcome,{executionStatus=outcome.executionStatus,r
    state={busy,error,draft} 由调用方持有（帧重渲染不丢草稿与错误）；decide
    提交 decision 报文 response：选项类 {optionId}/{cancel:true}，输入类
    {action,content}。open 用 .approval 琥珀卡（需要你处理），已解决退成灰卡。 */
+// Agent 写的正文（结果、提问）按 Markdown 渲染，和聊天时间线一致；渲染器尚未加载时退回原文 pre，
+// Run 页加载完成后会整页重绘（app.js loadMarkdownRenderer）。fallbackClass 给 pre 的样式类，
+// bodyClass 给渲染后容器追加的样式类（任务结果用带边框、限高滚动的 task-result-markdown）。
+function teamMarkdownBody(text,fallbackClass,bodyClass=''){
+  if(typeof renderMarkdown!=='function'){const pre=document.createElement('pre');pre.textContent=text;if(fallbackClass)pre.className=fallbackClass;return pre;}
+  const body=document.createElement('div');body.className='message-body team-markdown-body'+(bodyClass?' '+bodyClass:'');
+  renderMarkdown(body,text,[],()=>'',{});
+  return body;
+}
 function renderTeamQuestionCard(question,{state,decide,rerender,openSession}){
   const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const button=text=>{const n=node('button',text);n.type='button';return n;};
@@ -312,7 +318,7 @@ function renderTeamQuestionCard(question,{state,decide,rerender,openSession}){
     head.append(teamStatusBadge('stopped',{stopped:status==='answered'?'已回答':status==='withdrawn'?'问题已撤回':status}));
     card.append(head);
   }
-  if(question.summary)card.append(node('pre',question.summary,open?undefined:'task-result-text'));
+  if(question.summary)card.append(teamMarkdownBody(question.summary,open?undefined:'task-result-text'));
   // 权限卡的命令或待审批计划正文：确认前必须能看到要批准的内容。
   if(open&&question.detail){
     const detail=node('details',undefined,'team-question-detail');detail.open=true;
@@ -2622,12 +2628,14 @@ class TeamRunScreen{
       resultHead.append(this.node('span',chars+' '+t('字符'),'muted'));
       if(result.truncated)resultHead.append(this.node('span',t('已截断'),'team-truncated'));
       box.append(resultHead);
-      // Lead 结果里的动作信封折叠为卡片（与聊天时间线同一解析），正文仍按原文 pre 展示。
+      // Lead 结果里的动作信封折叠为卡片（与聊天时间线同一解析），正文按 Markdown 渲染。
       if(result.result){
         const parts=typeof splitTeamActions==='function'?splitTeamActions(result.result):[{type:'text',text:result.result}];
-        // 没切出信封时按原文展示（保留首行缩进与空白）；切出时才修剪信封两侧的空行。
-        if(!parts.some(part=>part.type==='actions'))box.append(this.node('pre',result.result,'task-result-text'));
-        else for(const part of parts)box.append(part.type==='actions'?renderTeamActionsCard(part,t):this.node('pre',part.text.trim(),'task-result-text'));
+        for(const part of parts){
+          if(part.type==='actions'){box.append(renderTeamActionsCard(part,t));continue;}
+          const text=part.text.trim();
+          if(text)box.append(teamMarkdownBody(text,'task-result-text','task-result-markdown'));
+        }
       }
       card.append(box);
     }
@@ -3110,4 +3118,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamStopReasonSource,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamStopReasonSource,teamMarkdownBody,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
