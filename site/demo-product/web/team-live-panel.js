@@ -214,7 +214,7 @@ class TeamLivePanelController{
       head.append(title);
       const progress=this.progress();head.append(this.node('span',progress.completed+'/'+progress.total+' '+this.t('个任务'),'team-live-progress'));
       this.root.append(head);
-      if(this.run.nextAction?.label)this.root.append(this.node('p',this.t('下一步')+' · '+this.run.nextAction.label,'team-live-next'));
+      if(this.run.nextAction?.label)this.root.append(this.node('p',this.t('下一步')+' · '+this.t(this.run.nextAction.label),'team-live-next'));
       if(this.error)this.root.append(this.node('p',this.t('刷新失败：')+this.error,'error'));
       if(this.loading&&!this.detail){this.root.append(this.node('p',this.t('正在读取任务与交付证据…'),'muted'));return;}
       this.root.append(this.renderGraph(),this.renderMembers(),this.renderSelection());
