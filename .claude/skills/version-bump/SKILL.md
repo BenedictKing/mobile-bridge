@@ -30,7 +30,7 @@ allowed-tools: Bash, Read, Write, Edit
 打 tag 前必须确认 `.github/workflows/release.yml` 可用：
 
 1. `release.yml` 存在，validate 段读取 `VERSION` 校验 tag。
-2. 不再引用已移除的 `package.json`、`scripts/sign-update.cjs`、`desktop/update-public-key.pem`。
+2. 不引用已移除的桌面壳发布文件 `scripts/sign-update.cjs`、`desktop/update-public-key.pem`，也不从 `package.json` 取版本（它现在只服务 web 测试工具）。
 3. `RELEASE_NOTES.md` 存在。
 
 判定：
@@ -86,7 +86,7 @@ git log {base}..HEAD --pretty=%s | grep -cvE "^(Merge |chore\(release\))"
 - 扫描硬编码旧版本引用，报告中列出，**不自动修改**：
 
   ```bash
-  grep -rn "v{旧版本号}" README.md HOMEBREW.md docs/ 2>/dev/null
+  grep -rn "v{旧版本号}" README.md docs/ 2>/dev/null
   ```
 
 ### 4. RELEASE_NOTES.md 重写
