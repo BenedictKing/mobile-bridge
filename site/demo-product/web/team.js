@@ -100,6 +100,15 @@ const TEAM_TERMINAL_RUN_STATUSES=new Set(['completed','failed','cancelled','stop
    teamRunStopReasonText 同款纪律：中文照原文，其他语言交给 t() 的原文回落。 */
 const TEAM_ACTIVE_RUN_STATUSES=new Set(['created','planning','dispatching','collecting','reducing']);
 const TEAM_ATTENTION_RUN_STATUSES=new Set(['waiting_input','paused','failed','outcome_unknown']);
+// 越界写入（与 internal/team/scope.go ForbiddenPathHits 同口径）：编辑过的文件
+// 落在禁改路径或其目录下。禁改只是协作声明，事后核对让越界在任务卡上可见。
+function teamForbiddenPathHits(task){
+  const clean=path=>String(path||'').trim().replace(/^\.\//,'').replace(/\/$/,'');
+  const forbidden=(task?.forbiddenPaths||[]).map(clean).filter(path=>path&&path!=='.');
+  const touched=(task?.result&&typeof task.result==='object'?task.result.touchedPaths:null)||[];
+  if(!forbidden.length)return [];
+  return touched.map(clean).filter(path=>forbidden.some(rule=>path===rule||path.startsWith(rule+'/')));
+}
 function teamRunGroup(status){
   if(status&&typeof status==='object'){
     const run=status;status=run.status;
@@ -2582,6 +2591,8 @@ class TeamRunScreen{
     else if(task.reviewIndependenceLevel==='same_agent')metaBits.push(t('同类 Agent 审查'));
     if(this.detail.workspace?.writeLockHeldBy===task.id)metaBits.push(t('持有项目写锁'));
     if(metaBits.length)card.append(this.node('p',metaBits.join(' · '),'muted task-meta'));
+    const forbiddenHits=teamForbiddenPathHits(task);
+    if(forbiddenHits.length)card.append(this.node('p',t('改动了禁改文件：')+scopePaths(forbiddenHits),'error task-forbidden-hits'));
     // 停靠类 outcome 已由下方「停靠原因」按结构化码本地化，服务端整句不再重复展示。
     if(task.stopReason&&task.status!=='completed'&&!TEAM_BLOCKED_OUTCOMES.has(task.outcome))card.append(this.node('p',t('停止原因：')+t(task.stopReason),'muted'));
     // 停靠分类（§6.3 错误策略表）：quota/auth/not_configured 等停靠的任务停在
@@ -3086,4 +3097,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamTaskSessionId,teamRunSessionsLabel};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
