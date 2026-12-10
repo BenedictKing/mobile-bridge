@@ -32,8 +32,8 @@ const TEAM_TASK_OUTCOME_LABELS={rate_limited:'触发限流',quota:'额度不足'
 // 照原文（保留「登录过期」等细节）；其他语言按停靠任务的结构化 outcome 组装，匹配不上再查固定词条。
 const TEAM_BLOCKED_OUTCOMES=new Set(['quota','auth','not_configured']);
 const TEAM_STOP_REASON_PREFIXES={verify_failed:'验证未通过',budget_exhausted:'预算已用完'};
-// 停止原因是写进 Run/任务记录的整句，改文案后旧记录不会跟着变：旧版本句子在展示时
-// 换成现行句子（中英文界面都生效），旧句里暴露的内部协议名不再给用户看到。
+// 停止原因与任务错误是写进 Run/任务记录的整句（failTask 两处写同一句），改文案后旧记录
+// 不会跟着变：旧版本句子在展示时换成现行句子（中英文界面都生效），旧句里暴露的内部协议名不再给用户看到。
 const TEAM_LEGACY_STOP_REASONS={'Lead 执行任务返回了 team-actions，而不是结果正文；请重试该任务':'主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务'};
 function teamStopReasonSource(reason){return TEAM_LEGACY_STOP_REASONS[reason]||reason;}
 /* 团队策略中可就地修改的数值项（服务端 teamPolicyIntFields 同口径的下限）。 */
@@ -2612,7 +2612,7 @@ class TeamRunScreen{
     // 当前分支并等用户处理，提示原因而不自动重试。
     const outcomeLabel=task.outcome?TEAM_TASK_OUTCOME_LABELS[task.outcome]:'';
     if(outcomeLabel)card.append(this.node('p',t('停靠原因：')+t(outcomeLabel),'muted'));
-    if(task.error)card.append(this.node('p',t(task.error),'error'));
+    if(task.error)card.append(this.node('p',t(teamStopReasonSource(task.error)),'error'));
     const result=task.result;
     if(result&&typeof result==='object'){
       const box=this.node('div',undefined,'task-result');
@@ -3110,4 +3110,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamStopReasonSource,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
