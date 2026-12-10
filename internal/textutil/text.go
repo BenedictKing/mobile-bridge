@@ -28,6 +28,13 @@ func IsAgentsInstructionsMessage(text string) bool {
 		strings.HasPrefix(text, "# AGENTS.md instructions for ")
 }
 
+// pastedContent matches the wrapper Claude clients put around pasted text:
+// `<pasted_content id="…">` and `</pasted_content>` (Claude also writes the id on
+// the closing tag) each on their own line. The
+// pasted text is the user's input, so only the wrapper lines are dropped. Tags
+// mentioned inline in prose are not standalone lines and stay as written.
+var pastedContent = regexp.MustCompile(`(?ms)^<pasted_content(?:\s[^>\n]*)?>[ \t]*\n(.*?)\n</pasted_content(?:\s[^>\n]*)?>[ \t]*$`)
+
 // localCommandBlock matches the slash-command wrappers Claude-style CLIs
 // persist as user messages; none of them is a user question, so titles skip them.
 var localCommandBlock = regexp.MustCompile(`(?s)<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>.*?</(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr)>`)
@@ -115,6 +122,7 @@ func StripInternalReminders(text string) string {
 	cleaned := internalReminder.ReplaceAllString(text, "")
 	cleaned = environmentContext.ReplaceAllString(cleaned, "")
 	cleaned = agentsInstructions.ReplaceAllString(cleaned, "")
+	cleaned = pastedContent.ReplaceAllString(cleaned, "$1")
 	cleaned = StripArtifactPathHint(cleaned)
 	if cleaned == text {
 		return text

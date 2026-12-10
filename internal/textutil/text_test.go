@@ -197,3 +197,26 @@ func TestStripLeadingModeMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestStripInternalRemindersUnwrapsPastedContent(t *testing.T) {
+	pasted := "<pasted_content id=\"539f\">\nWarning: Calling the `verified` parameter\nReport this issue\n</pasted_content>"
+	if got := StripInternalReminders(pasted); got != "Warning: Calling the `verified` parameter\nReport this issue" {
+		t.Fatalf("应去掉粘贴包装、保留粘贴正文: %q", got)
+	}
+	if got := StripInternalReminders("看下这段：\n" + pasted + "\n怎么处理"); got != "看下这段：\nWarning: Calling the `verified` parameter\nReport this issue\n怎么处理" {
+		t.Fatalf("前后正文应保留: %q", got)
+	}
+	if got := TitleFromText(pasted); got == "" || strings.Contains(got, "pasted_content") {
+		t.Fatalf("标题不应包含粘贴包装: %q", got)
+	}
+	// Claude 实际写法：闭合标签也带 id。
+	if got := StripInternalReminders("前文\n<pasted_content id=\"539f\">\n粘贴正文\n</pasted_content id=\"539f\">"); got != "前文\n粘贴正文" {
+		t.Fatalf("闭合标签带 id 也应去掉: %q", got)
+	}
+	// 正文里提到标签（不独占一行或不成对）原样保留。
+	for _, text := range []string{"标题露出了 `<pasted_content id=\"539f\">` 标签", "<pasted_content id=\"x\">\n未闭合的粘贴"} {
+		if got := StripInternalReminders(text); got != text {
+			t.Fatalf("不应改动正文里的标签提及: %q -> %q", text, got)
+		}
+	}
+}
