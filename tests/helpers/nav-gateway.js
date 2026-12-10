@@ -29,7 +29,7 @@ function createGateway(){
     scope:{id:'run',text:run.goal,hash:'scope-'+run.id},status,label,reason,canConfirm,evidenceHash:'ev-'+run.id,
     contract:{revision:1,deliverableKind:'result',criteria:[{id:'original',text:run.goal,state:'unknown'}],
       verify:{requirement:'auto',status:'not_configured'},review:{requirement:'auto',status:'not_configured'}},
-    result:{text:'结果正文：'+run.goal}});
+    result:{text:'### 结果正文\n\n**'+run.goal+'**'}});
   const task=(id,status,extra={})=>({id,memberId:'reviewer',status,prompt:'任务 '+id,instructionsHead:'任务 '+id,...extra});
   const runs=[
     // 消息触发、仍在执行：画布当前 Run。

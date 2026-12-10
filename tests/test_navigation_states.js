@@ -88,6 +88,13 @@ for(const layout of ['desktop','compact'])for(const [hash,right,landed=hash] of 
 async function openTeamFromSidebar(page){await switchTab(page,'teams');await clickText(page,TEAM_ROW,'网页团队');}
 async function openRunsList(page){await click(page,'#team-canvas-runs');}
 
+// 深链直达 Run 页没有经过聊天页（Markdown 渲染器原本只随聊天加载），目标结果仍须按 Markdown 渲染。
+for(const layout of ['desktop','compact'])test(`${layout} · 深链直达 Run 页时目标结果按 Markdown 渲染`,{skip},()=>withApp({layout,hash:'#run=team-web/run-failed'},async({page})=>{
+  await page.waitForSelector('#team-run .team-goal-result .message-body h3',{timeout:5000});
+  const body=await page.$eval('#team-run .team-goal-result .message-body',node=>node.textContent);
+  assert.doesNotMatch(body,/###|\*\*/,'结果仍是未渲染的 Markdown 源文');
+}));
+
 test('团队聊天能打开该团队全部 Run：N7',{skip},()=>withApp({},async({page,gateway})=>{
   await openTeamFromSidebar(page);
   for(const run of gateway.runs.filter(row=>row.teamId==='team-web')){
