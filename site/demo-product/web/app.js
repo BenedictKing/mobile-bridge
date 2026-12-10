@@ -2615,6 +2615,11 @@ function loadSwarmPanel(){
   if(typeof TeamSwarmPanel!=='undefined')return;
   BridgeLazy.load('swarm').then(()=>teamRunScreen?.render()).catch(error=>lazyFailed('Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：',error));
 }
+// Run 页的目标结果用 Markdown 渲染；渲染器原本只随 openChat 加载，深链直达 Run 页时结果会退成纯文本。
+function loadMarkdownRenderer(){
+  if(typeof renderMarkdown==='function')return;
+  BridgeLazy.load('markdown').then(()=>teamRunScreen?.render()).catch(error=>lazyFailed('消息渲染组件加载失败，结果暂以纯文本显示；下次打开 Run 时重试：',error));
+}
 function loadGraphLayout(){
   if(globalThis.dagre)return;
   BridgeLazy.load('graph').then(()=>{teamsPanel?.render();teamRunScreen?.render();teamChat?.render();}).catch(error=>lazyFailed('图布局加载失败，已使用列表；下次进入团队视图时重试：',error));
@@ -2855,7 +2860,7 @@ function closeTeamRunView(){
 function openTeamRun(teamId,runId,fromRoute=false,taskId='',pendingRow=null){
   if(!teamRunScreen)return;
   invalidatePendingChatOpen();
-  loadGraphLayout();loadSwarmPanel();
+  loadGraphLayout();loadSwarmPanel();loadMarkdownRenderer();
   const fromDashboard=!!teamDashboardPage&&!teamDashboardPage.hidden;
   openRunRoute='#run='+encodeURIComponent(teamId)+'/'+encodeURIComponent(runId);
   if(fromRoute&&history.state?.teamRunReturnBack)teamRunReturnsBack=true;

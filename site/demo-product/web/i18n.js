@@ -2529,6 +2529,7 @@ const en={
   "团队画布加载失败，请重新打开团队聊天重试：": "The team canvas failed to load. Reopen the team chat to retry: ",
   "网关已更新，请刷新页面后重试": "The gateway was updated. Refresh the page and try again.",
   "Swarm 面板加载失败，Run 详情仍可使用；下次打开 Run 时重试：": "The Swarm panel failed to load. Run details remain available; reopen the run to retry: ",
+  "消息渲染组件加载失败，结果暂以纯文本显示；下次打开 Run 时重试：": "The message renderer failed to load, so results are shown as plain text. Reopen the run to retry: ",
   "完成后解锁：": "Unlocks after completion: ",
   "没有下游任务": "No downstream tasks",
   "定位任务": "Locate task",
