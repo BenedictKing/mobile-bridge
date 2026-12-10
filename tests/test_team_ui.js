@@ -288,6 +288,12 @@ test('legacy stop reasons display as the current wording without protocol names'
   const current='主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务';
   assert.equal(teamRunStopReasonText({stopReason:legacy}),BridgeI18n.t(current));
   assert.doesNotMatch(teamRunStopReasonText({stopReason:legacy}),/team-actions|[一-鿿]/);
+  // failTask 把同一句也写进任务错误：任务卡同样按现行文案显示。
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
+  screen.team=team;screen.detail={id:'r1',status:'failed',tasks:[],workspace:{}};
+  const card=text(screen.renderTask({id:'lead-d1-0',memberId:'buddy',status:'failed',error:legacy}));
+  assert.ok(card.includes(BridgeI18n.t(current)),card);
+  assert.doesNotMatch(card,/team-actions/);
 });
 test('goal API validation errors translate prefix and message separately',()=>{
   const {teamGoalErrorText}=require('../web/team.js');

@@ -597,7 +597,7 @@ class TeamChatController{
         station.append(who);
         // 失败/停靠的站点直接说出原因（Run 详情里也是这句），省掉一次跳转；全文放 title。
         const outcome=status==='stopped'&&TEAM_WORKFLOW_OUTCOME_LABELS[task.outcome];
-        const reason=failed?t_safe(String(task.error||'').trim()):outcome?t_safe(outcome):'';
+        const error=String(task.error||'').trim(),reason=failed?t_safe(typeof teamStopReasonSource==='function'?teamStopReasonSource(error):error):outcome?t_safe(outcome):'';
         if(reason){const line=this.node('span',reason,'team-workflow-reason');line.title=reason;station.append(line);}
         lanes.append(station);
       }
