@@ -110,7 +110,10 @@ func packageDependencyViolation(internalPrefix, importer, dependency string) str
 		allowed = []string{"jsoncompat", "planstore", "textutil"}
 	case "acpruntime":
 		allowed = []string{"acp", "acpadapter", "acpview", "agentmedia", "atomicfile", "command", "jsoncompat", "planstore", "subagents", "textutil"}
-	case "timeline", "command", "auth":
+	case "timeline":
+		// textutil 是无依赖的展示文本清理（剥离提醒、模式标记），时间线作为展示层可直接复用。
+		allowed = []string{"jsoncompat", "textutil"}
+	case "command", "auth":
 		allowed = []string{"jsoncompat"}
 	default:
 		return ""
@@ -159,6 +162,8 @@ func TestPackageDependencyRules(t *testing.T) {
 		{internal + "jsoncompat", "fmt", true},
 		{internal + "jsoncompat", internal + "model", false},
 		{internal + "timeline", internal + "model", false},
+		{internal + "timeline", internal + "textutil", true},
+		{internal + "command", internal + "textutil", false},
 		{internal + "auth", internal + "command", false},
 	}
 	for _, tc := range tests {

@@ -136,7 +136,7 @@ internal/team 只能通过自身声明的端口访问提交队列、会话及工
 
 ### ADR-009 HTTP 组合入口与基础包依赖方向
 
-internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil、runnotification、submission 不依赖其他 internal 包；model 只依赖 jsoncompat/textutil，timeline、command、auth 只依赖 jsoncompat。ACP 投影 acpview 只依赖 jsoncompat、planstore、textutil；ACP 运行时 acpruntime 只依赖 acp、acpadapter、acpview、agentmedia、atomicfile、command、jsoncompat、planstore、subagents、textutil。该清单按当前生产 import 固化，由 Go AST 门禁检查。
+internal/httpd 只能由 cmd/gateway 装配。atomicfile、jsoncompat、textutil、runnotification、submission 不依赖其他 internal 包；model、timeline 只依赖 jsoncompat/textutil，command、auth 只依赖 jsoncompat。ACP 投影 acpview 只依赖 jsoncompat、planstore、textutil；ACP 运行时 acpruntime 只依赖 acp、acpadapter、acpview、agentmedia、atomicfile、command、jsoncompat、planstore、subagents、textutil。该清单按当前生产 import 固化，由 Go AST 门禁检查。
 
 ## 优化任务池
 
