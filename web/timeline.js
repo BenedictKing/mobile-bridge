@@ -94,6 +94,14 @@ const responseAnnotations=(row,text=row?.text)=>{
     return {items,request:match[3]};
   }catch{return null;}
 };
+// 用户在 Agent 自己客户端里运行的斜杠命令（/doctor、/compact）：后端给出结构化的命令名与参数，按命令样式显示而不是当普通提问。
+const slashCommand=row=>row?.role==='user'&&typeof row.slashCommand?.name==='string'&&!!row.slashCommand.name;
+const slashCommandNode=command=>{
+  const node=document.createElement('div');node.className='slash-command';
+  const name=document.createElement('code');name.className='slash-command-name';name.textContent=command.name;node.append(name);
+  if(command.args){const args=document.createElement('span');args.className='slash-command-args';args.textContent=command.args;node.append(args);}
+  return node;
+};
 const commandRow=row=>row.role==='activity'&&(/^(commandExecution|CommandExecution)$/.test(row.kind)||row.toolKind==='execute');
 const shellResult=(row,text=row?.text)=>row?.role==='user'?(globalThis.BridgeShellCommand?.parse(text)||null):null;
 const shellDisplay=result=>globalThis.BridgeShellCommand.display(result);
@@ -622,6 +630,7 @@ class ChatTimeline {
     if(notice){node.dataset.kind='taskNotification';if(notice.severity)node.dataset.severity=notice.severity;}
     // CSS 以 data-tool（而非具体 kind）区分工具行：所有管线的工具调用折叠态一致。
     if(toolRow(row)&&!row.backgroundTask)node.dataset.tool='';
+    if(slashCommand(row))node.dataset.slashCommand='';
     if(commandRow(row)&&!row.backgroundTask){node.dataset.command='';node.dataset.commandStatus=commandState(row);}
     const heading=document.createElement(activity&&!steered&&!row.backgroundTask?'summary':'span');heading.className=activity?'':'who';
     // 助手消息不再逐条标注 Agent：一条会话只属于一个 Agent，身份在标题栏展示。
@@ -693,6 +702,8 @@ class ChatTimeline {
           promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
           restPreview.textContent=rest;restPreview.hidden=!rest;
           this.renderText(body,full,[...this.files.values()],()=>full);
+        }else if(slashCommand(row)){
+          body.append(slashCommandNode(row.slashCommand));
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=!text;
         more.hidden=detail?detail.next===null:!row.truncated;

@@ -175,6 +175,10 @@ func applyUser(builder *acpview.NativeBuilder, content any) string {
 		if text, ok := content.(string); ok {
 			// Same display cleanup as block content (reminders, paste wrappers).
 			text = acpview.Text(text)
+			if name, args, ok := textutil.ParseLocalCommand(text); ok {
+				builder.UserCommand(name, args)
+				return ""
+			}
 			builder.User(text)
 			return text
 		}
@@ -195,6 +199,10 @@ func applyUser(builder *acpview.NativeBuilder, content any) string {
 		return ""
 	}
 	text := acpview.Text(blocks)
+	if name, args, ok := textutil.ParseLocalCommand(text); ok {
+		builder.UserCommand(name, args)
+		return ""
+	}
 	builder.User(text)
 	return text
 }

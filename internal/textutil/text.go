@@ -39,6 +39,47 @@ var pastedContent = regexp.MustCompile(`(?ms)^<pasted_content(?:\s[^>\n]*)?>[ \t
 // persist as user messages; none of them is a user question, so titles skip them.
 var localCommandBlock = regexp.MustCompile(`(?s)<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>.*?</(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr)>`)
 
+// localCommandTags matches the three tags of a slash-command record. Claude
+// Code writes them in either order: `<command-name>` first for built-in
+// commands (/compact, /output-style), `<command-message>` first for skill and
+// plugin commands (/doctor); CodeBuddy writes only `<command-name>`.
+var localCommandTags = regexp.MustCompile(`(?s)<(command-name|command-message|command-args)>(.*?)</(?:command-name|command-message|command-args)>`)
+
+// ParseLocalCommand reads a slash-command record as the command name (with
+// its leading slash) and arguments; ok is false unless the text is exactly
+// those tags with a non-empty name, so prose that mentions a tag stays text.
+func ParseLocalCommand(text string) (name, args string, ok bool) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "<command-") {
+		return "", "", false
+	}
+	matches := localCommandTags.FindAllStringSubmatchIndex(text, -1)
+	rest := localCommandTags.ReplaceAllString(text, "")
+	if strings.TrimSpace(rest) != "" {
+		return "", "", false
+	}
+	for _, match := range matches {
+		value := strings.TrimSpace(text[match[4]:match[5]])
+		switch text[match[2]:match[3]] {
+		case "command-name":
+			if name == "" {
+				name = value
+			}
+		case "command-args":
+			if args == "" {
+				args = value
+			}
+		}
+	}
+	if name == "" {
+		return "", "", false
+	}
+	if !strings.HasPrefix(name, "/") {
+		name = "/" + name
+	}
+	return name, args, true
+}
+
 // Team dispatch envelopes (internal/team context.go / actions.go / review.go).
 // Kept as literals so textutil stays a leaf package; team tests pin them.
 const assignedTaskHeader = "[Assigned task]"

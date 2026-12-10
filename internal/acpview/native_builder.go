@@ -32,6 +32,38 @@ func (b *NativeBuilder) User(text string, attachments ...*jsoncompat.Object) {
 	b.awaiting = true
 }
 
+// UserCommand starts a turn for a slash command the user ran in the agent's
+// own client. The text stays the command as typed for clients that only read
+// text; slashCommand carries name and args so the timeline can style it.
+func (b *NativeBuilder) UserCommand(name, args string) {
+	if name == "" {
+		return
+	}
+	text := name
+	if args != "" {
+		text += " " + args
+	}
+	b.User(text)
+	turn := b.view.currentTurn()
+	if turn == nil {
+		return
+	}
+	items := messages(turn).Items
+	if len(items) == 0 {
+		return
+	}
+	message, _ := items[len(items)-1].(*jsoncompat.Object)
+	if message == nil {
+		return
+	}
+	command := jsoncompat.NewObject()
+	command.Set("name", name)
+	if args != "" {
+		command.Set("args", args)
+	}
+	message.Set("slashCommand", command)
+}
+
 func (b *NativeBuilder) Agent(text string) {
 	if text == "" {
 		return

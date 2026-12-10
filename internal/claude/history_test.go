@@ -177,6 +177,37 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 	}
 }
 
+// Skill commands put <command-message> before <command-name>; the record
+// must still read as the command, styled through slashCommand.
+func TestTranscriptReaderRendersSkillCommand(t *testing.T) {
+	root := t.TempDir()
+	const id = "session-skill-command"
+	path := filepath.Join(root, "project", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"user","cwd":"/work","origin":{"kind":"human"},"message":{"role":"user","content":"<command-message>doctor</command-message>\n<command-name>/doctor</command-name>\n<command-args>prompt-audit</command-args>"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /tmp/doctor"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"审计报告"}]}}
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := TranscriptReader(root)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	rows := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array).Items
+	user := rows[0].(*jsoncompat.Object)
+	command, _ := user.MustGet("slashCommand").(*jsoncompat.Object)
+	if user.MustGet("text") != "/doctor prompt-audit" || command == nil || command.MustGet("name") != "/doctor" || command.MustGet("args") != "prompt-audit" {
+		t.Fatalf("user=%s", jsoncompat.EncodeCompact(user))
+	}
+	if len(rows) != 2 || rows[1].(*jsoncompat.Object).MustGet("text") != "审计报告" {
+		t.Fatalf("rows=%s", jsoncompat.EncodeCompact(snapshot.Turns[0]))
+	}
+}
+
 func TestTranscriptReaderKeepsAutoCompactionInRunningTurn(t *testing.T) {
 	root := t.TempDir()
 	const id = "session-auto-compact"

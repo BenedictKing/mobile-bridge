@@ -194,6 +194,10 @@ main{background:var(--page);overflow:hidden}
 .message-body{min-width:0}
 .message.user{background:var(--user);padding:12px 16px;border-radius:18px 18px 4px 18px;margin-left:min(18%,96px)}
 .message.user .who{display:none}
+.message.user[data-slash-command]{padding:9px 14px}
+.slash-command{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;white-space:normal}
+.slash-command-name{font:600 var(--code-size)/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--signal);background:color-mix(in srgb,var(--signal) 12%,transparent);border-radius:var(--r-xs);padding:1px 7px}
+.slash-command-args{font:var(--code-size)/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text);overflow-wrap:anywhere}
 .message .who{font-size:12px;letter-spacing:0;margin-bottom:8px;color:var(--muted)}
 .message.assistant{padding:0}
 .message a{color:var(--green);text-underline-offset:3px}

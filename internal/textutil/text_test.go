@@ -220,3 +220,26 @@ func TestStripInternalRemindersUnwrapsPastedContent(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLocalCommand(t *testing.T) {
+	cases := []struct {
+		text, name, args string
+		ok               bool
+	}{
+		// Built-in commands: name first, indented siblings.
+		{"<command-name>/output-style</command-name>\n            <command-message>output-style</command-message>\n            <command-args>default</command-args>", "/output-style", "default", true},
+		// Skill commands: message first.
+		{"<command-message>doctor</command-message>\n<command-name>/doctor</command-name>\n<command-args>prompt-audit</command-args>", "/doctor", "prompt-audit", true},
+		// CodeBuddy: name only, without the slash.
+		{"<command-name>status</command-name>", "/status", "", true},
+		{"<command-message>doctor</command-message>", "", "", false},
+		{"<command-name>/doctor</command-name> 然后帮我看看", "", "", false},
+		{"请解释 <command-name>/doctor</command-name>", "", "", false},
+	}
+	for _, tc := range cases {
+		name, args, ok := ParseLocalCommand(tc.text)
+		if name != tc.name || args != tc.args || ok != tc.ok {
+			t.Errorf("ParseLocalCommand(%q) = %q, %q, %v", tc.text, name, args, ok)
+		}
+	}
+}

@@ -63,6 +63,27 @@ func TestTranscriptReaderCleansStringUserContent(t *testing.T) {
 	}
 }
 
+func TestTranscriptReaderRendersSlashCommand(t *testing.T) {
+	home := t.TempDir()
+	const id = "sess-command"
+	path := filepath.Join(ProjectsDir(home), "Users-test-work", id+".jsonl")
+	writeTranscript(t, path, `{"type":"message","role":"user","content":[{"type":"input_text","text":"<command-name>/status</command-name>"}],"cwd":"/work"}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"真正的问题"}]}
+`)
+	snapshot, err := TranscriptReader(home)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 2 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	user := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array).Items[0].(*jsoncompat.Object)
+	command, _ := user.MustGet("slashCommand").(*jsoncompat.Object)
+	if user.MustGet("text") != "/status" || command == nil || command.MustGet("name") != "/status" {
+		t.Fatalf("user=%s", jsoncompat.EncodeCompact(user))
+	}
+	if snapshot.Title != "真正的问题" {
+		t.Fatalf("title=%q", snapshot.Title)
+	}
+}
+
 func TestReadHistoryDerivesContextUsage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sess-usage.jsonl")
 	lines := []string{

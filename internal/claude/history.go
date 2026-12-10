@@ -418,8 +418,8 @@ func foldUserText(builder *acpview.NativeBuilder, text string, attachments ...*j
 	// activity row; no model reply follows the output, so the turn settles —
 	// awaiting one would keep the chat "running" whenever a later write makes
 	// the transcript look fresh.
-	if command := localCommandText(text); command != "" {
-		builder.User(command)
+	if name, args, ok := textutil.ParseLocalCommand(text); ok {
+		builder.UserCommand(name, args)
 		return ""
 	}
 	if output, failed, ok := localCommandOutput(text); ok {
@@ -435,21 +435,14 @@ func foldUserText(builder *acpview.NativeBuilder, text string, attachments ...*j
 	return text
 }
 
-// localCommandText renders a `<command-name>` record as the slash command the
-// user typed; "" when the text is not a local command record.
+// localCommandText renders a slash-command record as the command the user
+// typed; "" when the text is not a local command record.
 func localCommandText(text string) string {
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "<command-name>") {
+	name, args, ok := textutil.ParseLocalCommand(text)
+	if !ok {
 		return ""
 	}
-	name := notificationTag(text, "command-name")
-	if name == "" {
-		return ""
-	}
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
-	if args := notificationTag(text, "command-args"); args != "" {
+	if args != "" {
 		return name + " " + args
 	}
 	return name

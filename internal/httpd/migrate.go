@@ -217,7 +217,7 @@ func migrationHarnessRecord(entry migrationEntry) (migrationEntry, bool) {
 	}
 	text := entry.text
 	switch {
-	case strings.HasPrefix(text, "<command-name>"), strings.HasPrefix(text, "<local-command-stdout>"),
+	case localCommandRecord(text), strings.HasPrefix(text, "<local-command-stdout>"),
 		textutil.IsAgentsInstructionsMessage(text):
 		return entry, false
 	case strings.HasPrefix(text, "[Request interrupted"):
@@ -1287,4 +1287,9 @@ func (h *handler) migrationCatalog(target *acpruntime.Manager, session *acprunti
 		}
 	}
 	return result
+}
+
+func localCommandRecord(text string) bool {
+	_, _, ok := textutil.ParseLocalCommand(text)
+	return ok
 }

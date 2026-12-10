@@ -446,6 +446,22 @@ test('Codex response annotations display literal selections, every comment and t
   timeline.dispose();
 });
 
+test('slash commands render as a command chip, not as Markdown prose',()=>{
+  const rendered=[],{timeline}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});
+  const node=timeline.renderRow({key:'u1',role:'user',text:'/doctor prompt-audit',slashCommand:{name:'/doctor',args:'prompt-audit'},version:'v1'},false),body=node.children[1];
+  assert.equal(node.dataset.slashCommand,'');
+  const chip=body.children[0];
+  assert.equal(chip.className,'slash-command');
+  assert.deepEqual(chip.children.map(child=>[child.className,child.textContent]),[['slash-command-name','/doctor'],['slash-command-args','prompt-audit']]);
+  assert.deepEqual(rendered,[]);
+  const bare=timeline.renderRow({key:'u2',role:'user',text:'/compact',slashCommand:{name:'/compact'},version:'v1'},false);
+  assert.deepEqual(bare.children[1].children[0].children.map(child=>child.className),['slash-command-name']);
+  // 没有结构化字段的普通提问，即使以斜杠开头也按正文渲染。
+  const prose=timeline.renderRow({key:'u3',role:'user',text:'/tmp 下有什么',version:'v1'},false);
+  assert.equal(prose.dataset.slashCommand,undefined);assert.deepEqual(rendered,['/tmp 下有什么']);
+  timeline.dispose();
+});
+
 for(let level=1;level<=6;level++)test('annotation labels support Markdown heading level '+level,()=>{
   const rendered=[],{timeline,ids}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});
   const raw=annotatedMessage([{text:'所选回复'}]).replace(/^Response annotations:/,'#'.repeat(level)+' Response annotations:').replace('\nMy request:\n','\n'+'#'.repeat(7-level)+' My request:\n'),row={key:'u',role:'user',text:raw};
