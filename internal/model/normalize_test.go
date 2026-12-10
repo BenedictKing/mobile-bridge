@@ -172,3 +172,35 @@ func TestNormalizeStateReconcilesCanonicalHistory(t *testing.T) {
 		t.Fatal("canonical history did not reconcile replay following the optimistic turn")
 	}
 }
+
+// The desktop-queue path prepends a standalone "Files mentioned" input part.
+// It must become file attachments, not markdown that swallows the request.
+func TestNormalizeUserMessageSplitsMentionedFiles(t *testing.T) {
+	item := normalizeFixture(t, `{
+		"id":"u1","type":"userMessage",
+		"content":[
+			{"type":"text","text":"# Files mentioned by the user:\n- /tmp/up/internal/original.md\n- /tmp/shot.png"},
+			{"type":"text","text":"长文章中间的title衔接没做好"},
+			{"type":"localImage","path":"/tmp/shot.png"}
+		]
+	}`)
+	row := NormalizeItem(item)
+	if row.MustGet("text") != "长文章中间的title衔接没做好" {
+		t.Fatalf("文件引用混入正文: %s", jsoncompat.EncodeCompact(row))
+	}
+	attachments := arr(row.MustGet("attachments"))
+	if attachments == nil || len(attachments.Items) != 2 {
+		t.Fatalf("附件数量错误: %s", jsoncompat.EncodeCompact(row))
+	}
+	file := obj(attachments.Items[1])
+	if file.MustGet("type") != "file" || file.MustGet("path") != "/tmp/up/internal/original.md" || file.MustGet("name") != "original.md" {
+		t.Fatalf("文件附件错误: %s", jsoncompat.EncodeCompact(file))
+	}
+
+	// User prose that merely contains the marker stays untouched.
+	prose := NormalizeItem(normalizeFixture(t, `{"id":"u2","type":"userMessage",
+		"content":[{"type":"text","text":"# Files mentioned by the user:\n这不是列表"}]}`))
+	if prose.MustGet("attachments") != nil || !strings.Contains(prose.MustGet("text").(string), "这不是列表") {
+		t.Fatalf("普通正文被误判: %s", jsoncompat.EncodeCompact(prose))
+	}
+}

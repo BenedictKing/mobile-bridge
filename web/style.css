@@ -71,6 +71,7 @@
 .timeline .attachment-image{display:block;max-width:min(100%,360px);max-height:260px;margin:8px 0;border:1px solid var(--line);border-radius:var(--r-md);object-fit:contain;background:var(--raised)}
 .attachment-chip{background:var(--surface)}.attachment-thumb{width:40px;height:40px;object-fit:cover;background:var(--surface)}
 .timeline .attachment-image{min-height:80px;background:var(--surface)}
+.timeline .timeline-file{max-width:min(100%,360px);margin:8px 0}.timeline .timeline-file .attachment-info strong{font-size:13px}
 
 /* 整个聊天区接受拖入文件：悬停时显示全区域遮罩提示 */
 .chat.drag-target::after{content:attr(data-drop-hint);position:absolute;inset:10px;z-index:5;display:flex;align-items:center;justify-content:center;padding:20px;border:2px dashed var(--green);border-radius:18px;background:rgba(247,247,242,.9);background:color-mix(in srgb,var(--page) 90%,transparent);color:var(--green);font-size:15px;font-weight:600;text-align:center;pointer-events:none}

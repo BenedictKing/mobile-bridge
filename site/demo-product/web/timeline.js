@@ -106,6 +106,21 @@ const commandRow=row=>row.role==='activity'&&(/^(commandExecution|CommandExecuti
 const shellResult=(row,text=row?.text)=>row?.role==='user'?(globalThis.BridgeShellCommand?.parse(text)||null):null;
 const shellDisplay=result=>globalThis.BridgeShellCommand.display(result);
 const sleepRow=row=>row.role==='activity'&&row.kind==='sleep';
+// 用户消息引用的文件（Codex 的 Files mentioned 等）按输入框附件卡片的样式独立显示，不再混进正文。
+const fileAttachment=item=>item?.type==='file'&&!!item.name;
+const attachmentSize=size=>Number.isFinite(size)&&size>0?(size/1024/1024>=1?(size/1024/1024).toFixed(1)+' MB':Math.ceil(size/1024)+' KB'):'';
+const fileAttachmentCard=item=>{
+  const card=document.createElement('div');card.className='attachment-chip timeline-file';
+  const info=document.createElement('div');info.className='attachment-info';
+  const name=document.createElement('strong');name.textContent=item.name;name.title=item.name;info.append(name);
+  const size=attachmentSize(item.size);
+  if(size){const meta=document.createElement('small');meta.textContent=size;info.append(meta);}
+  card.append(info);return card;
+};
+const attachmentSummary=row=>{
+  const rest=(row.attachments||[]).filter(item=>!fileAttachment(item));
+  return rest.length?timelineText('附件：')+rest.map(a=>a.name||a.type).join('、'):'';
+};
 const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
 const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
 const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
@@ -755,11 +770,11 @@ class ChatTimeline {
           const image=document.createElement('img');image.className='attachment-image';image.alt=item.name||timelineText('图片附件');
           image.loading='lazy';image.decoding='async';image.src=source;
           image.onerror=()=>{if(!image.dataset.publicFallback)link.remove();};link.append(image);attachments.append(link);
-        }
+        }else if(fileAttachment(item))attachments.append(fileAttachmentCard(item));
       }
-      const attachment=document.createElement('small');attachment.className='muted';
-      attachment.textContent=timelineText('附件：')+row.attachments.map(a=>a.name||a.type).join('、');
-      attachments.append(attachment);node.append(attachments);
+      const summary=attachmentSummary(row);
+      if(summary){const attachment=document.createElement('small');attachment.className='muted';attachment.textContent=summary;attachments.append(attachment);}
+      node.append(attachments);
     }
     if(activity){node.open=!!open;node.ontoggle=()=>{if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
     return node;
@@ -934,7 +949,7 @@ class ChatTimeline {
       const more=node.querySelector('.detail-more');
       if(more&&!more.disabled)more.textContent=timelineText(this.details.has(key)?'继续加载正文':'展开完整内容');
       const attachment=node.querySelector('.timeline-attachments small.muted');
-      if(attachment)attachment.textContent=timelineText('附件：')+row.attachments.map(a=>a.name||a.type).join('、');
+      if(attachment)attachment.textContent=attachmentSummary(row);
     }
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch.rows);

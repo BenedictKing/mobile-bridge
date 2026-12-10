@@ -145,6 +145,73 @@ func UserDisplayText(text string) string {
 	return request
 }
 
+// fileReferencePaths recognizes the standalone input part the gateway's
+// desktop-queue path prepends (codex addAppServerFileReferences): the marker
+// line followed only by "- <path>" lines. Anything else returns nil so real
+// user text is never reinterpreted.
+func fileReferencePaths(text string) []string {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")), "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[0]) != filesMarker {
+		return nil
+	}
+	paths := make([]string, 0, len(lines)-1)
+	for _, line := range lines[1:] {
+		path, ok := strings.CutPrefix(line, "- ")
+		if path = strings.TrimSpace(path); !ok || path == "" {
+			return nil
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+// splitFileReferences drops file-reference parts from a user message's
+// content and returns them as file attachments, so the timeline renders the
+// files as cards instead of a markdown heading + list that swallows the
+// request text. Paths already carried by an image part are not repeated.
+func splitFileReferences(content any) (any, []any) {
+	list := arr(content)
+	if list == nil {
+		return content, nil
+	}
+	images := map[string]bool{}
+	for _, value := range list.Items {
+		if part := obj(value); part != nil {
+			if path, _ := part.MustGet("path").(string); path != "" {
+				images[path] = true
+			}
+		}
+	}
+	kept := &jsoncompat.Array{}
+	var files []any
+	for _, value := range list.Items {
+		part := obj(value)
+		if part != nil {
+			if kind, _ := part.MustGet("type").(string); textPartType(kind) {
+				text, _ := part.MustGet("text").(string)
+				if paths := fileReferencePaths(text); paths != nil {
+					for _, path := range paths {
+						if images[path] {
+							continue
+						}
+						file := jsoncompat.NewObject()
+						file.Set("type", "file")
+						file.Set("path", path)
+						file.Set("name", path[strings.LastIndexAny(path, `/\`)+1:])
+						files = append(files, file)
+					}
+					continue
+				}
+			}
+		}
+		kept.Items = append(kept.Items, value)
+	}
+	if len(kept.Items) == len(list.Items) {
+		return content, nil
+	}
+	return kept, files
+}
+
 // RequestID mirrors the truthy or-chain over the client id fields.
 func RequestID(item *jsoncompat.Object) any {
 	for _, key := range [...]string{"clientId", "clientUserMessageId", "client_id"} {
@@ -366,6 +433,7 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 	row.Set("id", item.MustGet("id"))
 	row.Set("kind", kindValue)
 	row.Set("status", item.MustGet("status"))
+	var fileReferences []any
 	switch kind {
 	case "userMessage", "steeringUserMessage":
 		if kind == "steeringUserMessage" {
@@ -378,7 +446,9 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 			item = merged
 		}
 		row.Set("requestId", jsoncompat.PyStr(RequestID(item)))
-		text := UserDisplayText(TextContent(getDefault(item, "content", &jsoncompat.Array{})))
+		var content any
+		content, fileReferences = splitFileReferences(getDefault(item, "content", &jsoncompat.Array{}))
+		text := UserDisplayText(TextContent(content))
 		if replies := QuestionReplies(text); len(replies) > 0 {
 			parts := []string{}
 			for _, reply := range replies {
@@ -569,6 +639,7 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 			}
 		}
 	}
+	attachments.Items = append(attachments.Items, fileReferences...)
 	if len(attachments.Items) > 0 {
 		row.Set("attachments", attachments)
 	}

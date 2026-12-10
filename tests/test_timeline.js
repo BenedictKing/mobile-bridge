@@ -462,6 +462,21 @@ test('slash commands render as a command chip, not as Markdown prose',()=>{
   timeline.dispose();
 });
 
+test('mentioned files render as attachment cards, outside the message text',()=>{
+  const rendered=[],{timeline}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});
+  const node=timeline.renderRow({key:'u1',role:'user',text:'长文章中间的 title 衔接没做好',version:'v1',attachments:[{type:'file',name:'组织OS.md',size:27652},{type:'localImage',name:'a.png'}]},false);
+  assert.deepEqual(rendered,['长文章中间的 title 衔接没做好']);
+  const box=node.children.find(child=>child.className==='timeline-attachments');
+  const card=box.children.find(child=>child.className==='attachment-chip timeline-file');
+  assert.deepEqual(card.children[0].children.map(child=>child.textContent),['组织OS.md','28 KB']);
+  // 文件已经有卡片，摘要只列其余附件；全是文件时不再追加「附件：」。
+  assert.equal(box.children.at(-1).textContent,'附件：a.png');
+  const only=timeline.renderRow({key:'u2',role:'user',text:'看看',version:'v1',attachments:[{type:'file',name:'b.md'}]},false);
+  const onlyBox=only.children.find(child=>child.className==='timeline-attachments');
+  assert.deepEqual(onlyBox.children.map(child=>child.className),['attachment-chip timeline-file']);
+  timeline.dispose();
+});
+
 for(let level=1;level<=6;level++)test('annotation labels support Markdown heading level '+level,()=>{
   const rendered=[],{timeline,ids}=setup({renderText(node,text){node.textContent=text;rendered.push(text);}});
   const raw=annotatedMessage([{text:'所选回复'}]).replace(/^Response annotations:/,'#'.repeat(level)+' Response annotations:').replace('\nMy request:\n','\n'+'#'.repeat(7-level)+' My request:\n'),row={key:'u',role:'user',text:raw};

@@ -317,6 +317,45 @@ func TestAnnotateAttachmentsUploadLedger(t *testing.T) {
 	}
 }
 
+// File references resolve to the upload's original name and size; the
+// local path never reaches the client.
+func TestAnnotateFileAttachmentsUseUploadName(t *testing.T) {
+	dir := t.TempDir()
+	server := New(auth.NewAuth(auth.Config{Mode: "none"}), fsys{}, 8792, "instance")
+	server.Uploads = uploads.New(dir)
+	id := uuid.NewString()
+	if _, err := server.Uploads.Put("thread-1", id, "组织OS.md", []byte("# title\n")); err != nil {
+		t.Fatal(err)
+	}
+	localPath := filepath.Join(dir, "uploads", "thread-1", id, "internal", "original.md")
+	row := func(path string) *jsoncompat.Object {
+		attachment := jsoncompat.NewObject()
+		attachment.Set("type", "file")
+		attachment.Set("path", path)
+		attachment.Set("name", filepath.Base(path))
+		message := jsoncompat.NewObject()
+		message.Set("role", "user")
+		message.Set("attachments", &jsoncompat.Array{Items: []any{attachment}})
+		return message
+	}
+	rows := &jsoncompat.Array{Items: []any{row(localPath), row(filepath.Join(dir, "notes.txt"))}}
+	server.annotateAttachments("thread-1", rows)
+
+	uploaded := firstAttachment(t, rows.Items[0].(*jsoncompat.Object))
+	if uploaded.MustGet("name") != "组织OS.md" || jsoncompat.PyStr(uploaded.MustGet("size")) != "8" {
+		t.Fatalf("upload file annotation wrong: %s", uploaded)
+	}
+	other := firstAttachment(t, rows.Items[1].(*jsoncompat.Object))
+	if other.MustGet("name") != "notes.txt" {
+		t.Fatalf("plain file name wrong: %s", other)
+	}
+	for _, attachment := range []*jsoncompat.Object{uploaded, other} {
+		if _, has := attachment.Get("path"); has {
+			t.Fatalf("file attachment leaked its path: %s", attachment)
+		}
+	}
+}
+
 func TestContentDispositionIncludesASCIIFallback(t *testing.T) {
 	tests := []struct {
 		disposition string

@@ -133,6 +133,58 @@ func (s *Server) annotateAttachments(threadID string, rows *jsoncompat.Array) {
 		}
 		attachment.Delete("path")
 	})
+	s.annotateFileAttachments(threadID, rows)
+}
+
+// annotateFileAttachments resolves non-image file references (Codex "Files
+// mentioned" parts, ACP resource links) against the upload ledger so the card
+// shows the original upload name and size instead of internal/original.md;
+// the local path is dropped like image paths.
+func (s *Server) annotateFileAttachments(threadID string, rows *jsoncompat.Array) {
+	var files []*jsoncompat.Object
+	paths := map[string]bool{}
+	for _, rowValue := range rows.Items {
+		row, _ := rowValue.(*jsoncompat.Object)
+		if row == nil {
+			continue
+		}
+		attachments, _ := row.MustGet("attachments").(*jsoncompat.Array)
+		if attachments == nil {
+			continue
+		}
+		for _, item := range attachments.Items {
+			attachment, _ := item.(*jsoncompat.Object)
+			if attachment == nil || attachment.MustGet("type") != "file" {
+				continue
+			}
+			if path, _ := attachment.MustGet("path").(string); path != "" {
+				files = append(files, attachment)
+				paths[artifacts.Identity(path)] = true
+			}
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	var uploadsByPath map[string]*jsoncompat.Object
+	if s.Uploads != nil {
+		uploadsByPath = s.Uploads.ByPath(threadID, paths)
+	}
+	for _, attachment := range files {
+		path, _ := attachment.MustGet("path").(string)
+		if upload := uploadsByPath[artifacts.Identity(path)]; upload != nil {
+			if name, _ := upload.MustGet("name").(string); name != "" {
+				attachment.Set("name", name)
+			}
+			if size, ok := upload.Get("size"); ok && size != nil {
+				attachment.Set("size", size)
+			}
+		}
+		if name, _ := attachment.MustGet("name").(string); name == "" {
+			attachment.Set("name", filepath.Base(path))
+		}
+		attachment.Delete("path")
+	}
 }
 
 func eachImageAttachment(rows *jsoncompat.Array, visit func(attachment *jsoncompat.Object)) {
