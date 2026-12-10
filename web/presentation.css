@@ -1238,6 +1238,16 @@ body:has(#teams-button.active) .team-toolbar .team-synced{display:none}
 .team-canvas-detail-section h3{color:var(--muted);letter-spacing:.02em}
 .team-canvas-source{border-color:var(--line);border-radius:var(--r-sm);background:var(--raised);color:var(--text)}
 .team-canvas-source:hover{border-color:var(--control);background:var(--active)}
+.team-canvas-run-row{display:grid;gap:2px;white-space:normal;border-left:3px solid var(--canvas-line)}
+.team-canvas-run-row[data-tone=failed]{border-left-color:var(--canvas-failed)}
+.team-canvas-run-row[data-tone=review]{border-left-color:var(--canvas-review)}
+.team-canvas-run-row[data-tone=active]{border-left-color:var(--canvas-active)}
+.team-canvas-run-row[data-tone=complete]{border-left-color:var(--canvas-complete)}
+.team-canvas-run-status{font-weight:650}
+.team-canvas-run-row[data-tone=failed] .team-canvas-run-status{color:var(--canvas-failed)}
+.team-canvas-run-row[data-tone=review] .team-canvas-run-status{color:var(--canvas-review)}
+.team-canvas-run-goal{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+.team-canvas-run-time{color:var(--muted);font-size:11px}
 .team-canvas-task{border-top-color:var(--line)}
 .team-canvas-detail .task-instructions,.team-canvas-detail .team-live-selection>p{color:var(--text)}
 .team-canvas-detail-footer{border-top-color:var(--line);background:var(--canvas-subtle)}

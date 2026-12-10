@@ -160,7 +160,7 @@ test('run back returns to its team on a desktop deep link or its originating das
     teamChat:{teamById(){return null;}},
     openRunRoute:'#run=t1/r1',
     openTeamChat:async value=>{opened.push(value);},
-    toast(){},detailPushed:false,teamRunReturnsToDashboard:false,
+    toast(){},detailPushed:false,teamRunReturnsBack:false,
     location:{hash:'#run=t1/r1',pathname:'/',search:''},
     history:{back(){calls.push(['back']);},replaceState(){calls.push(['replace']);}},
   };
@@ -170,9 +170,9 @@ test('run back returns to its team on a desktop deep link or its originating das
   assert.deepEqual(calls,[['close']],'must not pop history or clear back to the home page');
   assert.equal(context.openRunRoute,'');
   calls.length=0;opened.length=0;
-  context.teamRunReturnsToDashboard=true;
+  context.teamRunReturnsBack=true;
   context.closeRun();
   assert.deepEqual(opened,[],'dashboard entry must return through browser history');
   assert.deepEqual(calls,[['close'],['back']]);
-  assert.equal(context.teamRunReturnsToDashboard,false);
+  assert.equal(context.teamRunReturnsBack,false);
 });

@@ -140,6 +140,31 @@ for(const layout of ['desktop','compact'])test(`${layout} · 从工作台进入�
   assert.equal((await observe(page)).right,'dashboard','从工作台进 Run 后返回');
 }));
 
+// 返回按钮与浏览器返回必须落到同一处；桌面上团队聊天 → Run 后后退不能直接离开应用。
+for(const layout of ['desktop','compact'])test(`${layout} · 团队聊天打开 Run 后返回回到团队聊天：N6`,{skip},()=>withApp({layout},async({page})=>{
+  await openTeamFromSidebar(page);
+  const openRun=async()=>{
+    await openRunsList(page);
+    await clickText(page,'#team-canvas-detail','补齐测试');
+    assert.equal((await observe(page)).right,'run:补齐测试');
+  };
+  await openRun();
+  await page.locator('#team-run .team-run-back').first().click();await settle(page);
+  assert.equal((await observe(page)).right,'team:网页团队','返回按钮回到团队聊天');
+  await openRun();
+  await page.goBack();await settle(page);
+  const back=await observe(page);
+  assert.equal(back.right,'team:网页团队','浏览器返回回到团队聊天');
+  assert.equal(back.hash,'#team=team-web');
+  if(layout==='compact'){
+    // 两种返回都不能多留历史条目：再返回一次必回列表。
+    await page.goBack();await settle(page);
+    const list=await observe(page);
+    assert.equal(list.listVisible,true,'再返回一次回到列表');
+    assert.equal(list.tab,'teams');
+  }
+}));
+
 for(const layout of ['desktop','compact'])test(`${layout} · Run 页打开成员会话后返回回到 Run：N6`,{skip},()=>withApp({layout,hash:'#run=team-web/run-active'},async({page})=>{
   await page.locator('#team-run').getByText('打开原会话').first().click();await settle(page);
   const opened=await observe(page);

@@ -354,14 +354,19 @@ class TeamCanvasController{
     const group=run=>typeof teamRunGroup==='function'?teamRunGroup(run):'';
     const at=run=>Date.parse(run.updatedAt||run.createdAt||'')||0;
     const rows=[...runs].sort((a,b)=>(group(b)==='attention')-(group(a)==='attention')||at(b)-at(a));
+    // 状态在前、目标截成两行：同一团队的 Run 目标常常只差中间几个词，状态色
+    // （与画布图例同一套色调）才是扫一眼就要分清的信息；全文见 title 与 Run 页。
+    const tone=run=>run.status==='failed'?'failed':{attention:'review',active:'active'}[group(run)]||'complete';
     for(const run of rows){
       const status=this.t(typeof teamRunStatusLabel==='function'?teamRunStatusLabel(run.status):run.status);
       const parts=[status];
       if(group(run)==='attention')parts.unshift(this.t('需处理'));
       if(run.outcome?.label&&!run.outcome.closed)parts.push(this.t(run.outcome.label));
-      if(at(run))parts.push(new Date(at(run)).toLocaleString(typeof BridgeI18n!=='undefined'?BridgeI18n.locale():undefined));
-      const button=this.button((run.goal||run.id)+'\n'+parts.join(' · '),'plain team-canvas-source team-canvas-run-row',()=>this.openRun?.(team.id,run.id));
-      button.dataset.runId=run.id;button.dataset.group=group(run);
+      const button=this.button(undefined,'plain team-canvas-source team-canvas-run-row',()=>this.openRun?.(team.id,run.id));
+      button.append(this.node('span',parts.join(' · '),'team-canvas-run-status'),this.node('span',run.goal||run.id,'team-canvas-run-goal'));
+      if(at(run))button.append(this.node('span',new Date(at(run)).toLocaleString(typeof BridgeI18n!=='undefined'?BridgeI18n.locale():undefined),'team-canvas-run-time'));
+      button.title=run.goal||run.id;
+      button.dataset.runId=run.id;button.dataset.group=group(run);button.dataset.tone=tone(run);
       body.append(button);
     }
   }
