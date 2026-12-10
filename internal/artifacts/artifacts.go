@@ -29,6 +29,12 @@ const MaxStreamFile = 512 * 1024 * 1024
 var markdownPath = regexp.MustCompile(`!?\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\n]+))\)`)
 var visualizationPath = regexp.MustCompile(`(?m)^[\t ]*\x{E200}visualize\x{E202}([^\r\n]+)\x{E201}[\t ]*\r?$`)
 
+// citationPath matches Codex inline file citations
+// (:codex-file-citation{path="…" purpose="source"}) and captures the path
+// attribute, quoted (with \" escapes) or bare.
+var citationPath = regexp.MustCompile(`::?codex-file-citation\{(?:[^}"\n]|"(?:[^"\\\n]|\\.)*")*?\bpath=(?:"((?:[^"\\\n]|\\.)*)"|([^\s}]+))`)
+var citationEscape = regexp.MustCompile(`\\(.)`)
+
 // User scope references may be bare absolute paths, quoted paths with spaces,
 // or Markdown targets. Relative prose never grants access outside the cwd.
 var userPath = regexp.MustCompile("`([^`\r\n]+)`|\"([^\"\r\n]+)\"|'([^'\r\n]+)'|(?:^|[\\s(<])((?:/|[A-Za-z]:[\\\\/]|file://)[^\\s<>\"'`()]+)")
@@ -304,6 +310,15 @@ func Collect(view *jsoncompat.Object, cwd string, extraRoots ...string) map[stri
 					if json.Unmarshal([]byte(match[1]), &payload) == nil {
 						add(payload.Path, false)
 					}
+				}
+			}
+			if text, _ := message.MustGet("text").(string); role == "assistant" && text != "" {
+				for _, match := range citationPath.FindAllStringSubmatch(text, -1) {
+					reference := match[2]
+					if match[1] != "" {
+						reference = citationEscape.ReplaceAllString(match[1], "$1")
+					}
+					add(reference, false)
 				}
 			}
 			addAttachmentPaths(message.MustGet("attachments"), add)

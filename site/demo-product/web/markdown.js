@@ -20,6 +20,28 @@
     }
     return attrs;
   };
+  // Codex 行内文件引用 :codex-file-citation{path="…" purpose="source"}：可夹在正文、
+  // 括号或同一行多条之间，所以按行内规则识别，渲染成文件名标签（代码里的原样保留）。
+  const citationPrefix = /^::?codex-file-citation\{/;
+  markdown.inline.ruler.after('text', 'file_citation', (state, silent) => {
+    if (state.src.charCodeAt(state.pos) !== 0x3A) return false;
+    const head = citationPrefix.exec(state.src.slice(state.pos, state.pos + 24));
+    if (!head) return false;
+    let index = state.pos + head[0].length, quoted = false;
+    for (; index < state.posMax; index++) {
+      const char = state.src[index];
+      if (char === '\n') return false;
+      if (quoted && char === '\\') index++;
+      else if (char === '"') quoted = !quoted;
+      else if (!quoted && char === '}') break;
+    }
+    if (index >= state.posMax) return false;
+    const attrs = directiveAttrs(state.src.slice(state.pos + head[0].length, index));
+    if (!attrs.path) return false;
+    if (!silent) state.push('file_citation', '', 0).meta = attrs;
+    state.pos = index + 1;
+    return true;
+  });
   // 独占一行的协议标记（代码块内的除外）单独切成卡片：Codex 可视化
   // （\uE200visualize\uE202{json}\uE201）与 ZCode/Codex 代码评审评论
   // （::code-comment{title=… body=… file=… start=… priority=…}，相邻多条合成一张卡）。
@@ -178,6 +200,16 @@
           parent.append(formula);
         } else if (token.type === 'text') {
           parent.append(document.createTextNode(token.content));
+        } else if (token.type === 'file_citation') {
+          // 会话可访问的文件给下载链接，其余只显示文件名，完整路径放 title。
+          const path = String(token.meta.path);
+          const destination = target(markdown.normalizeLink(path));
+          const element = destination?.file ? link(destination.url, path) : document.createElement('span');
+          if (destination?.file) element.download = destination.file.name || '';
+          else element.title = path;
+          element.className = 'file-citation';
+          element.textContent = path.split(/[\\/]/).filter(Boolean).pop() || path;
+          parent.append(element);
         } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
           parent.append(document.createElement('br'));
         } else if (token.type === 'code_inline' || token.type === 'code_block' || token.type === 'fence') {

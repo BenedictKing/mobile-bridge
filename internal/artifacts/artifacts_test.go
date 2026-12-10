@@ -258,6 +258,23 @@ func TestCollectCodexVisualizationDirective(t *testing.T) {
 	}
 }
 
+func TestCollectCodexFileCitations(t *testing.T) {
+	root := t.TempDir()
+	report := filepath.Join(root, "扫描 样本.pdf")
+	writeFile(t, report, []byte("%PDF"))
+	outside := filepath.Join(t.TempDir(), "outside.pdf")
+	writeFile(t, outside, []byte("%PDF"))
+	text := "扫描样本：:codex-file-citation{path=" + strconv.Quote(report) + " purpose=\"source\"} · :codex-file-citation{purpose=\"source\" path=" + strconv.Quote(outside) + "}"
+	files := Collect(viewWithAgentText(t, text), root)
+	entry, ok := files[ID(report)]
+	if !ok || entry.Reference != report || entry.Name != "扫描 样本.pdf" {
+		t.Fatalf("citation entry=%+v, files=%+v", entry, files)
+	}
+	if _, leaked := files[ID(outside)]; leaked || len(files) != 1 {
+		t.Fatalf("citation outside session roots must stay private: %+v", files)
+	}
+}
+
 func TestCollectSizeAndRegularFileGuards(t *testing.T) {
 	root := t.TempDir()
 	big := filepath.Join(root, "big.png")

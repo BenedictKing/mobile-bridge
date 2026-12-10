@@ -73,6 +73,19 @@ test('visualize directives inside code blocks stay literal',()=>{
   assert.match(text(node),/visualize/);
 });
 
+test('Codex file citations render inline file chips',()=>{
+  const inside='/Users/me/docs/扫描 样本.pdf',outside='/Users/me/other/公积金.pdf';
+  const source='扫描样本：:codex-file-citation{path="'+inside+'" purpose="source"} · :codex-file-citation{path="'+outside+'" purpose="source"}\n\n- 第 21 页（:codex-file-citation{path="'+outside+'" purpose="source"}）\n\n`:codex-file-citation{path="/tmp/x.pdf"}`';
+  const node=render(source,[{id:'file-1',reference:inside,name:'扫描 样本.pdf'}]);
+  const chips=find(node,'file-citation');
+  assert.deepEqual(chips.map(chip=>chip.textContent),['扫描 样本.pdf','公积金.pdf','公积金.pdf']);
+  assert.equal(chips[0].tag,'a');assert.equal(chips[0].href,'/files/file-1');assert.equal(chips[0].download,'扫描 样本.pdf');
+  assert.equal(chips[1].tag,'span');assert.equal(chips[1].title,outside);
+  const visible=text(node);
+  assert.match(visible,/扫描样本：扫描 样本\.pdf · 公积金\.pdf/);
+  assert.equal(visible.split('codex-file-citation').length,2,'only the inline-code example stays literal');
+});
+
 test('code-comment directives become one collapsible comments card outside code blocks',()=>{
   const directive=String.raw`::code-comment{title="[P2] 零命中搜索抛 traceback" body="webserver 返回 \"Files\": null，改成 r.get('Files') or []。" file="/Users/me/works/codehub/server/codehub-server" start=590 end=590 priority=2}`;
   const second='::code-comment{title="缺少超时" body="请求没有设置超时" file="client/ga" start=12 end=18 priority=1}';

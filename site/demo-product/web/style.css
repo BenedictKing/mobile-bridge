@@ -171,6 +171,8 @@
 .code-comment>summary{display:flex;align-items:baseline;gap:10px;padding:10px 14px;cursor:pointer;min-width:0}
 .code-comment>summary strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .code-comment-priority{flex:none;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 6px;font-size:11px;color:var(--muted)}
+.file-citation{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 6px;font-size:.9em;color:var(--muted)}
+a.file-citation{color:inherit}
 .code-comment-location{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .code-comment-body{padding:0 14px 10px;overflow-wrap:anywhere}
 .artifact-preview{margin:12px 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
