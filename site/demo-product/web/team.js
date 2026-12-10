@@ -138,6 +138,21 @@ function teamRunProgress(run){
   }
   return total>0?{total,completed}:null;
 }
+// 最近回音：服务端给中文模板 + 参数（teams.go teamEchoEvent），按当前语言翻译模板再填参数；
+// 原因码、停止原因、Run 状态按前端词表翻译，其余（任务 ID、成员、提问摘要）原样。旧数据只有 summary。
+function teamLastUpdateText(update){
+  if(!update)return '';
+  if(!update.template)return t_safe(update.summary||'');
+  const params=update.params||{};
+  return t_safe(update.template).replace(/\{(\w+)\}/g,(match,key)=>{
+    const value=params[key];
+    if(value===undefined)return '';
+    if(key==='stall')return t_safe(TEAM_STALL_REASON_LABELS[value]||value);
+    if(key==='stopReason')return teamRunStopReasonText({stopReason:value});
+    if(key==='status')return t_safe(teamRunStatusLabel(value));
+    return value;
+  });
+}
 /* 活动行/团队卡的回音短句：负责人 · 最近回音 · 下一步。缺哪段跳哪段，
    不编造；都没有时不输出（卡片显示进度即可）。 */
 function teamRunEchoLine(run){
@@ -146,7 +161,7 @@ function teamRunEchoLine(run){
     const ownerState=teamRunGroup(run)==='active'?t_safe(' 执行中'):' · '+t_safe('负责人');
     bits.push(run.currentOwner.name+ownerState);
   }
-  if(run&&run.lastUpdate&&run.lastUpdate.summary)bits.push(t_safe(run.lastUpdate.summary));
+  if(run&&run.lastUpdate&&run.lastUpdate.summary)bits.push(teamLastUpdateText(run.lastUpdate));
   if(run&&run.nextAction&&run.nextAction.label)bits.push(t_safe('下一步：')+t_safe(run.nextAction.label));
   return bits.join(' · ');
 }
@@ -3118,4 +3133,4 @@ class TeamRunScreen{
     body.append(form);
   }
 }
-if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamStopReasonSource,teamMarkdownBody,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
+if(typeof module!=='undefined')module.exports={TeamsPanel,TeamRunScreen,TeamRunDialogHost,teamMemberAgentLabel,teamRunStopReasonText,teamStopReasonSource,teamLastUpdateText,teamMarkdownBody,teamGoalErrorText,teamRunEchoLine,teamGraphLayout,teamGraphNodeHeight,appendTeamGraphNodeContent,renderTeamGoalReview,renderTeamQuestionCard,teamDecisionBody,renderTeamRouteChoices,teamRunGroup,teamForbiddenPathHits,teamTaskSessionId,teamRunSessionsLabel};
