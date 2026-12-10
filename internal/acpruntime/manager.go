@@ -1658,6 +1658,10 @@ func (s *Session) flushResponders() {
 	}
 }
 
+// ErrSteerUnconfirmed means the steering RPC answered without confirming the
+// injection: the text may or may not have reached the running turn.
+var ErrSteerUnconfirmed = errors.New("Agent 未确认补充结果，请在聊天中核实")
+
 // Steer injects a supplementary prompt into the running turn through the
 // agent's steering RPC. A normal prompt is safe only when the agent explicitly
 // requests one instead of injecting into the current turn.
@@ -1701,7 +1705,7 @@ func (s *Session) Steer(method, text string) (injected bool, err error) {
 		}
 	}
 	if !injected {
-		return false, errors.New("Agent 未确认补充结果，请在聊天中核实")
+		return false, ErrSteerUnconfirmed
 	}
 	// A human steered the running turn; re-arm the auto-continue budget.
 	s.NoteHumanAction()

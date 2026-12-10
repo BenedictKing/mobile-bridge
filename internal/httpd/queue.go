@@ -69,6 +69,9 @@ type submissionEntry struct {
 	DesktopQueueID  string   `json:"desktopQueueId,omitempty"`
 	TurnID          string   `json:"turnId,omitempty"`
 	ACPTurnReceipt  string   `json:"acpTurnReceipt,omitempty"`
+	// NoAutoSteer marks a queued message whose automatic steer the agent
+	// refused; it waits for the running turn to settle instead.
+	NoAutoSteer bool `json:"noAutoSteer,omitempty"`
 }
 
 type submissionReceipt struct {
@@ -254,6 +257,23 @@ func (q *submissions) requeueEntry(threadID, submissionID, message string) error
 			entry.Status = SubFailed
 		} else {
 			entry.Status = SubQueued
+		}
+	})
+	return err
+}
+
+// releaseSteer returns a claimed entry whose steer provably did not reach the
+// running turn to the queue without climbing the attempt ladder. refused also
+// stops later automatic steers, so a turn that rejects steering is not retried
+// every pass.
+func (q *submissions) releaseSteer(threadID, submissionID string, refused bool) error {
+	_, err := q.mutate(threadID, submissionID, func(entry *submissionEntry) {
+		if entry.Status != SubUnknown {
+			return
+		}
+		entry.Status = SubQueued
+		if refused {
+			entry.NoAutoSteer = true
 		}
 	})
 	return err
@@ -800,6 +820,7 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		return
 	}
 	if s.threadActive(threadID, resolution) {
+		s.autoSteerQueued(threadID, resolution, first)
 		return
 	}
 	submissionID := first.ID
@@ -827,6 +848,106 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 		}
 	default: // uncertain: stays unknown, never automatically replayed
 	}
+}
+
+// autoSteerQueued hands the thread's first queued message to the running turn
+// through the agent's steering path, so it reaches the model with the next
+// tool result instead of waiting for the turn to end (Codex TUI 运行中回车的
+// 补充语义). Messages the steering path cannot carry unchanged — attachments,
+// skills, a work-mode switch, team tasks — keep waiting for the turn to settle,
+// as does a message whose steer the agent refused once.
+func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, first *submissionEntry) {
+	if !s.autoSteerable(threadID, resolution, first) {
+		return
+	}
+	submissionID := first.ID
+	entry, err := s.Queue.claimDispatch(threadID, submissionID, false)
+	if err != nil {
+		if err != errSubmissionGone {
+			log.Printf("自动补充前落账失败（thread=%s submission=%s）: %v", threadID, submissionID, err)
+		}
+		return
+	}
+	var steerErr error
+	injected := true
+	receipt := submissionReceipt{}
+	if resolution.manager != nil {
+		injected, steerErr = resolution.session.Steer(resolution.manager.SteerMethod, entry.Text)
+	} else {
+		var result *jsoncompat.Object
+		result, steerErr = s.sendCodexInput(false, threadID, entry.ID, entry.Text, "steer", "", nil, nil)
+		if steerErr == nil {
+			receipt.turnID = stringField(result, "turnId")
+		}
+	}
+	var record error
+	switch {
+	case steerErr == nil && injected:
+		record = s.Queue.accept(threadID, entry.ID, receipt)
+	case steerErr == nil:
+		// promptRequired: the turn ended in the race window. The settle hook
+		// or the next pass sends the message as a normal prompt.
+		record = s.Queue.releaseSteer(threadID, entry.ID, false)
+	case steerRefused(steerErr):
+		log.Printf("自动补充未被受理，改为当前任务完成后发送（thread=%s submission=%s）: %v", threadID, entry.ID, steerErr)
+		record = s.Queue.releaseSteer(threadID, entry.ID, true)
+	default:
+		// The steer may have reached the turn: stays unknown, never replayed.
+		log.Printf("自动补充结果未知（thread=%s submission=%s）: %v", threadID, entry.ID, steerErr)
+	}
+	if record != nil {
+		log.Printf("自动补充状态落账失败（thread=%s submission=%s）: %v", threadID, entry.ID, record)
+	}
+}
+
+// autoSteerable mirrors the phone's manual 补充 gate: a plain-text message,
+// a steer-capable live runtime and no stop request pending for the turn.
+func (s *Server) autoSteerable(threadID string, resolution acpResolution, entry *submissionEntry) bool {
+	if entry.NoAutoSteer || entry.InternalTask || len(entry.Attachments) > 0 || len(entry.Skills) > 0 {
+		return false
+	}
+	if entry.WorkMode != "" && entry.WorkMode != "default" {
+		return false
+	}
+	var view *jsoncompat.Object
+	if resolution.manager != nil {
+		session := resolution.session
+		if resolution.manager.SteerMethod == "" || session == nil || session.ReadOnly() {
+			return false
+		}
+		view = session.Snapshot()
+	} else {
+		// Only app-server routes (gateway CLI or shared daemon) take turn/steer
+		// with a definite refusal; the desktop follower keeps manual 补充.
+		if s.Codex == nil || !s.Codex.UsesAppServer(threadID) {
+			return false
+		}
+		if s.Creations != nil && s.Creations.teamCodexTarget(threadID) != nil {
+			return false
+		}
+		if desktopQueue, err := s.codexInputRoute(threadID); err != nil || desktopQueue {
+			return false
+		}
+		view, _, _, _ = s.Codex.Snapshot(threadID)
+	}
+	if s.Commands != nil && s.Commands.HasTarget("stop:"+s.commandThreadKey(threadID)+":"+activeViewTurn(view)) {
+		return false
+	}
+	return true
+}
+
+// steerRefused reports a steer that provably did not reach the turn: the agent
+// answered with a JSON-RPC error, or the call failed before any write. A lost
+// acknowledgment, a timeout or an unconfirmed answer stays uncertain.
+func steerRefused(err error) bool {
+	if errors.Is(err, acpruntime.ErrSteerUnconfirmed) {
+		return false
+	}
+	var acpErr *acp.Error
+	if errors.As(err, &acpErr) {
+		return acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
+	}
+	return true
 }
 
 // threadActive reports a mid-turn agent for either runtime.

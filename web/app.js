@@ -1935,8 +1935,9 @@ async function retryLocalSubmission(row,target,host,{auto=false}={}){
   finally{sending=false;syncSendButton();if(currentId===target&&currentHost===host)renderQueue(state?.submissions||[]);}
 }
 function canSteerCurrentTurn(view){
-  return !currentTeam&&view?.agent==='codex'&&view.status==='active'&&view.connected&&
-    !!view.executionOwner&&!view.readOnly&&view.capabilities?.includes('steer');
+  // Codex 需要已接入实时控制；ACP Agent 的 steer 能力已由网关按运行时证据门控。
+  return !currentTeam&&view?.status==='active'&&view.connected&&!view.readOnly&&
+    (view.agent!=='codex'||!!view.executionOwner)&&!!view.capabilities?.includes('steer');
 }
 function syncSendButton(){
   const unavailable=!!state?.readOnly||sending||!state||state.loadingHistory||state.activating;
@@ -2534,22 +2535,33 @@ $('delete-chat').onclick=async()=>{
 function initializeAccounts(){
   accountPanel=new AccountPanel({root:$('account-content'),button:$('account-button'),read:refresh=>api('/api/account'+(refresh?'':'?cached=1')),consume:body=>api('/api/account/reset',body),onHidden:()=>{$('account-details').open=false;},visible:()=>!$('app').hidden&&!document.hidden&&$('accounts-dialog').open&&$('account-details').open});
   accountsPanel=new AccountsPanel({root:$('accounts-content'),read:()=>api('/api/accounts'),request:({action,...value})=>action==='ignoreSubmission'?ignoreSubmission(value):api(action==='details'?'/api/accounts/details':'/api/accounts/switch',value),onChanged:()=>accountPanel.clear(),onUpdate:value=>{accountPanel.schedule();const official=value.current?.kind==='chatgpt';$('account-button').hidden=!official;if(!official)$('account-details').open=false;const label=value.current?.kind==='api'?'API 接入':official?'账号与额度':'账号与接入';$('accounts-button').setAttribute('data-i18n',label);$('accounts-button').textContent=t(label);}});
+  // 各池重绘时同步「全部」视图与标签计数；从「全部」发起登录类操作时切到对应池标签（登录框在那里）。
+  let poolOverview=null;
+  const sync=()=>{if(!$('pool-overview').hidden)poolOverview?.render();syncPoolTabCounts();};
+  const focusPool=kind=>()=>{const index=poolTabSections.findIndex(section=>section.key===kind);if(index>=0&&index!==activePool){selectPoolTab(index,false);poolTabSections[index].button.focus();}};
+  const pool=(root,kind,label)=>new PoolPanel({root:$(root),kind,label,read:()=>api('/api/pool/'+kind),request:(action,payload)=>api('/api/pool/'+kind+'/'+action,payload||{}),readLogin:()=>api('/api/pool/'+kind+'/login'),onRender:sync,onFocus:focusPool(kind)});
   const poolPanels=[
-    new PoolPanel({root:$('pool-content'),kind:'kimi',label:'Kimi',read:()=>api('/api/pool/kimi'),request:(action,payload)=>api('/api/pool/kimi/'+action,payload||{}),readLogin:()=>api('/api/pool/kimi/login')}),
-    new PoolPanel({root:$('pool-content-zcode'),kind:'zcode',label:'ZCode',read:()=>api('/api/pool/zcode'),request:(action,payload)=>api('/api/pool/zcode/'+action,payload||{}),readLogin:()=>api('/api/pool/zcode/login')}),
-    new PoolPanel({root:$('pool-content-minimax'),kind:'minimax',label:'MiniMax',read:()=>api('/api/pool/minimax'),request:(action,payload)=>api('/api/pool/minimax/'+action,payload||{}),readLogin:()=>api('/api/pool/minimax/login')}),
-    new PoolPanel({root:$('pool-content-workbuddy'),kind:'workbuddy',label:'CodeBuddy / WorkBuddy',read:()=>api('/api/pool/workbuddy'),request:(action,payload)=>api('/api/pool/workbuddy/'+action,payload||{}),readLogin:()=>api('/api/pool/workbuddy/login')}),
+    pool('pool-content-zcode','zcode','ZCode'),
+    pool('pool-content','kimi','Kimi'),
+    pool('pool-content-minimax','minimax','MiniMax'),
+    pool('pool-content-workbuddy','workbuddy','CodeBuddy / WorkBuddy'),
   ];
-  // 账号池 tab：Codex 标签就是上方的真实切换面板，其余每个 ACP 池各一个标签。
+  poolOverview=new PoolOverview({root:$('pool-overview'),panels:poolPanels,codex:{value:()=>accountsPanel.value,refresh:()=>accountsPanel.refresh()},openCodex:()=>{selectPoolTab(1);poolTabSections[1].button.focus();}});
+  const codexUpdate=accountsPanel.onUpdate;accountsPanel.onUpdate=value=>{codexUpdate(value);sync();};
+  // 账号池 tab：「全部」汇总所有已保存账号；Codex 标签就是真实切换面板，其余每个 ACP 池各一个标签。
   poolTabSections=[
-    {key:'codex',label:'Codex',root:$('codex-access'),refresh:()=>accountsPanel.refresh()},
-    ...poolPanels.map(panel=>({key:panel.kind,label:panel.label,root:panel.root,refresh:()=>panel.refresh()})),
+    {key:'all',label:'全部',root:$('pool-overview'),refresh:()=>{poolOverview.render();poolOverview.refresh();},count:()=>poolPanels.reduce((sum,panel)=>sum+panel.rows().length,0)+(accountsPanel.value?.accounts?.length||0)},
+    {key:'codex',label:'Codex',root:$('codex-access'),refresh:()=>accountsPanel.refresh(),count:()=>accountsPanel.value?.accounts?.length},
+    ...poolPanels.map(panel=>({key:panel.kind,label:panel.label,root:panel.root,refresh:()=>panel.refresh(),count:()=>panel.value&&!panel.value.readOnly?panel.rows().length:undefined})),
   ];
   try{activePool=Math.max(0,poolTabSections.findIndex(section=>section.key===localStorage.getItem('bridge-pool-tab')));}catch{}
   const bar=$('pool-tabs');
   for(const [index,section] of poolTabSections.entries()){
     const button=document.createElement('button');
-    button.type='button';button.className='pool-tab';button.textContent=section.label;button.id='pool-tab-'+section.key;
+    button.type='button';button.className='pool-tab';button.id='pool-tab-'+section.key;
+    const name=document.createElement('span');name.textContent=t(section.label);if(section.key==='all')name.setAttribute('data-i18n',section.label);
+    section.countNode=document.createElement('span');section.countNode.className='pool-tab-count';
+    button.append(name,section.countNode);
     button.setAttribute('role','tab');button.setAttribute('aria-controls',section.root.id);section.root.setAttribute('aria-labelledby',button.id);
     button.onclick=()=>selectPoolTab(index);
     button.onkeydown=event=>{const step={ArrowRight:1,ArrowLeft:-1}[event.key];if(!step)return;event.preventDefault();const next=(index+step+poolTabSections.length)%poolTabSections.length;selectPoolTab(next);poolTabSections[next].button.focus();};
@@ -2565,6 +2577,13 @@ function selectPoolTab(index,refresh=true){
   }
   try{localStorage.setItem('bridge-pool-tab',poolTabSections[index].key);}catch{}
   if(refresh)poolTabSections[index].refresh();
+}
+// 标签上的账号数：未读取过的池不显示数字，避免把「还没读」显示成 0。
+function syncPoolTabCounts(){
+  for(const section of poolTabSections){
+    const count=section.count?.();
+    if(section.countNode)section.countNode.textContent=typeof count==='number'?String(count):'';
+  }
 }
 async function openAccounts(){
   if(accountsLoading)return;
