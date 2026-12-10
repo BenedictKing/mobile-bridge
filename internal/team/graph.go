@@ -264,7 +264,8 @@ func graphResultHead(task *Task) (string, bool, bool) {
 		return "", false, false
 	}
 	// 只含动作块的 Lead 结果没有可读正文：视为无结果，节点回退链上更早的结果。
-	text := ResultDisplayText(task.Result)
+	// 预览是定高纯文本：去掉 Markdown 标记并压成一行，标记不占截取预算。
+	text := strings.Join(strings.Fields(MarkdownPlainText(ResultDisplayText(task.Result))), " ")
 	if text == "" {
 		return "", false, false
 	}

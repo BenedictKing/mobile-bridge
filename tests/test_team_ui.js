@@ -795,3 +795,27 @@ test('task card flags edits inside forbidden paths with the same rules as the ga
   assert.deepEqual(teamForbiddenPathHits({result:{touchedPaths:['go.mod']}}),[]);
   assert.deepEqual(teamForbiddenPathHits({forbiddenPaths:['go.mod'],result:'旧结果'}),[]);
 });
+
+test('agent-written text renders as markdown, falling back to source only before the renderer loads',()=>{
+  const {renderTeamGoalReview,renderTeamQuestionCard}=require('../web/team.js');
+  const screen=new TeamRunScreen({root:new FakeNode('div'),request:async()=>({})});
+  screen.team=team;screen.detail={id:'r1',status:'completed',tasks:[],workspace:{}};
+  const markdown='### 结论\n\n**通过**';
+  const render=()=>({
+    task:screen.renderTask({id:'t1',memberId:'buddy',status:'completed',result:{result:markdown,resultChars:markdown.length}}),
+    question:renderTeamQuestionCard({id:'q1',status:'open',kind:'question',summary:markdown},{state:{},decide:async()=>{}}),
+    goal:renderTeamGoalReview(feedbackOutcome({result:{text:markdown}})),
+  });
+  const classes=root=>root.querySelectorAll('*').map(node=>node.tag+'.'+node.className);
+  global.renderMarkdown=(node,text)=>{node.textContent='rendered:'+text;};
+  try{
+    const {task,question,goal}=render();
+    assert.ok(classes(task).includes('div.message-body team-markdown-body task-result-markdown'),classes(task).join(' '));
+    assert.ok(classes(question).includes('div.message-body team-markdown-body'),classes(question).join(' '));
+    assert.ok(classes(goal).includes('div.message-body team-markdown-body'),classes(goal).join(' '));
+    for(const root of [task,question,goal])assert.ok(!classes(root).some(name=>name.startsWith('pre.')&&text(root).includes(markdown)),'不应再以 pre 显示 Markdown 源文');
+  }finally{delete global.renderMarkdown;}
+  // 渲染器尚未加载：退回原文 pre，不丢内容。
+  const {task}=render();
+  assert.ok(classes(task).includes('pre.task-result-text'));
+});

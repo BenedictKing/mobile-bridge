@@ -95,6 +95,16 @@ for(const layout of ['desktop','compact'])test(`${layout} · 深链直达 Run �
   assert.doesNotMatch(body,/###|\*\*/,'结果仍是未渲染的 Markdown 源文');
 }));
 
+for(const layout of ['desktop','compact'])test(`${layout} · Run 页任务卡的成员结果按 Markdown 渲染`,{skip},()=>withApp({layout,hash:'#run=team-web/run-review'},async({page})=>{
+  await page.locator('#team-run details').evaluateAll(nodes=>nodes.forEach(node=>{node.open=true;}));
+  const body=page.locator('#team-run .task-result-markdown').first();
+  await body.waitFor({timeout:5000});
+  assert.equal(await body.locator('h3').count(),1,'标题未渲染');
+  assert.equal(await body.locator('table').count(),1,'表格未渲染');
+  assert.doesNotMatch(await body.textContent(),/###|\*\*|\|---/,'仍有 Markdown 源文');
+  if(process.env.NAV_SCREENSHOT_DIR)await body.screenshot({path:process.env.NAV_SCREENSHOT_DIR+'/task-result-'+layout+'.png'});
+}));
+
 test('团队聊天能打开该团队全部 Run：N7',{skip},()=>withApp({},async({page,gateway})=>{
   await openTeamFromSidebar(page);
   for(const run of gateway.runs.filter(row=>row.teamId==='team-web')){

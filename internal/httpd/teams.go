@@ -2796,7 +2796,7 @@ func teamDeliveryEvidence(teamRow *team.Team, run *team.Run) *jsoncompat.Object 
 	evidence.Set("agent", agent)
 	summary := jsoncompat.NewObject()
 	if final := team.FinalGoalResult(run); final != nil {
-		text := strings.Join(strings.Fields(deliveryPlainText(final.Text)), " ")
+		text := strings.Join(strings.Fields(team.MarkdownPlainText(final.Text)), " ")
 		truncated = final.Truncated
 		if len([]rune(text)) > 1200 {
 			text = string([]rune(text)[:1200])
@@ -2867,15 +2867,6 @@ func teamDeliveryEvidence(teamRow *team.Team, run *team.Run) *jsoncompat.Object 
 		evidence.Set("workspaces", workspaces)
 	}
 	return evidence
-}
-
-// deliveryMarkdownMarks 匹配交付摘要里要剥掉的 Markdown 标记：成对强调符 **、
-// 行内代码反引号、行首标题井号与列表符号（下划线不动：标识符里常见）。
-var deliveryMarkdownMarks = regexp.MustCompile("(?m)\\*\\*|`+|^\\s{0,3}#{1,6}\\s+|^\\s*[-*+]\\s+")
-
-// deliveryPlainText 把 Agent 的 Markdown 结果转成摘要用的纯文本。
-func deliveryPlainText(text string) string {
-	return deliveryMarkdownMarks.ReplaceAllString(text, "")
 }
 
 // teamRunDetail 组装 RunDetail 投影：Run 全字段 + workspace.writeLockHeldBy

@@ -31,6 +31,8 @@ function createGateway(){
       verify:{requirement:'auto',status:'not_configured'},review:{requirement:'auto',status:'not_configured'}},
     result:{text:'### 结果正文\n\n**'+run.goal+'**'}});
   const task=(id,status,extra={})=>({id,memberId:'reviewer',status,prompt:'任务 '+id,instructionsHead:'任务 '+id,...extra});
+  // 成员结果是 Markdown：Run 页任务卡须渲染，不能显示 ###、**、表格竖线等源文。
+  const RESULT_MARKDOWN='### 发布说明\n\n- **新增**：`导航`改版\n- 修复返回路径\n\n| 项 | 状态 |\n|---|---|\n| 导航 | 完成 |';
   const runs=[
     // 消息触发、仍在执行：画布当前 Run。
     {id:'run-active',teamId:'team-web',goal:'改版导航',status:'dispatching',round:1,version:3,createdAt:iso(1*HOUR),updatedAt:iso(0.1*HOUR),
@@ -40,7 +42,7 @@ function createGateway(){
       stopReason:'任务 t1 执行失败',tasks:[task('t1','failed')],threads:[]},
     // 旧版本创建（无 source）、执行结束、结果待确认。
     {id:'run-review',teamId:'team-web',goal:'整理发布说明',status:'completed',round:1,version:7,createdAt:iso(8*HOUR),updatedAt:iso(7*HOUR),
-      tasks:[task('t1','completed',{result:'已整理'})],threads:[]},
+      tasks:[task('t1','completed',{result:{result:RESULT_MARKDOWN,resultChars:RESULT_MARKDOWN.length}})],threads:[]},
   ];
   runs[1].goalOutcomes=[{...outcome(runs[1],'unassessed','尚未评估','本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。',false),stopReason:runs[1].stopReason}];
   runs[2].goalOutcomes=[outcome(runs[2],'pending_confirmation','结果待确认','本轮执行已结束，请查看最终结果并核对原始要求。',true)];
