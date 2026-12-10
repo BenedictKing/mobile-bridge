@@ -524,6 +524,10 @@ test('every wrapped Chinese literal in the web UI has an English entry',()=>{
       const literal=match[1];
       if(/[一-鿿：、（）]/.test(literal)&&!(literal in BridgeI18n.dictionary))missing.push(file+': '+literal);
     }
+    // 状态/字段映射表（labels={…}、*_LABELS={…}）的中文取值在显示时才 t()，上面的直接调用匹配不到。
+    for(const match of source.matchAll(/\b(?:[A-Z_]*LABELS|labels)\s*=\s*\{([^{}]*)\}/g)){
+      for(const quoted of match[1].matchAll(/:\s*'([^']*[一-鿿][^']*)'/g))if(!(quoted[1] in BridgeI18n.dictionary))missing.push(file+': '+quoted[1]);
+    }
   }
   const html=fs.readFileSync(path.join(__dirname,'..','web','index.html'),'utf8');
   for(const match of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)){
