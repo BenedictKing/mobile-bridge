@@ -521,13 +521,13 @@ func TestGoalReviewWithoutReviewOfUsesWorkspaceBinding(t *testing.T) {
 	bound := goalRun()
 	bound.Tasks = append(bound.Tasks, Task{ID: "review", MemberID: "rev", Status: TaskCompleted, HeadRevision: "h", DiffHash: "d",
 		ResultDetail: &TaskResult{ReviewVerdict: ReviewVerdictPassed}})
-	if _, review := goalCheckEvidence(bound, testTeam(), DefaultGoalContract(scope)); review.Status != "passed" {
+	if _, review := goalCheckEvidence(bound, testTeam(), DefaultGoalContract(scope)); review.Status != "passed" || review.TaskID != "" {
 		t.Fatalf("已绑定版本的审查通过应有效: %+v", review)
 	}
 	unbound := goalRun()
 	unbound.Tasks = append(unbound.Tasks, Task{ID: "review", MemberID: "rev", Status: TaskCompleted,
 		ResultDetail: &TaskResult{ReviewVerdict: ReviewVerdictPassed}})
-	if _, review := goalCheckEvidence(unbound, testTeam(), DefaultGoalContract(scope)); review.Status != "unknown" || !strings.Contains(review.Reason, "未绑定工作区版本") {
+	if _, review := goalCheckEvidence(unbound, testTeam(), DefaultGoalContract(scope)); review.Status != "unknown" || !strings.Contains(review.Reason, "未绑定工作区版本") || review.TaskID != "review" {
 		t.Fatalf("未绑定版本的通过不能作为证据，且要说明原因: %+v", review)
 	}
 	stale := goalRun()
@@ -542,8 +542,14 @@ func TestGoalReviewWithoutReviewOfUsesWorkspaceBinding(t *testing.T) {
 func TestGoalReasonFollowsExecutionStatus(t *testing.T) {
 	failed := goalRun()
 	failed.Status, failed.StopReason = RunFailed, "任务 answer 失败"
-	if out := EvaluateGoal(failed, testTeam(), RunGoalScope(failed)); !strings.Contains(out.Reason, "未正常完成") || !strings.Contains(out.Reason, "任务 answer 失败") || out.CanConfirm {
-		t.Fatalf("失败执行的原因应说明未正常完成: %+v", out)
+	// Reason 是可翻译的固定文案，停止原因单独放在 StopReason，不拼进句子（否则英文界面显示中文，Run 页还会重复一遍）。
+	if out := EvaluateGoal(failed, testTeam(), RunGoalScope(failed)); out.Reason != "本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。" || out.StopReason != "任务 answer 失败" || out.CanConfirm {
+		t.Fatalf("失败执行的原因应说明未正常完成，停止原因单列: %+v", out)
+	}
+	waiting := goalRun()
+	waiting.Status, waiting.StopReason = RunWaitingInput, "预算已用完"
+	if out := EvaluateGoal(waiting, testTeam(), RunGoalScope(waiting)); out.Reason != "执行等待处理，处理后再核对结果。" || out.StopReason != "预算已用完" {
+		t.Fatalf("停靠执行的原因应为固定文案，停止原因单列: %+v", out)
 	}
 	running := goalRun()
 	running.Status = RunDispatching

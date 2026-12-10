@@ -1,6 +1,7 @@
 package team
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,7 +24,14 @@ type GoalReviewRequest struct {
 
 var ErrGoalReviewInvalid = fmt.Errorf("目标评估参数无效")
 
-func goalInvalid(message string) error { return fmt.Errorf("%w：%s", ErrGoalReviewInvalid, message) }
+// goalInvalidError 保留不带前缀的说明：作为评估说明展示时只给出具体原因（固定文案，前端可翻译），
+// 「参数无效」前缀只用于接口错误。
+type goalInvalidError struct{ message string }
+
+func (e goalInvalidError) Error() string { return ErrGoalReviewInvalid.Error() + "：" + e.message }
+func (e goalInvalidError) Unwrap() error { return ErrGoalReviewInvalid }
+
+func goalInvalid(message string) error { return goalInvalidError{message} }
 
 func (s *Service) issueGoalRecord(run *Run, scope GoalScope) (*GoalRecord, bool) {
 	if s.inputs == nil || scope.ID == "run" {
@@ -390,7 +398,12 @@ func (s *Service) goalOutcome(run *Run, scope GoalScope, issueRecord *GoalRecord
 	}
 	if out.CanConfirm {
 		if err := s.checkGoalWorkspaceEvidence(evidenceRun, out.Contract); err != nil {
-			out.Status, out.Label, out.Reason, out.CanConfirm = "pending_verification", GoalOutcomeLabel("pending_verification"), err.Error(), false
+			reason := err.Error()
+			var invalid goalInvalidError
+			if errors.As(err, &invalid) {
+				reason = invalid.message
+			}
+			out.Status, out.Label, out.Reason, out.CanConfirm = "pending_verification", GoalOutcomeLabel("pending_verification"), reason, false
 		}
 	}
 	return out

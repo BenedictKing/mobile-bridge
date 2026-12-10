@@ -33,3 +33,18 @@ test('team issue stages stay distinguishable in both languages',()=>{
   const labels=['待开始','处理中','等待处理','已解决','已关闭'].map(label=>i18n.t(label));
   assert.equal(new Set(labels).size,labels.length,labels.join(' / '));
 });
+
+test('server-generated goal outcome texts all have english entries',()=>{
+  // 目标评估的说明、审查原因和接口错误由后端以中文固定文案返回，前端按词条翻译；
+  // 新增或改写文案时漏登记英文，英文界面就会直接显示中文。动态内容不得拼进这些句子。
+  const {dictionary}=loadI18n('en');
+  const files=['internal/team/goal_outcome.go','internal/team/goal_review.go','internal/httpd/team_goals.go'];
+  const missing=[];
+  for(const file of files){
+    fs.readFileSync(path.join(__dirname,'..',file),'utf8').split('\n').forEach((line,index)=>{
+      for(const match of line.replace(/\/\/.*$/,'').matchAll(/"((?:[^"\\]|\\.)*)"/g))
+        if(/[\u4e00-\u9fff]/.test(match[1])&&dictionary[match[1]]===undefined)missing.push(file+':'+(index+1)+' '+match[1]);
+    });
+  }
+  assert.deepEqual(missing,[]);
+});

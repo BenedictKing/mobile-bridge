@@ -21,8 +21,10 @@ type GoalScope struct {
 
 type GoalCheck struct {
 	Requirement string `json:"requirement"`
-	Reason      string `json:"reason,omitempty"`
-	Status      string `json:"status"`
+	// Reason 是固定文案（前端按词条翻译）；涉及具体审查任务时任务 ID 放在 TaskID，不拼进句子。
+	Reason string `json:"reason,omitempty"`
+	TaskID string `json:"taskId,omitempty"`
+	Status string `json:"status"`
 }
 
 type GoalCriterion struct {
@@ -92,12 +94,15 @@ type GoalWorkspaceChange struct {
 }
 
 type GoalOutcome struct {
-	SchemaVersion   int                  `json:"schemaVersion"`
-	ExecutionStatus string               `json:"executionStatus"`
-	Scope           GoalScope            `json:"scope"`
-	Status          string               `json:"status"`
-	Label           string               `json:"label"`
-	Reason          string               `json:"reason"`
+	SchemaVersion   int       `json:"schemaVersion"`
+	ExecutionStatus string    `json:"executionStatus"`
+	Scope           GoalScope `json:"scope"`
+	Status          string    `json:"status"`
+	Label           string    `json:"label"`
+	Reason          string    `json:"reason"`
+	// StopReason 是未正常完成的 Run 的原始停止原因，与 Reason 分开：Reason 保持固定文案
+	// 可翻译，停止原因由前端按 Run 停止原因同一口径展示，也避免 Run 页页头重复显示。
+	StopReason      string               `json:"stopReason,omitempty"`
 	Contract        GoalContract         `json:"contract"`
 	EvidenceHash    string               `json:"evidenceHash"`
 	Result          *GoalResultRef       `json:"result,omitempty"`
@@ -331,27 +336,30 @@ func goalCheckEvidence(run *Run, teamRow *Team, contract GoalContract) (GoalChec
 	for _, task := range reviews {
 		status, reason := "pending", ""
 		if task.Status == TaskCompleted {
-			status, reason = "unknown", fmt.Sprintf("审查 %s 没有给出明确结论", task.ID)
+			status, reason = "unknown", "审查没有给出明确结论"
 			if task.ResultDetail != nil && task.ResultDetail.ReviewVerdict != "" {
 				status, reason = task.ResultDetail.ReviewVerdict, ""
 				if status == ReviewVerdictFailed {
-					reason = fmt.Sprintf("审查 %s 未通过", task.ID)
+					reason = "审查未通过"
 				}
 			}
 		} else if terminalTask(task.Status) {
-			status, reason = "failed", fmt.Sprintf("审查 %s 未正常结束", task.ID)
+			status, reason = "failed", "审查未正常结束"
 		}
 		if task.ReviewVerdictStale {
-			status, reason = "stale", fmt.Sprintf("审查 %s 的结论已因后续写入过期，需要重新审查", task.ID)
+			status, reason = "stale", "审查结论已因后续写入过期，需要重新审查"
 		}
 		// 通过结论必须绑定派发时的工作区版本，否则无法确认它对应当前内容。
 		// 未声明 reviewOf 的审查在派发时绑定全工作区，同样有效。
 		if review.Requirement == "required" && status == "passed" && (task.HeadRevision == "" || task.DiffHash == "") {
-			status, reason = "unknown", fmt.Sprintf("审查 %s 未绑定工作区版本（工作区需为 git 仓库），无法确认结论对应当前内容，需要重新审查", task.ID)
+			status, reason = "unknown", "审查未绑定工作区版本（工作区需为 git 仓库），无法确认结论对应当前内容，需要重新审查"
 		}
 		if priority[status] > priority[review.Status] {
 			review.Status = status
-			review.Reason = reason
+			review.Reason, review.TaskID = reason, ""
+			if reason != "" {
+				review.TaskID = task.ID
+			}
 		}
 	}
 	return verify, review
@@ -435,9 +443,7 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 	}
 	if run.Status == RunCancelled && !preserveAssessment {
 		out.Status, out.Label, out.Reason = "cancelled", GoalOutcomeLabel("cancelled"), "本次执行已取消，已有结果保留。"
-		if run.StopReason != "" {
-			out.Reason = run.StopReason
-		}
+		out.StopReason = run.StopReason
 		// 已取消的执行也可以关闭追踪：关闭事实要如实展示，不被「已取消」盖掉。
 		if record != nil && record.Closed && record.Scope.Hash == scope.Hash && record.EvidenceHash == out.EvidenceHash {
 			out.Closed, out.AssessedBy, out.AssessedAt, out.Label = true, record.AssessedBy, record.AssessedAt, "已关闭"
@@ -477,6 +483,7 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 	if run.Status != RunCompleted {
 		// 未正常完成的执行不能沿用「请核对最终结果」「检查未通过」这类完成态文案。
 		out.Reason = executionGoalReason(run)
+		out.StopReason = run.StopReason
 	}
 	if record != nil && record.Scope.Hash == scope.Hash && (preserveAssessment || record.EvidenceHash == out.EvidenceHash) {
 		out.AssessedBy, out.AssessedAt, out.Closed = record.AssessedBy, record.AssessedAt, record.Closed
@@ -536,9 +543,9 @@ func evaluateGoal(run *Run, teamRow *Team, scope GoalScope, issueRecord *GoalRec
 					out.Status = plannedProgressStatus(run.Planning, out.Contract.Criteria, runScope)
 				}
 				out.Reason = "目标尚未完成，执行后将继续评估缺口。"
-				// 停靠或非完成终局不会再自动评估：展示真实原因（剥除 goal_loop 前缀）。
+				// 停靠或非完成终局不会再自动评估：改说执行状态，真实原因随 StopReason 展示。
 				if (run.Status == RunWaitingInput || terminalRun(run.Status) && run.Status != RunCompleted) && run.StopReason != "" {
-					out.Reason = DisplayStopReason(run.StopReason)
+					out.Reason = executionGoalReason(run)
 				}
 			}
 		} else if out.CanConfirm {
@@ -593,18 +600,15 @@ func plannedProgressStatus(planning *GoalPlanningState, criteria []GoalCriterion
 	}
 }
 
-// executionGoalReason 按执行状态说明结果为什么暂不能核对：未结束的给出等待原因，
-// 未正常完成的说明已有结果保留和后续出口（团队聊天续做或关闭追踪）。
+// executionGoalReason 按执行状态说明结果为什么暂不能核对：未结束的说明在等待，
+// 未正常完成的说明已有结果保留和后续出口（团队聊天续做或关闭追踪）。只返回固定
+// 文案以便前端翻译；具体停止原因由 GoalOutcome.StopReason 单独携带。
 func executionGoalReason(run *Run) string {
-	reason := DisplayStopReason(run.StopReason)
 	if !terminalRun(run.Status) {
-		if run.Status == RunWaitingInput && reason != "" {
-			return "执行等待处理：" + reason + "。执行结束后再核对结果。"
+		if run.Status == RunWaitingInput && run.StopReason != "" {
+			return "执行等待处理，处理后再核对结果。"
 		}
 		return "执行尚未结束，结束后再核对结果。"
-	}
-	if reason != "" {
-		return "本次执行未正常完成（" + reason + "），已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。"
 	}
 	return "本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。"
 }

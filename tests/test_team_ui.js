@@ -262,10 +262,37 @@ test('ended runs without results can still close tracking and leave attention',(
 });
 test('unpassed checks explain what to do next',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');
-  const reason='审查 review 的结论已因后续写入过期，需要重新审查';
-  const panel=renderTeamGoalReview(feedbackOutcome({canConfirm:false,contract:{revision:1,criteria:[{id:'original',text:'原始要求'}],verify:{requirement:'auto',status:'not_configured'},review:{requirement:'required',status:'stale',reason}}}));
+  // 原因是固定文案（按词条翻译），具体审查任务 ID 单独放在 taskId。
+  const reason='审查结论已因后续写入过期，需要重新审查';
+  const panel=renderTeamGoalReview(feedbackOutcome({canConfirm:false,contract:{revision:1,criteria:[{id:'original',text:'原始要求'}],verify:{requirement:'auto',status:'not_configured'},review:{requirement:'required',status:'stale',reason,taskId:'review'}}}));
   assert.match(text(panel),/Evidence is stale/);
-  assert.ok(text(panel).includes(reason));
+  assert.ok(text(panel).includes(BridgeI18n.t(reason)+' · review'),text(panel));
+  assert.notEqual(BridgeI18n.t(reason),reason);
+});
+test('goal review shows the stop reason once, translated, and only where the page has not shown it',()=>{
+  const {renderTeamGoalReview}=require('../web/team.js');
+  const reason='本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。';
+  const stop='主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务';
+  const outcome=feedbackOutcome({executionStatus:'failed',result:null,canConfirm:false,reason,stopReason:stop});
+  // 事项详情没有 Run 页头：评估说明下补一行停止原因。
+  const issuePanel=text(renderTeamGoalReview(outcome));
+  assert.ok(issuePanel.includes(BridgeI18n.t(reason)),issuePanel);
+  assert.ok(issuePanel.includes(BridgeI18n.t('停止原因：')+BridgeI18n.t(stop)),issuePanel);
+  assert.doesNotMatch(issuePanel,/[一-鿿]/);
+  // Run 页页头已显示停止原因：不再重复。
+  const runPanel=text(renderTeamGoalReview(outcome,{stopReasonShown:true}));
+  assert.ok(!runPanel.includes(BridgeI18n.t(stop)),runPanel);
+});
+test('legacy stop reasons display as the current wording without protocol names',()=>{
+  const legacy='Lead 执行任务返回了 team-actions，而不是结果正文；请重试该任务';
+  const current='主控在执行任务中只给出了委派指令，没有给出结果正文；请重试该任务';
+  assert.equal(teamRunStopReasonText({stopReason:legacy}),BridgeI18n.t(current));
+  assert.doesNotMatch(teamRunStopReasonText({stopReason:legacy}),/team-actions|[一-鿿]/);
+});
+test('goal API validation errors translate prefix and message separately',()=>{
+  const {teamGoalErrorText}=require('../web/team.js');
+  assert.equal(teamGoalErrorText('目标评估参数无效：缺少完成条件'),BridgeI18n.t('目标评估参数无效')+': '+BridgeI18n.t('缺少完成条件'));
+  assert.equal(teamGoalErrorText('目标范围已变化，请刷新后重试'),BridgeI18n.t('目标范围已变化，请刷新后重试'));
 });
 test('empty unfinished results remain hidden',()=>{
   const {renderTeamGoalReview}=require('../web/team.js');

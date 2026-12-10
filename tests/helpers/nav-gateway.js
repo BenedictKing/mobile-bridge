@@ -42,7 +42,7 @@ function createGateway(){
     {id:'run-review',teamId:'team-web',goal:'整理发布说明',status:'completed',round:1,version:7,createdAt:iso(8*HOUR),updatedAt:iso(7*HOUR),
       tasks:[task('t1','completed',{result:'已整理'})],threads:[]},
   ];
-  runs[1].goalOutcomes=[outcome(runs[1],'unassessed','尚未评估','本次执行未正常完成，已有结果保留；可关闭追踪。',false)];
+  runs[1].goalOutcomes=[{...outcome(runs[1],'unassessed','尚未评估','本次执行未正常完成，已有结果保留；可在团队聊天发送补充需求继续，或关闭追踪。',false),stopReason:runs[1].stopReason}];
   runs[2].goalOutcomes=[outcome(runs[2],'pending_confirmation','结果待确认','本轮执行已结束，请查看最终结果并核对原始要求。',true)];
   for(const run of runs){
     const goal=run.goalOutcomes?.[0];
