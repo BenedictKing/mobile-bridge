@@ -1,0 +1,107 @@
+'use strict';
+// 导航状态测试的假网关：只在 Node 侧应答 /api/*，数据形状对齐真实网关
+// （Run 目标结果照 EvaluateGoal 对真实账本的投影：pending_confirmation、
+// canConfirm、单条 original 条件）。每个用例新建一份，互不串扰。
+const HOUR=3600e3;
+
+function createGateway(){
+  const now=Date.now(),iso=offset=>new Date(now-offset).toISOString();
+  const projects=[
+    {key:'local|web',name:'web',cwd:'/projects/web',host:'local'},
+    {key:'local|ops',name:'ops',cwd:'/projects/ops',host:'local'},
+  ];
+  const session=(id,title,project,agent,ageMinutes)=>({id,host:'local',hostLabel:'此电脑',title,cwd:project.cwd,
+    projectName:project.name,projectKey:project.key,agent,recency:now-ageMinutes*60e3});
+  const sessions=[
+    session('chat-web','网页导航改版',projects[0],'claude',5),
+    session('lead-web','团队：网页',projects[0],'codex',10),
+    session('chat-ops','巡检记录',projects[1],'kimi',20),
+    session('lead-ops','团队：运维',projects[1],'codex',30),
+    session('member-web','成员：评审',projects[0],'claude',40),
+  ];
+  const team=(id,name,project,lead)=>({id,name,project:project.key,projectCwd:project.cwd,defaultForProject:true,
+    leadId:'lead',leadSessionId:lead,version:1,
+    members:[{id:'lead',agentKind:'codex',role:'lead',enabled:true,available:true},
+      {id:'reviewer',agentKind:'claude',role:'member',enabled:true,available:true}],
+    policy:{maxParallelTasks:2,maxProviderConcurrency:1,maxTaskRetries:1,maxRounds:4,maxTasksPerRun:20,autoDispatch:true}});
+  const teams=[team('team-web','网页团队',projects[0],'lead-web'),team('team-ops','运维团队',projects[1],'lead-ops')];
+  const outcome=(run,status,label,reason,canConfirm)=>({schemaVersion:1,executionStatus:run.status,
+    scope:{id:'run',text:run.goal,hash:'scope-'+run.id},status,label,reason,canConfirm,evidenceHash:'ev-'+run.id,
+    contract:{revision:1,deliverableKind:'result',criteria:[{id:'original',text:run.goal,state:'unknown'}],
+      verify:{requirement:'auto',status:'not_configured'},review:{requirement:'auto',status:'not_configured'}},
+    result:{text:'结果正文：'+run.goal}});
+  const task=(id,status,extra={})=>({id,memberId:'reviewer',status,prompt:'任务 '+id,instructionsHead:'任务 '+id,...extra});
+  const runs=[
+    // 消息触发、仍在执行：画布当前 Run。
+    {id:'run-active',teamId:'team-web',goal:'改版导航',status:'dispatching',round:1,version:3,createdAt:iso(1*HOUR),updatedAt:iso(0.1*HOUR),
+      tasks:[task('t1','running',{executionThreadId:'th-1'})],threads:[{id:'th-1',memberId:'reviewer',agentKind:'claude',providerSessionId:'member-web'}]},
+    // 网页上直接新建、已失败：不经消息。
+    {id:'run-failed',teamId:'team-web',goal:'补齐测试',status:'failed',source:'manual',round:1,version:5,createdAt:iso(5*HOUR),updatedAt:iso(4*HOUR),
+      stopReason:'任务 t1 执行失败',tasks:[task('t1','failed')],threads:[]},
+    // 旧版本创建（无 source）、执行结束、结果待确认。
+    {id:'run-review',teamId:'team-web',goal:'整理发布说明',status:'completed',round:1,version:7,createdAt:iso(8*HOUR),updatedAt:iso(7*HOUR),
+      tasks:[task('t1','completed',{result:'已整理'})],threads:[]},
+  ];
+  runs[1].goalOutcomes=[outcome(runs[1],'unassessed','尚未评估','本次执行未正常完成，已有结果保留；可关闭追踪。',false)];
+  runs[2].goalOutcomes=[outcome(runs[2],'pending_confirmation','结果待确认','本轮执行已结束，请查看最终结果并核对原始要求。',true)];
+  for(const run of runs){
+    const goal=run.goalOutcomes?.[0];
+    run.outcome=goal?{status:goal.status,label:goal.label,closed:false}:undefined;
+    run.taskCounts={[run.tasks[0].status]:1};
+    run.nextAction=run.status==='dispatching'?{kind:'wait',label:'等待成员完成'}:{kind:'review',label:'查看结果并确认是否满足要求'};
+  }
+  const inputs={'team-web':[{inputId:'input-1',teamId:'team-web',sequence:1,revision:1,version:1,text:'改版导航',
+    acceptedAt:iso(1*HOUR),associationStatus:'linked',runIds:['run-active']}],'team-ops':[]};
+  const issues={'team-web':[{id:'issue-nav',teamId:'team-web',title:'改版导航',status:'in_progress',executionStatus:'dispatching',
+    inputs:[{inputId:'input-1',revision:1}],runs:[{id:'run-active',status:'dispatching'}],taskCounts:{running:1},
+    nextAction:{label:'等待成员完成'},updatedAt:iso(0.1*HOUR)}],'team-ops':[]};
+  const summary=run=>{const {tasks,threads,goalOutcomes,...rest}=run;return rest;};
+  const meta=id=>{const row=sessions.find(item=>item.id===id)||sessions[0];
+    return {...row,connected:true,status:'idle',model:'gpt-test',provider:'openai',effort:'high',permissionMode:'ask',serviceTier:'default',
+      collaborationMode:'default',historyComplete:true,readOnly:false,capabilities:[],agents:[],requests:[],submissions:[],
+      usage:{used:1000,size:200000,stale:false}};};
+  const page=id=>({epoch:'nav',sequence:1,rows:[{key:'u1',role:'user',text:'你好 '+id,order:0,version:'0'},
+    {key:'a1',role:'assistant',text:'收到 '+id,order:1,version:'1'}],hasMore:false,before:null,files:[],meta:meta(id)});
+  const unknown=new Set();
+
+  function handle(method,pathname){
+    const json=(body,status=200)=>({status,body});
+    if(pathname==='/api/auth')return json({authenticated:true,csrf:'nav',instanceId:'nav',passwordless:true,transport:'poll'});
+    if(pathname==='/api/projects')return json({projects,codexCLISupported:true});
+    if(pathname==='/api/sessions')return json({sessions,unavailableHosts:[]});
+    if(pathname==='/api/activity')return json({sessions:sessions.map(row=>({...row,status:'idle',connected:true,pending:false,pendingRequests:0})),pendingInbox:[]});
+    if(pathname==='/api/teams')return json({teams});
+    if(pathname==='/api/teams/workspaces')return json({workspaces:[]});
+    let match=/^\/api\/teams\/([^/]+)(\/.*)?$/.exec(pathname);
+    if(match){
+      const teamRow=teams.find(row=>row.id===match[1]),rest=match[2]||'';
+      if(!teamRow)return json({error:'团队不存在'},404);
+      if(!rest)return json(teamRow);
+      if(rest==='/runs')return json({runs:runs.filter(run=>run.teamId===teamRow.id).map(summary)});
+      if(rest==='/inputs')return json({teamId:teamRow.id,inputs:inputs[teamRow.id]});
+      if(rest==='/issues')return json({teamId:teamRow.id,issues:issues[teamRow.id]});
+      if(rest==='/schedule')return json({error:'未配置'},404);
+      const runMatch=/^\/runs\/([^/]+)(\/.*)?$/.exec(rest);
+      if(runMatch){
+        const run=runs.find(row=>row.id===runMatch[1]&&row.teamId===teamRow.id);
+        if(!run)return json({error:'Run 不存在'},404);
+        if(!runMatch[2])return json(run);
+        if(runMatch[2]==='/graph'||runMatch[2]==='/stats')return json({},404);
+      }
+    }
+    match=/^\/api\/sessions\/([^/]+)\/([a-z-]+)$/.exec(pathname);
+    if(match){
+      const [,id,action]=match;
+      if(action==='timeline')return json(page(id));
+      if(action==='changes')return json({epoch:'nav',sequence:1,rows:[],hasMore:false,before:null,files:[],meta:meta(id)});
+      if(action==='catalog'||action==='skills')return json({currentModel:'gpt-test',models:[{id:'gpt-test',name:'GPT Test',efforts:['high'],defaultEffort:'high'}],skills:[],total:0,errors:[]});
+      if(action==='notifications')return json({available:false,watching:false,notifyOnCompletion:false});
+      if(action==='read')return json({ok:true});
+    }
+    unknown.add(method+' '+pathname);
+    return json({});
+  }
+  return {handle,unknown,teams,runs,sessions};
+}
+
+module.exports={createGateway};
