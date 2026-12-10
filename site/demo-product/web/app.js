@@ -641,7 +641,7 @@ $('fork-source').onclick=()=>{const source=state?.forkedFrom;if(source){$('chat-
    仍只替换当前条目：返回一次必回列表，栈里也不会堆出中间层。 */
 let detailPushed=false; // 当前详情条目是否由本次从列表压入；popstate 退回后清零
 let teamDashboardPage=null,teamDashboardSummary=null,teamDashboardTitle=null;
-let teamDashboardNavigation=false,teamDashboardPushed=false,teamRunReturnsToDashboard=false;
+let teamDashboardNavigation=false,teamDashboardPushed=false,teamRunReturnsBack=false;
 // 只有窄屏（与 style.css 的 max-width:720px 同一断点）才是「列表 与 详情 互相
 // 独占」的手机布局；桌面和平板是两栏并排，退回列表没有意义，仍沿用只替换
 // hash 的老办法，避免浏览器后退把并排的聊天面板状态拆掉。
@@ -2409,7 +2409,7 @@ startFromLink();
    打开）和 popstate（安卓返回手势、浏览器后退）。hash 变空即表示退回列表；
    popstate 之后浏览器还会补发一次 hashchange，靠各分支的可见性判断保持幂等。 */
 function routeFromLocation(){
-  teamRunReturnsToDashboard=!!history.state?.teamRunReturnToDashboard;
+  teamRunReturnsBack=!!history.state?.teamRunReturnBack;
   if(location.hash==='#teams'){
     openTeamDashboard({fromRoute:true});
     return;
@@ -2623,7 +2623,7 @@ async function openTeamChat(team){
   // 团队聊天就是 Lead 控制会话（团队唯一的长期会话，成员不绑定会话）。
   if(!team.leadSessionId){toast('团队缺少主控会话');return;}
   const fromDashboard=!!teamDashboardPage&&!teamDashboardPage.hidden;
-  if(fromDashboard){hideTeamDashboard({fromRoute:true});teamDashboardNavigation=true;teamRunReturnsToDashboard=false;}
+  if(fromDashboard){hideTeamDashboard({fromRoute:true});teamDashboardNavigation=true;teamRunReturnsBack=false;}
   $('teams-dialog').close();
   // 团队会话复用 Lead 会话：openChat 按 chatRoute 写 #team=，并负责列表→详情压栈。
   await openChat(team.leadSessionId,'local',team.id);
@@ -2842,7 +2842,7 @@ function parseRunHash(){
 function closeTeamRunView(){
   const team=teamRunScreen?.team||teamChat?.teamById(teamRunScreen?.teamId);
   teamRunScreen?.close();openRunRoute='';
-  if(teamRunReturnsToDashboard){teamRunReturnsToDashboard=false;history.back();return;}
+  if(teamRunReturnsBack){teamRunReturnsBack=false;history.back();return;}
   if(team){openTeamChat(team).catch(error=>toast(error.message));return;}
   if(detailPushed&&location.hash){history.back();return;}
   $('team-run').hidden=true;
@@ -2858,14 +2858,15 @@ function openTeamRun(teamId,runId,fromRoute=false,taskId='',pendingRow=null){
   loadGraphLayout();loadSwarmPanel();
   const fromDashboard=!!teamDashboardPage&&!teamDashboardPage.hidden;
   openRunRoute='#run='+encodeURIComponent(teamId)+'/'+encodeURIComponent(runId);
-  if(fromRoute&&history.state?.teamRunReturnToDashboard)teamRunReturnsToDashboard=true;
-  if(fromDashboard){
-    hideTeamDashboard({fromRoute:true});
-    if(!fromRoute){history.pushState({teamRunReturnToDashboard:true},'',openRunRoute);teamRunReturnsToDashboard=true;}
-  }
-  // 从工作台进 Run 压一条历史；其余列表/会话内互跳沿用现有路由行为；
+  if(fromRoute&&history.state?.teamRunReturnBack)teamRunReturnsBack=true;
+  // 从团队聊天（画布、执行记录）进入本团队 Run 与工作台来源一样压一条历史，
+  // 让返回按钮与浏览器/手势返回都回到团队聊天（docs/navigation-states.md N6）。
+  const fromTeamChat=!fromRoute&&!fromDashboard&&currentTeam?.id===teamId&&!$('chat').hidden&&location.hash==='#team='+encodeURIComponent(teamId);
+  if(fromDashboard)hideTeamDashboard({fromRoute:true});
+  if((fromDashboard||fromTeamChat)&&!fromRoute){history.pushState({teamRunReturnBack:true},'',openRunRoute);teamRunReturnsBack=true;}
+  // 其余列表/会话内互跳沿用现有路由行为；
   // 分享/通知 click 落 URL 的场景由 enter()/hashchange 显式解析。
-  else if(location.hash!==openRunRoute)showDetailRoute(openRunRoute);
+  else if(!fromDashboard&&location.hash!==openRunRoute)showDetailRoute(openRunRoute);
   $('teams-dialog').close();
   $('welcome').hidden=true;$('chat').hidden=true;$('team-run').hidden=false;
   $('app').classList.remove('team-open');$('app').classList.add('chat-open');
