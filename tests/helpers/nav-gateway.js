@@ -2,9 +2,11 @@
 // 导航状态测试的假网关：只在 Node 侧应答 /api/*，数据形状对齐真实网关
 // （Run 目标结果照 EvaluateGoal 对真实账本的投影：pending_confirmation、
 // canConfirm、单条 original 条件）。每个用例新建一份，互不串扰。
+// rows 替换时间线行；details 按 row key 给出「读取完整正文」返回的全文，
+// 用于带 truncated 预览的行。
 const HOUR=3600e3;
 
-function createGateway(){
+function createGateway({rows,details}={}){
   const now=Date.now(),iso=offset=>new Date(now-offset).toISOString();
   const projects=[
     {key:'local|web',name:'web',cwd:'/projects/web',host:'local'},
@@ -62,11 +64,12 @@ function createGateway(){
     return {...row,connected:true,status:'idle',model:'gpt-test',provider:'openai',effort:'high',permissionMode:'ask',serviceTier:'default',
       collaborationMode:'default',historyComplete:true,readOnly:false,capabilities:[],agents:[],requests:[],submissions:[],
       usage:{used:1000,size:200000,stale:false}};};
-  const page=id=>({epoch:'nav',sequence:1,rows:[{key:'u1',role:'user',text:'你好 '+id,order:0,version:'0'},
+  const page=id=>({epoch:'nav',sequence:1,rows:rows||[{key:'u1',role:'user',text:'你好 '+id,order:0,version:'0'},
     {key:'a1',role:'assistant',text:'收到 '+id,order:1,version:'1'}],hasMore:false,before:null,files:[],meta:meta(id)});
   const unknown=new Set();
 
-  function handle(method,pathname){
+  // url 仅供需要查询参数的动作使用（detail 的 key）。
+  function handle(method,pathname,url){
     const json=(body,status=200)=>({status,body});
     if(pathname==='/api/auth')return json({authenticated:true,csrf:'nav',instanceId:'nav',passwordless:true,transport:'poll'});
     if(pathname==='/api/projects')return json({projects,codexCLISupported:true});
@@ -96,6 +99,10 @@ function createGateway(){
       const [,id,action]=match;
       if(action==='timeline')return json(page(id));
       if(action==='changes')return json({epoch:'nav',sequence:1,rows:[],hasMore:false,before:null,files:[],meta:meta(id)});
+      if(action==='detail'){
+        const key=(url?.searchParams.get('key')||'').split('.').pop(),row=(rows||[]).find(item=>item.key===key);
+        return json({offset:0,next:null,version:row?.version||'0',text:details?.[key]??row?.text??'',files:[]});
+      }
       if(action==='catalog'||action==='skills')return json({currentModel:'gpt-test',models:[{id:'gpt-test',name:'GPT Test',efforts:['high'],defaultEffort:'high'}],skills:[],total:0,errors:[]});
       if(action==='notifications')return json({available:false,watching:false,notifyOnCompletion:false});
       if(action==='read')return json({ok:true});
