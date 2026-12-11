@@ -243,6 +243,13 @@ main{background:var(--page);overflow:hidden}
 .subagent-rest{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .subagent-prompt-preview:not([hidden])+.subagent-rest:not([hidden]){margin-top:4px}
 .activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
+/* 思考摘要正文是 Markdown 块结构，三行预览不能只靠 line-clamp：标准语义不截断滚动容器
+   （代码块）和表格，收起后整块留在页面上；旧语义下各内核的落点也不同。收起态给正文
+   硬性限高兜底（三行连同段间距、标题边距和被截断代码块的内边距都在以内），并让代码块
+   退出滚动、去掉复制按钮的留白和下内边距，使截断按行落在代码内，不露出下一行的半行。 */
+.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:10em}
+.activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
+.activity:not([open])>.reasoning-body .code-copy{display:none}
 .activity[data-command][data-command-status=failed]>summary{color:var(--error)}
 .activity[data-command]>summary{overflow-wrap:anywhere}
 .activity[data-kind=taskNotification]>summary{overflow-wrap:anywhere}.activity[data-kind=taskNotification][data-severity=warning]>summary{color:var(--warning-text)}.activity[data-kind=taskNotification][data-severity=error]>summary{color:var(--error)}

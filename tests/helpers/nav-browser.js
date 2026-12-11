@@ -20,17 +20,18 @@ async function launch(){
 
 const LAYOUTS={desktop:{width:1280,height:800},compact:{width:390,height:844}};
 
-// 每个用例一个独立上下文（独立 sessionStorage/localStorage/历史栈）和一份假网关。
-async function openApp(browser,{layout='desktop',hash='',listMode='recent'}={}){
+// 每个用例一个独立上下文（独立 sessionStorage/localStorage/历史栈）和一份假网关；
+// 需要自定义时间线数据时传入自带数据的假网关。
+async function openApp(browser,{layout='desktop',hash='',listMode='recent',gateway=createGateway()}={}){
   const context=await browser.newContext({viewport:LAYOUTS[layout],locale:'zh-CN'});
-  const gateway=createGateway(),errors=[];
+  const errors=[];
   await context.addInitScript(mode=>{
     if(!sessionStorage.getItem('nav-test-init')){sessionStorage.setItem('nav-test-init','1');localStorage.setItem('list-mode',mode);localStorage.setItem('bridge-language','zh');}
   },listMode);
   await context.route(ORIGIN+'/**',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.pathname.startsWith('/api/')){
-      const {status,body}=gateway.handle(request.method(),url.pathname);
+      const {status,body}=gateway.handle(request.method(),url.pathname,url);
       return route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
     }
     const file=path.join(WEB,url.pathname==='/'?'index.html':decodeURIComponent(url.pathname));

@@ -1,0 +1,90 @@
+'use strict';
+// 思考摘要三行预览（docs/specs/chat-and-timeline.md 第 1 节第 21 条）的浏览器测试：
+// 收起态高度只随行数变化，与正文是文本、代码块还是表格无关；展开读取全文再收起后
+// 回到同样的预览。这是布局行为，假 DOM 测不出来，判定用真实引擎里的几何尺寸。
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {browserPath,launch,openApp,settle}=require('./helpers/nav-browser');
+const {createGateway}=require('./helpers/nav-gateway');
+
+const missingBrowser=!browserPath();
+if(missingBrowser&&process.env.CI)throw Error('CI 环境未找到 Chrome/Chromium：设置 CHROME_PATH');
+const skip=missingBrowser&&'环境未就绪：未找到 Chrome/Chromium（可设置 CHROME_PATH）';
+
+let browser;
+test.before(async()=>{if(!skip)browser=await launch();});
+test.after(async()=>{await browser?.close();});
+
+const CODE=Array.from({length:80},(_,i)=>'\tsetting'+String(i).padStart(2,'0')+'\t= 0.'+String(i).padStart(2,'0')).join('\n');
+const DETAILS={
+  'thought-plain':Array.from({length:80},(_,i)=>'第 '+i+' 段：纯文本思考摘要，没有代码块。').join('\n\n'),
+  'thought-code':'Now the Go code. Start with settings.go.\n\n```go\nconst (\n'+CODE+'\n)\n```\n\ndefaults(); add Opportunity.\n\nNote: persisted settings ✓.',
+  'thought-code-first':'```go\n'+CODE+'\n```\n\n'+Array.from({length:6},(_,i)=>'第 '+i+' 段说明。').join('\n\n'),
+  'thought-table':'| 项 | 值 |\n|---|---|\n'+Array.from({length:80},(_,i)=>'| setting'+String(i).padStart(2,'0')+' | 0.'+String(i).padStart(2,'0')+' |').join('\n'),
+};
+const PREVIEW=600,ROW=key=>`#messages details.activity[data-key="${key}"]`;
+const rows=[{key:'u1',role:'user',text:'看下设置',order:0,version:'0'},
+  ...Object.keys(DETAILS).map((key,index)=>({key,role:'activity',kind:'reasoning',order:index+1,version:'1',truncated:true,text:DETAILS[key].slice(0,PREVIEW)}))];
+
+async function withTimeline(layout,body){
+  const app=await openApp(browser,{layout,hash:'#chat-ops~local',gateway:createGateway({rows,details:DETAILS})});
+  try{
+    await app.page.waitForSelector(ROW('thought-table'));
+    await app.page.evaluate(()=>document.fonts.ready);
+    await settle(app.page);
+    await body(app.page);
+    assert.deepEqual(app.errors,[],'页面脚本报错');
+  }finally{await app.context.close();}
+}
+
+const measure=(page,key)=>page.$eval(ROW(key),node=>{
+  const body=node.querySelector('.activity-body'),pre=body.querySelector('pre'),copy=body.querySelector('.code-copy');
+  return {open:node.open,chars:body.textContent.length,height:body.getBoundingClientRect().height,
+    preOverflow:pre?getComputedStyle(pre).overflowY:null,preLine:pre?parseFloat(getComputedStyle(pre).lineHeight):0,
+    copy:copy?getComputedStyle(copy).display:null};
+});
+
+// 展开会让折叠项读取全文，等到正文明显长于截断预览后再量。
+async function toggle(page,key,open){
+  await page.locator(ROW(key)+' summary').click();
+  await page.waitForFunction(({key,open})=>{
+    const node=document.querySelector(`#messages details.activity[data-key="${key}"]`);
+    return node?.open===open&&(!open||node.querySelector('.activity-body').textContent.length>900);
+  },{key,open});
+}
+
+for(const layout of ['desktop','compact']){
+  test(`${layout} · 思考摘要收起后只保留三行预览，与正文内容类型无关`,{skip},()=>withTimeline(layout,async page=>{
+    const plain=await measure(page,'thought-plain');
+    assert.equal(plain.open,false);
+    // 纯文本摘要的三行预览约 82px；代码块一行比正文一行高，允许相差一个代码行。
+    assert.ok(plain.height<110,`纯文本预览 ${plain.height}px 已超过三行`);
+    for(const key of ['thought-code','thought-code-first']){
+      const row=await measure(page,key);
+      assert.ok(Math.abs(row.height-plain.height)<=row.preLine+1,`${key} 收起态 ${row.height}px，纯文本预览 ${plain.height}px`);
+      assert.equal(row.copy,'none','收起态不显示复制代码');
+      assert.equal(row.preOverflow,'visible','收起态代码块不能滚动');
+    }
+    // 表格无法按行截断，由 10em（活动行 13px）限高兜底。
+    const table=await measure(page,'thought-table');
+    assert.ok(table.height<=131,`表格预览 ${table.height}px 超过限高`);
+  }));
+
+  test(`${layout} · 思考摘要展开读取全文后再收起回到同样的三行预览`,{skip},()=>withTimeline(layout,async page=>{
+    for(const key of Object.keys(DETAILS)){
+      const before=await measure(page,key);
+      await toggle(page,key,true);
+      const opened=await measure(page,key);
+      assert.ok(opened.chars>before.chars,`${key} 展开后未读取全文`);
+      assert.ok(opened.height>before.height,`${key} 展开后没有变高`);
+      if(key!=='thought-plain'&&key!=='thought-table'){assert.notEqual(opened.copy,'none','展开后恢复复制代码');assert.equal(opened.preOverflow,'auto','展开后代码块可滚动');}
+      await toggle(page,key,false);
+      const closed=await measure(page,key);
+      assert.ok(Math.abs(closed.height-before.height)<=1,`${key} 再收起 ${closed.height}px，收起前 ${before.height}px`);
+      assert.ok(closed.height<opened.height,`${key} 再收起后仍是展开高度`);
+    }
+    const closed=await measure(page,'thought-code');
+    assert.equal(closed.copy,'none');
+    assert.equal(closed.preOverflow,'visible');
+  }));
+}

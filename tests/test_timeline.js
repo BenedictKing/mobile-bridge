@@ -1030,6 +1030,16 @@ test('command CSS hides all body preview and keeps non-command activities unchan
   timeline.dispose();
 });
 
+test('collapsed reasoning previews cap their height instead of relying on line-clamp alone',()=>{
+  // 布局行为由 test_reasoning_preview.js 在真实引擎里判定；这里守住规则本身。
+  const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
+  const collapsed=':not([data-approval-status=approved]):not([open])';
+  const preview=css.indexOf(collapsed+' .activity-body{'),cap=css.indexOf(collapsed+'>.reasoning-body{max-height:10em}');
+  assert.ok(preview>0&&cap>preview,'思考摘要限高与三行预览规则同优先级，必须排在它之后才盖得住 max-height:none');
+  assert.match(css,/\.activity:not\(\[open\]\)>\.reasoning-body pre\{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0\}/);
+  assert.match(css,/\.activity:not\(\[open\]\)>\.reasoning-body \.code-copy\{display:none\}/);
+});
+
 test('tool-call batch toggle keeps its desktop hit area stable while pressed',()=>{
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
