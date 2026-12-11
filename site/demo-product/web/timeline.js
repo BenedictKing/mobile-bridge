@@ -330,11 +330,13 @@ class ChatTimeline {
     this.newer.onclick=()=>{this.jumpBottom();this.anchor=this.capture();};
     this.resize=new ResizeObserver(()=>this.restore(this.anchor,this.following));
     this.resize.observe(this.container);this.syncNewer();
+    // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
+    this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
-  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
+  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
   atBottom(){return this.viewport.scrollHeight-this.viewport.scrollTop-this.viewport.clientHeight<110;}
   nearTop(){const nodes=[...this.container.children].filter(n=>!n.hidden);return nodes.length>0&&nodes.slice(0,11).some(n=>n.getBoundingClientRect().bottom>=this.viewport.getBoundingClientRect().top);}
-  capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
+  capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&this.nodes.has(n.dataset.key)&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
   setViewportLocked(locked){this.viewportLocked=!!locked;if(this.viewportLocked){this.viewport.scrollTop=0;this.lastTop=0;this.anchor=null;this.following=true;}}
   rowVisible(row){
     if(codexControlRow(row,this.meta?.agent))return false;
@@ -348,7 +350,7 @@ class ChatTimeline {
   setVisibility({showReasoning,showProcess}){
     if(this.showReasoning===showReasoning&&this.showProcess===showProcess)return;
     this.showReasoning=showReasoning;this.showProcess=showProcess;
-    const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key).row)),bottom=this.following;
+    const anchor=this.capture(node=>{const entry=this.rows.get(node.dataset.key);return entry&&this.rowVisible(entry.row);}),bottom=this.following;
     for(const [key,{node}] of this.nodes)node.hidden=!this.rowVisible(this.rows.get(key).row);
     for(const batch of [...this.toolBatches,...this.subagentBatches])batch.node.hidden=!this.showProcess;
     if(this.showProcess)this.ensureSubagentDetails([...this.rows.values()].map(entry=>entry.row));
@@ -524,7 +526,9 @@ class ChatTimeline {
     const anchor=this.capture(),bottom=this.following;
     if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
-    if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;this.renderMeta({...page.meta,files:[...this.files.values()]});}
+    // 只有当作最新状态的 meta 才驱动 ! 命令卡；补页带回的旧 meta 不算。缺 shellRuns 键即没有运行中的命令。
+    const fresh=(!history&&page.sequence>=this.sequence)||reset;
+    if(fresh){this.sequence=page.sequence;this.meta=page.meta;this.renderMeta({...page.meta,files:[...this.files.values()]});this.shellRunList=page.meta?page.meta.shellRuns??[]:undefined;}
     if(page.meta?.userIndex)this.userIndex=page.meta.userIndex;
     if(!history)this.pendingRequests=!!page.meta.requests?.length;
     let changed=false;
@@ -544,6 +548,7 @@ class ChatTimeline {
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     if(reset||history){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
     this.syncActivityBatches(ordered);
+    this.shellCards?.sync(this.shellRunList);
     this.ensureSubagentDetails(ordered);
     this.renderTurnSummaries(ordered);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
@@ -595,6 +600,7 @@ class ChatTimeline {
       this.ensureSubagentDetails(ordered);
       this.renderTurnSummaries(ordered);
     }
+    this.shellCards?.sync(frame.meta?frame.meta.shellRuns??[]:undefined);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
     if(!bottom&&changed){this.newer.textContent=this.pendingRequests?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
@@ -632,7 +638,7 @@ class ChatTimeline {
   }
   renderRow(row,open){
     const sourceRow=row,shell=shellResult(row);
-    if(shell)row={...row,role:'activity',kind:'commandExecution',shellCommand:shell.command,status:shell.exitCode===0?'completed':'failed',exitCode:shell.exitCode,text:shellDisplay(shell)};
+    if(shell)row={...row,role:'activity',kind:'commandExecution',shellCommand:shell.command,status:shell.cancelled?'cancelled':shell.exitCode===0?'completed':'failed',exitCode:shell.exitCode,text:shellDisplay(shell)};
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
@@ -656,9 +662,11 @@ class ChatTimeline {
       if(activity&&!row.backgroundTask&&(typeof row.exitCode==='number'||commandFailed||commandResult==='completed')){
         const failed=commandFailed||(typeof row.exitCode==='number'&&row.exitCode!==0);
         const exit=document.createElement('span');
-        exit.className='diff-exit '+(failed?'fail':'ok');
-        const hasExitCode=typeof row.exitCode==='number';
-        exit.textContent=(failed?'✗':'✓')+(hasExitCode?' exit '+row.exitCode:'');
+        // 用户停下的 ! 命令不是失败：标题写「已取消」，退出码仍在结果消息里。
+        const cancelled=!!shell&&commandResult==='cancelled';
+        exit.className='diff-exit '+(cancelled?'cancelled':failed?'fail':'ok');
+        const hasExitCode=typeof row.exitCode==='number'&&!cancelled;
+        exit.textContent=cancelled?'✗ '+timelineText('已取消'):(failed?'✗':'✓')+(hasExitCode?' exit '+row.exitCode:'');
         if(!hasExitCode)exit.setAttribute('aria-hidden','true');
         heading.append(' ',exit);
       }
@@ -954,6 +962,7 @@ class ChatTimeline {
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch.rows);
     for(const batch of this.subagentBatches)batch.toggle.textContent=this.subagentBatchLabel(batch.rows);
+    this.shellCards?.relabel();
     this.renderTurnSummaries(ordered);this.renderUserJump(ordered,this.following);
     this.newer.textContent=timelineText(this.pendingRequests?'有待确认请求 ↓':'有新内容 ↓');
   }

@@ -46,6 +46,9 @@ type ScriptedSession struct {
 	Sequence int
 	Live     func() (string, int, bool) // optional: (epoch, sequence) from the live projection
 	Watch    func() <-chan struct{}     // subscribe before refreshing to avoid lost wakeups
+	// ExtraWatch 订阅不改动源视图、但会改动时间线 meta 的状态（! 命令的运行记录）：
+	// 源序列不变时也要立刻唤醒等待方，而不是等下一次每秒轮询。
+	ExtraWatch func() <-chan struct{}
 }
 
 func (s *ScriptedSession) refresh() {
@@ -79,9 +82,12 @@ func (s *ScriptedSession) WaitForContext(ctx context.Context, closed <-chan stru
 			return false
 		default:
 		}
-		var changed <-chan struct{}
+		var changed, extra <-chan struct{}
 		if s.Watch != nil {
 			changed = s.Watch()
+		}
+		if s.ExtraWatch != nil {
+			extra = s.ExtraWatch()
 		}
 		s.refresh()
 		if predicate() {
@@ -95,6 +101,7 @@ func (s *ScriptedSession) WaitForContext(ctx context.Context, closed <-chan stru
 		case <-deadline.C:
 			return false
 		case <-changed:
+		case <-extra:
 		case <-ticker.C:
 		}
 	}
@@ -335,7 +342,11 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		}
 		return true
 	}
-	if write && action == "shell" {
+	if action == "shell" {
+		if !write {
+			h.readShellRun(threadID, query)
+			return true
+		}
 		body, bodyErr := h.readJSON()
 		if bodyErr != nil {
 			h.fail(http.StatusBadRequest, errorBody(bodyErr.Error()))
@@ -1515,6 +1526,9 @@ func (h *handler) historicalTimeline(threadID, action string, query map[string][
 	}
 	if h.server.Forks != nil {
 		projection.SetMeta("forkedFrom", h.server.forkedFromMeta(threadID))
+	}
+	if runs := h.server.shellRunsMeta(threadID); len(runs.Items) > 0 {
+		projection.SetMeta("shellRuns", runs)
 	}
 	if action == "detail" {
 		version := any(nil)

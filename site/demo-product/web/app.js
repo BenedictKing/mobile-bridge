@@ -2018,31 +2018,28 @@ function composeFollowup(prompt){
   textarea.scrollIntoView({block:'nearest'});
   toast(t('已填入输入框，确认后发送'));
 }
+// ! 命令在网关后台运行（docs/specs/chat-and-timeline.md §4.3）：这里只负责启动，命令卡随
+// 时间线出现，结果由网关在命令结束后交给 AI。输入框只在这一次请求期间上锁。
+const shellRunRequests=new Map();
 async function runShellSubmission(input){
   const command=String(input||'').trim();
   if(!command){$('send-error').textContent=t('请输入要执行的命令');return;}
-  const target=currentId,targetHost=currentHost,message=$('message');let followup=false;
-  sending=true;message.readOnly=true;attachments.setLocked(true);syncSendButton();$('send-error').textContent='';
+  const target=currentId,targetHost=currentHost,key=chatKey(target,targetHost);
+  // 响应丢失后重发同一条命令沿用原运行标识，网关不会执行第二次。
+  let request=shellRunRequests.get(key);
+  if(!request||request.command!==command){request={command,id:uuid()};shellRunRequests.set(key,request);}
+  const submitted=$('message').value,draft=saveDraft(),draftFields=composerFields();
+  sending=true;attachments.setLocked(true);syncSendButton();$('send-error').textContent='';
   try{
-    const result=await api(sessionUrl(target,'shell',targetHost),{command});
-    const prompt=window.BridgeShellCommand.format(result);
-    if(currentId!==target||currentHost!==targetHost){
-      composerDrafts.save(target,targetHost,{text:prompt,workMode:'default',skills:[]});
-      toast('命令已执行，结果已保存到原聊天草稿');return;
-    }
-    message.value=prompt;saveDraft();followup=true;
+    await api(sessionUrl(target,'shell',targetHost),{command,async:true,id:request.id});
+    shellRunRequests.delete(key);
+    // 命令卡随下一帧时间线出现（meta.shellRuns），这里不另画一张临时卡。
+    if(draft)clearAcceptedComposer(target,targetHost,{payload:{workMode:'default'},draftRevision:draft.revision,draftFields});
+    else if(currentId===target&&currentHost===targetHost&&$('message').value===submitted){$('message').value='';window.BridgePresentation?.resizeMessage();updateSkillSuggestions();}
+    toast(t('命令已开始执行'));
   }catch(error){
     if(currentId===target&&currentHost===targetHost){$('send-error').textContent=t(error.message);window.BridgePresentation?.showError();}
-  }finally{
-    sending=false;attachments.setLocked(false);
-    if(currentId===target&&currentHost===targetHost)message.readOnly=!!state?.readOnly;
-    syncSendButton();
-  }
-  if(followup){
-    // 命令结果始终走普通理解回合，不进入目标模式或 steering。
-    workModes.selection='default';$('work-mode').value='default';
-    $('composer').requestSubmit();
-  }
+  }finally{sending=false;attachments.setLocked(false);syncSendButton();}
 }
 $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestions();if(sending||!currentId||state?.readOnly)return;const steering=event.submitter?.id==='steer-current';
   const submittedText=$('message').value;let text=submittedText;if(!attachments.ready()){toast('请等待附件上传完成');return;}const attachmentIds=attachments.ids(),attachmentPayload=attachmentIds.map(id=>({id}));

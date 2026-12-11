@@ -205,6 +205,7 @@ func (h *handler) finishSessionDelete(ids []string, result *jsoncompat.Object) {
 		if h.server.Queue != nil {
 			h.server.Queue.forgetThread(id)
 		}
+		h.server.shellRunCancelThread(id)
 		h.server.dropProjection(id)
 	}
 	if discovery := h.server.discovery; discovery != nil {

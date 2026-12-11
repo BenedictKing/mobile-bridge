@@ -22,6 +22,9 @@ type liveProjectionCache struct {
 	activity       subagents.Activity
 	checkedAt      time.Time
 	rollout        *store.SavedRollout
+	// shellRevision is the thread's ! command revision the metadata was built
+	// from; a run starting or ending between throttled checks still rebuilds.
+	shellRevision uint64
 }
 
 // Unknown/unavailable reads must not retain an empty projection per requested
@@ -118,7 +121,8 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 		*cache = liveProjectionCache{source: source}
 	}
 	metadataChanged := false
-	if cache.metadata == nil || forceMetadata || time.Since(cache.checkedAt) >= time.Second {
+	if cache.metadata == nil || forceMetadata || time.Since(cache.checkedAt) >= time.Second ||
+		cache.shellRevision != s.shellRevision(threadID) {
 		metadata := jsoncompat.NewObject()
 		var activity subagents.Activity
 		if resolution.manager != nil {
@@ -152,9 +156,16 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 		}
 		metadata.Set("migration", s.migrationMeta(threadID))
 		metadata.Set("sourceMaintenance", s.sourceMaintenanceMeta(threadID))
+		// ! command cards (docs/specs/chat-and-timeline.md §4.3). Absent while
+		// a chat has none, so every other timeline keeps its exact meta shape.
+		if runs := s.shellRunsMeta(threadID); len(runs.Items) > 0 {
+			metadata.Set("shellRuns", runs)
+		}
 		key := string(jsoncompat.EncodeCompact(metadata))
 		metadataChanged = key != cache.metadataKey
 		cache.metadata, cache.metadataKey, cache.activity = metadata, key, activity
+		// Read after shellRunsMeta: retiring an expired run bumps it.
+		cache.shellRevision = s.shellRevision(threadID)
 		cache.checkedAt = time.Now()
 	}
 	if cache.view != nil && cache.sourceSequence == sequence && !diskChanged && !metadataChanged &&
@@ -183,6 +194,20 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 		view.Set("connectionError", connectionError)
 	}
 	subagents.Inject(view, cache.activity)
+	// A delivered run whose result message just reached the view hands over to
+	// that message's own card in this same generation, so the page never shows
+	// both.
+	if seen := s.shellRunsSeen(threadID, view); len(seen) > 0 && s.shellRunDrop(threadID, seen...) {
+		metadata := jsoncompat.Clone(cache.metadata).(*jsoncompat.Object)
+		if runs := s.shellRunsMeta(threadID); len(runs.Items) > 0 {
+			metadata.Set("shellRuns", runs)
+		} else {
+			metadata.Delete("shellRuns")
+		}
+		cache.metadata = metadata
+		cache.metadataKey = string(jsoncompat.EncodeCompact(metadata))
+		cache.shellRevision = s.shellRevision(threadID)
+	}
 	for _, key := range cache.metadata.Keys() {
 		view.Set(key, jsoncompat.Clone(cache.metadata.MustGet(key)))
 	}

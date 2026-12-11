@@ -52,6 +52,7 @@ func (s *Server) Session(threadID string) *ScriptedSession {
 	server := s
 	session.Live = func() (string, int, bool) { return server.refreshLiveProjection(threadID) }
 	session.Watch = func() <-chan struct{} { return server.liveProjectionChanges(threadID) }
+	session.ExtraWatch = server.shellRunWatch
 	return session
 }
 
@@ -501,6 +502,9 @@ func (s *Server) TimelineRead(threadID, mode string) any {
 		if s.Queue != nil {
 			projection.SetMeta("submissions", s.queueMetaExcludingActivations(threadID))
 		}
+		if runs := s.shellRunsMeta(threadID); len(runs.Items) > 0 {
+			projection.SetMeta("shellRuns", runs)
+		}
 		switch mode {
 		case "detail":
 			if result, err := projection.Detail("", 0, nil); err == nil {
@@ -521,6 +525,9 @@ func (s *Server) TimelineRead(threadID, mode string) any {
 	projection.Update(view)
 	if s.Queue != nil {
 		projection.SetMeta("submissions", s.queueMetaExcludingActivations(threadID))
+	}
+	if runs := s.shellRunsMeta(threadID); len(runs.Items) > 0 {
+		projection.SetMeta("shellRuns", runs)
 	}
 	switch mode {
 	case "detail":

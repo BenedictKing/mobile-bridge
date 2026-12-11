@@ -193,6 +193,11 @@ type Server struct {
 	queueWorker *maintainLoop
 	idleSweeper *maintainLoop
 	uploadGC    *maintainLoop
+	// shellThreads 按会话保存 ! 命令的运行记录（shell_run.go）：卡片状态随时间线
+	// meta 下发，命令结束后由网关把结果入队。只在内存中，网关重启即清空。
+	shellMu      sync.Mutex
+	shellThreads map[string]*shellRunThread
+	shellChanged chan struct{} // closed on every run change; see shellRunWatch
 }
 
 func New(authenticator *auth.Auth, webFS fs.FS, port int, instanceID string) *Server {

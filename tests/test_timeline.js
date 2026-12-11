@@ -1035,7 +1035,7 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
   assert.match(html,/\/presentation\.css\?v=[^"]+/);
-  assert(html.includes('/timeline.js?v=20261128-subagent-groups1'));
+  assert(html.includes('/timeline.js?v=20261211-shell-runs1'));
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
   assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
   assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');
@@ -1229,4 +1229,110 @@ test('completed plans collapse to their title while running plans keep their ent
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.activity\[data-plan-done\]:not\(\[open\]\) \.activity-body,/);
   timeline.dispose();
+});
+
+// 运行中的 ! 命令卡（docs/specs/chat-and-timeline.md §4.3）：状态来自 timeline meta，固定在
+// 消息流末尾；展开才读取输出；结果消息进入记录、网关撤下记录后卡片消失。
+test('running ! commands render as a command card at the end of the flow',async t=>{
+  const shellCards=require('../web/shell-command.js').BridgeShellCards;
+  global.BridgeShellCards=shellCards;
+  t.after(()=>{delete global.BridgeShellCards;});
+  let server={id:'run-1',status:'running',stdout:'hi\n',stderr:'',stdoutTruncated:false,stderrTruncated:false,revision:1},release=null;
+  const reads=[];
+  const{timeline,ids}=setup({request:async target=>{
+    reads.push(target);
+    // 首次读取立即应答；之后像长轮询一样挂起，直到测试推进服务端状态。
+    if(reads.length>1)await new Promise(resolve=>{release=resolve;});
+    return{...server};
+  }});
+  t.after(()=>timeline.dispose());
+  const container=ids.messages,settled=()=>new Promise(resolve=>setImmediate(resolve));
+  const run={id:'run-1',command:'printf hi',cwd:'/work',status:'running',exitCode:0,startedAt:Date.now(),delivery:''};
+  const page=(sequence,rows,shellRuns)=>({epoch:'e1',sequence,rows,meta:{agent:'claude',shellRuns}});
+  timeline.apply(page(1,[{key:'a',version:'v1',role:'user',text:'第一问',turnId:'t1'}],[run]),true);
+  assert.equal(container.children.length,2);
+  const card=container.children[1];
+  assert.equal(card.tagName,'DETAILS');
+  assert.equal(card.dataset.shellRun,'run-1','the card is the last element of the flow');
+  assert.equal(card.dataset.key,'shell-run-run-1');
+  assert.equal(card.dataset.kind,'commandExecution');
+  assert.equal(card.dataset.tool,'');
+  assert.equal(card.dataset.commandStatus,'inProgress');
+  const [title,badge,state,stop,note]=card.children[0].children;
+  assert.equal(title.textContent,'执行命令 · ! printf hi');
+  assert.equal(badge.hidden,true);
+  assert.match(state.textContent,/^进行中 · \d+s$/);
+  assert.equal(stop.hidden,false);
+  assert.equal(note.hidden,true);
+  assert.equal(reads.length,0,'a collapsed card reads nothing');
+  assert.equal(timeline.shellCards.entry('run-1').output,null);
+
+  // 展开后才读取输出；选区评论靠 data-key 与 .activity-body 认领这张卡。
+  card.open=true;card.ontoggle();await settled();
+  assert.equal(reads.length,2,'one read at once, then a long-poll for the next output');
+  assert.match(reads[1],/^shell&run=run-1&after=1&wait=10$/);
+  assert.equal(card.children[1].textContent,'! printf hi\nhi\n');
+  assert.equal(card.children[1].className,'activity-body');
+
+  // 命令结束：读取应答先把卡片更新为结果。
+  server={...server,status:'completed',exitCode:0,revision:2};release();await settled();await settled();
+  assert.equal(card.dataset.commandStatus,'completed');
+  assert.equal(badge.textContent,'✓ exit 0');
+  assert.equal(badge.className,'diff-exit shell-run-badge ok');
+  assert.equal(stop.hidden,true);
+
+  // 晚到的旧帧不能把已结束的命令退回进行中；新消息只排在卡片前面。
+  timeline.apply(page(2,[{key:'b',version:'v1',role:'assistant',text:'回答',turnId:'t1'}],[run]),false);
+  assert.equal(card.dataset.commandStatus,'completed');
+  assert.equal(container.children.at(-1),card);
+  assert.equal(timeline.shellCards.size,1);
+
+  // 交付状态跟在标题后面，收起时也看得到。
+  timeline.apply(page(3,[],[{...run,status:'completed',exitCode:0,durationMs:5,delivery:'queued'}]),false);
+  assert.equal(note.hidden,false);
+  assert.equal(note.textContent,'等待当前任务完成后发给 AI');
+  timeline.setVisibility({showReasoning:true,showProcess:false});
+  for(const node of container.children)if(node!==card)node.hidden=true;
+  assert.equal(timeline.capture(),null,'the card is not a row and never anchors scrolling');
+  assert.equal(card.hidden,false,'the card stays when the process feed is hidden');
+
+  // 结果消息进入记录后网关撤下运行记录，卡片随之消失。最后一张记录撤下时
+  // meta 里没有 shellRuns 键（不是空数组）：同样表示没有运行中的命令。
+  timeline.apply({epoch:'e1',sequence:4,rows:[],meta:{agent:'claude'}},false);
+  await settled();
+  assert.equal(timeline.shellCards.size,0);
+  assert.deepEqual(container.children.map(node=>node.dataset.key),['a','b']);
+  assert.equal(reads.length,2,'a finished card stops reading');
+  timeline.dispose();
+});
+
+test('a failed output read is retried while its card is open, and a dropped card never reads again',async t=>{
+  const shellCards=require('../web/shell-command.js').BridgeShellCards;
+  global.BridgeShellCards=shellCards;
+  t.after(()=>{delete global.BridgeShellCards;});
+  t.mock.timers.enable({apis:['setTimeout']});
+  let attempts=0,fail=()=>{};
+  const{timeline,ids}=setup({request:async()=>{attempts++;return new Promise((resolve,reject)=>{fail=reject;});}});
+  t.after(()=>timeline.dispose());
+  const settled=()=>new Promise(resolve=>setImmediate(resolve));
+  const run={id:'run-1',command:'printf hi',cwd:'/work',status:'running',exitCode:0,startedAt:Date.now(),delivery:''};
+  const page=(sequence,shellRuns)=>({epoch:'e1',sequence,rows:[],meta:{agent:'claude',shellRuns}});
+  timeline.apply(page(1,[run]),true);
+  const card=ids.messages.children[0];
+  card.open=true;card.ontoggle();await settled();
+  assert.equal(attempts,1);
+
+  // 网络抖动：卡片还在，稍后重读。
+  fail(new Error('网络异常'));await settled();
+  t.mock.timers.tick(1499);await settled();
+  assert.equal(attempts,1);
+  t.mock.timers.tick(1);await settled();
+  assert.equal(attempts,2);
+
+  // 网关撤下运行记录：在途读取中止，之后不再读取。
+  timeline.apply(page(2),false);
+  fail(Object.assign(new Error('aborted'),{name:'AbortError'}));await settled();
+  t.mock.timers.tick(10000);await settled();
+  assert.equal(attempts,2);
+  assert.equal(timeline.shellCards.size,0);
 });

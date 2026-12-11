@@ -66,9 +66,12 @@ type submissionEntry struct {
 	QueueOrder      int      `json:"queueOrder,omitempty"`
 	QueueAttempts   int      `json:"queueAttempts,omitempty"`
 	InternalTask    bool     `json:"internalTask,omitempty"`
-	DesktopQueueID  string   `json:"desktopQueueId,omitempty"`
-	TurnID          string   `json:"turnId,omitempty"`
-	ACPTurnReceipt  string   `json:"acpTurnReceipt,omitempty"`
+	// ShellCommand marks the result message of a ! command run (shell_run.go):
+	// the queue card shows the command instead of the raw message.
+	ShellCommand   string `json:"shellCommand,omitempty"`
+	DesktopQueueID string `json:"desktopQueueId,omitempty"`
+	TurnID         string `json:"turnId,omitempty"`
+	ACPTurnReceipt string `json:"acpTurnReceipt,omitempty"`
 	// NoAutoSteer marks a queued message whose automatic steer the agent
 	// refused; it waits for the running turn to settle instead.
 	NoAutoSteer bool `json:"noAutoSteer,omitempty"`
@@ -324,6 +327,11 @@ func (q *submissions) meta(threadID string) *jsoncompat.Array {
 		row.Set("editable", true)
 		if entry.InternalTask {
 			row.Set("internalTask", true)
+		}
+		if entry.ShellCommand != "" {
+			row.Set("text", "! "+truncateSubText(entry.ShellCommand, 200))
+			row.Set("shellCommand", true)
+			row.Set("editable", false)
 		}
 		if len(entry.AttachmentNames) > 0 {
 			names := &jsoncompat.Array{}
@@ -1168,6 +1176,25 @@ func (q *submissions) threadEntries(threadID string) []*submissionEntry {
 // returns the prior entry with duplicate=true (Python send's idempotency).
 func (q *submissions) enqueue(threadID, submissionID, text, mode, workMode string,
 	skills, attachments, attachmentNames []string, internalTask ...bool) (*submissionEntry, bool, error) {
+	mark := func(*submissionEntry) {}
+	if len(internalTask) > 0 && internalTask[0] {
+		mark = func(entry *submissionEntry) { entry.InternalTask = true }
+	}
+	return q.enqueueMarked(threadID, submissionID, text, mode, workMode, skills, attachments, attachmentNames, mark)
+}
+
+// enqueueShell records a finished ! command's result message with the marker
+// that makes the queue card show the command. The marker lands with the entry,
+// so the card never shows the raw message in between.
+func (q *submissions) enqueueShell(threadID, submissionID, text, command string) (*submissionEntry, bool, error) {
+	return q.enqueueMarked(threadID, submissionID, text, "queue", "default", nil, nil, nil,
+		func(entry *submissionEntry) { entry.ShellCommand = command })
+}
+
+// enqueueMarked is enqueue with the entry's extra markers set before it is
+// saved, by the same write that records it.
+func (q *submissions) enqueueMarked(threadID, submissionID, text, mode, workMode string,
+	skills, attachments, attachmentNames []string, mark func(*submissionEntry)) (*submissionEntry, bool, error) {
 	if err := validateSubmissionInput(submissionID, text, mode); err != nil {
 		return nil, false, err
 	}
@@ -1188,7 +1215,7 @@ func (q *submissions) enqueue(threadID, submissionID, text, mode, workMode strin
 		Text: text, Mode: mode, Skills: skills, WorkMode: workMode,
 		Attachments: attachments, AttachmentNames: attachmentNames,
 		Status: SubQueued, CreatedAt: float64(time.Now().UnixMilli()) / 1000}
-	entry.InternalTask = len(internalTask) > 0 && internalTask[0]
+	mark(entry)
 	lastOrder := 0
 	for _, existing := range q.entries {
 		if existing.QueueOrder > lastOrder {

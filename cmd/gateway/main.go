@@ -1288,6 +1288,8 @@ func runGateway(args []string) {
 	server.StopQueueWorker()
 	server.StopIdleSweeper()
 	server.StopUploadGC()
+	// ! 命令的结果只能由本进程入队：关停时终止仍在运行的命令。
+	server.StopShellRuns()
 	server.Teams.StopReconciler()
 	// 定时触发器优雅退出（ctx 取消 + 等待循环返回，仿 accpool Poller）：
 	// sweep 中断处即停，进行中的触发留标记，重启后按 journal 回扫收尾。
