@@ -1163,8 +1163,9 @@ func normalizeZcodeMonitor(body map[string]any) *Quota {
 
 // --- coding-plan reset cards (ZCode 的「重置 5 小时额度」) --------------------
 // 端点契约来自官方 ZCode 桌面端 bigmodelUsageQuotaProvider：
-//   GET  {base}/status  → 已持有的重置卡与最近核销历史
-//   POST {base}/use     → {idempotency_key, reset_type} 核销一张
+//   GET  {base}/status       → 已持有的重置卡与最近核销历史
+//   POST {base}/use          → {idempotency_key, reset_type} 核销一张
+//   POST {base}/opportunity  → {idempotency_key} 触发一次服务端发卡资格判断
 // 鉴权双 token：Authorization: Bearer <zcodejwttoken>；X-Bigmodel-Authorization
 // 直传当前 provider family 的 oauth access_token（不套 Bearer）。
 
@@ -1202,9 +1203,22 @@ func zcodeResetAuthorization(acc *Account) *zcodeResetAuth {
 	return &zcodeResetAuth{zcodeJWT: jwt, planToken: planToken}
 }
 
-// zcodeResetRequest performs one authorized call against the reset endpoints;
-// the business envelope is {code, msg, data} with code == 0 meaning success.
-func zcodeResetRequest(ctx context.Context, method, endpoint string, auth *zcodeResetAuth, body []byte) (map[string]any, error) {
+// zcodeResetResponse is one reset-endpoint reply before any status handling:
+// the HTTP status with a short body preview, and the business envelope
+// {code, msg, data} with code == 0 meaning success. parsed is false when the
+// body was not a JSON object.
+type zcodeResetResponse struct {
+	status  int
+	preview string
+	parsed  bool
+	code    int64
+	msg     string
+	data    map[string]any
+}
+
+// zcodeResetCall performs one authorized call against the reset endpoints and
+// leaves the status handling to the caller.
+func zcodeResetCall(ctx context.Context, method, endpoint string, auth *zcodeResetAuth, body []byte) (*zcodeResetResponse, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -1229,16 +1243,13 @@ func zcodeResetRequest(ctx context.Context, method, endpoint string, auth *zcode
 	if err != nil {
 		return nil, fmt.Errorf("读取响应失败：%w", err)
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		preview := string(raw)
-		if len(preview) > 180 {
-			preview = preview[:180]
-		}
-		message := fmt.Sprintf("HTTP %d：%s", response.StatusCode, preview)
-		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-			return nil, &authFailedError{message: message}
-		}
-		return nil, errors.New(message)
+	preview := string(raw)
+	if len(preview) > 180 {
+		preview = preview[:180]
+	}
+	result := &zcodeResetResponse{
+		status:  response.StatusCode,
+		preview: fmt.Sprintf("HTTP %d：%s", response.StatusCode, preview),
 	}
 	var envelope struct {
 		Code any            `json:"code"`
@@ -1246,15 +1257,38 @@ func zcodeResetRequest(ctx context.Context, method, endpoint string, auth *zcode
 		Data map[string]any `json:"data"`
 	}
 	if json.Unmarshal(raw, &envelope) != nil {
+		return result, nil
+	}
+	result.parsed = true
+	result.code = int64Or(envelope.Code, 0)
+	result.msg = envelope.Msg
+	if result.msg == "" {
+		result.msg = fmt.Sprintf("code=%d", result.code)
+	}
+	result.data = envelope.Data
+	return result, nil
+}
+
+// zcodeResetRequest performs one authorized call against the reset endpoints;
+// the business envelope is {code, msg, data} with code == 0 meaning success.
+func zcodeResetRequest(ctx context.Context, method, endpoint string, auth *zcodeResetAuth, body []byte) (map[string]any, error) {
+	response, err := zcodeResetCall(ctx, method, endpoint, auth, body)
+	if err != nil {
+		return nil, err
+	}
+	if response.status < 200 || response.status >= 300 {
+		if response.status == http.StatusUnauthorized || response.status == http.StatusForbidden {
+			return nil, &authFailedError{message: response.preview}
+		}
+		return nil, errors.New(response.preview)
+	}
+	if !response.parsed {
 		return nil, errors.New("重置卡接口响应不是有效 JSON")
 	}
-	if code := int64Or(envelope.Code, 0); code != 0 {
-		if envelope.Msg == "" {
-			envelope.Msg = fmt.Sprintf("code=%d", code)
-		}
-		return nil, errors.New(envelope.Msg)
+	if response.code != 0 {
+		return nil, errors.New(response.msg)
 	}
-	return envelope.Data, nil
+	return response.data, nil
 }
 
 // ZcodeResetStatus reports the reset cards an account currently holds.

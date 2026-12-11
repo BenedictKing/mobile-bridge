@@ -11,21 +11,29 @@ import (
 )
 
 const (
-	defaultSwitchThreshold    = 0.99
-	defaultLongTermThreshold  = 0.99
-	defaultResetCardThreshold = 0.98
+	defaultSwitchThreshold      = 0.99
+	defaultLongTermThreshold    = 0.99
+	defaultResetCardThreshold   = 0.98
+	defaultOpportunityThreshold = 0.5
 )
 
 // ThresholdSettings stores used/limit ratios. The HTTP view converts them to
-// percentages; ResetCard is only used by zcode's five-hour reset cards.
+// percentages; ResetCard is only used by zcode's five-hour reset cards, and
+// Opportunity by the off-peak request for a new card while none is held.
 type ThresholdSettings struct {
-	Switch    float64 `json:"switch"`
-	LongTerm  float64 `json:"longTerm"`
-	ResetCard float64 `json:"resetCard"`
+	Switch      float64 `json:"switch"`
+	LongTerm    float64 `json:"longTerm"`
+	ResetCard   float64 `json:"resetCard"`
+	Opportunity float64 `json:"opportunity"`
 }
 
 func DefaultThresholdSettings() ThresholdSettings {
-	return ThresholdSettings{Switch: defaultSwitchThreshold, LongTerm: defaultLongTermThreshold, ResetCard: defaultResetCardThreshold}
+	return ThresholdSettings{
+		Switch:      defaultSwitchThreshold,
+		LongTerm:    defaultLongTermThreshold,
+		ResetCard:   defaultResetCardThreshold,
+		Opportunity: defaultOpportunityThreshold,
+	}
 }
 
 func (s *ThresholdSettings) defaults() {
@@ -39,10 +47,13 @@ func (s *ThresholdSettings) defaults() {
 	if s.ResetCard <= 0 || s.ResetCard > 1 {
 		s.ResetCard = fallback.ResetCard
 	}
+	if s.Opportunity <= 0 || s.Opportunity > 1 {
+		s.Opportunity = fallback.Opportunity
+	}
 }
 
 func validateThresholdSettings(s ThresholdSettings) error {
-	for _, value := range []float64{s.Switch, s.LongTerm, s.ResetCard} {
+	for _, value := range []float64{s.Switch, s.LongTerm, s.ResetCard, s.Opportunity} {
 		if value <= 0 || value > 1 {
 			return errors.New("阈值必须大于 0% 且不超过 100%")
 		}

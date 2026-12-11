@@ -335,8 +335,12 @@ class PoolPanel {
     };
     add('switch','普通窗口（5 小时 / 天）',99);
     add('longTerm','周 / 月窗口',99);
-    if(this.kind==='zcode')add('resetCard','5 小时重置卡主动核销',98);
+    if(this.kind==='zcode'){
+      add('resetCard','5 小时重置卡主动核销',98);
+      add('opportunity','无卡时闲时申领重置卡',50);
+    }
     box.append(fields);
+    if(this.kind==='zcode')box.append(this.node('p',t('闲时指中国标准时间周一至周五 14:00–18:00 以外；是否发放由官方判定。'),'account-muted'));
     const save=this.button(t('保存阈值'),async()=>{
       const thresholds={};
       for(const input of fields.children){

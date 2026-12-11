@@ -220,6 +220,9 @@ func (h *handler) handlePool(write bool) {
 				thresholds.ResetCard, err = poolThresholdRatio(obj, "resetCard", thresholds.ResetCard)
 			}
 			if err == nil {
+				thresholds.Opportunity, err = poolThresholdRatio(obj, "opportunity", thresholds.Opportunity)
+			}
+			if err == nil {
 				err = pool.SetThresholds(kind, thresholds)
 			}
 			if err != nil {

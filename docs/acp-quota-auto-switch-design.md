@@ -225,7 +225,7 @@ ACP 子进程重启后，会话能否续上取决于 agent 自身：
 | GET | `/api/pool` | 所有 agent 的池概览：账号列表（脱敏）、各自额度、activeId、开关状态 |
 | GET | `/api/pool/{agent}` | 单 agent 详情 + 切换历史（近 50 条） |
 | POST | `/api/pool/{agent}/switch` | 手动切换到指定账号（走同一 Switcher，带 requestId 幂等） |
-| POST | `/api/pool/{agent}/settings` | 设置 `autoSwitch` 开关与 `thresholds` 百分比：普通窗口 `switch`、周/月窗口 `longTerm`、ZCode 重置卡主动核销 `resetCard` |
+| POST | `/api/pool/{agent}/settings` | 设置 `autoSwitch` 开关与 `thresholds` 百分比：普通窗口 `switch`、周/月窗口 `longTerm`、ZCode 重置卡主动核销 `resetCard`、ZCode 闲时申领重置卡 `opportunity` |
 | POST | `/api/pool/{agent}/import` | 从 zcode-switcher 存储/当前登录态导入（仅桌面端） |
 | POST | `/api/pool/{agent}/remark` | 设置账号的备注名（只用于展示，`{id, name}`，空串清除；写进快照的 `remark` 字段，不覆盖服务商原名） |
 
@@ -248,7 +248,7 @@ ACP 子进程重启后，会话能否续上取决于 agent 自身：
 - 落地说明：
   - 实现为 `internal/accpool/{kimi,pool,poller}.go` + `internal/httpd/pool.go` + `web/pool.js`；
   - 导入走 `POST /api/pool/kimi/import`（登录态 + CSRF 保护，网关本机运行，未单独做"仅桌面端"限制——Web 端同样可操作，见 §9 的偏差记录）；
-  - 额度轮询策略采用开放问题 4 的建议方案：**仅当前槽位账号按周期轮询（默认 5 分钟，`GATEWAY_POOL_POLL_SECONDS` 可调，负值关闭），备用账号用时再查**；（2026-10-21 修订：kimi 槽位识别改按 access token `user_id` claim 匹配、token 链精确匹配兜底——官方 CLI/zcode-switcher 每 15 分钟轮换槽位 token，精确匹配数分钟内失配，轮询曾因此静默跳过整个 kind、额度停在导入当天；另加慢速全量清扫 `GATEWAY_POOL_POLL_ALL_SECONDS`（默认 1 小时，负值关闭）兜底备用账号的额度新鲜度。）
+  - 额度轮询策略采用开放问题 4 的建议方案：**仅当前槽位账号按周期轮询（默认 5 分钟，`GATEWAY_POOL_POLL_SECONDS` 可调，负值关闭），备用账号用时再查**；（2026-10-21 修订：kimi 槽位识别改按 access token `user_id` claim 匹配、token 链精确匹配兜底——官方 CLI/zcode-switcher 每 15 分钟轮换槽位 token，精确匹配数分钟内失配，轮询曾因此静默跳过整个 kind、额度停在导入当天；另加慢速全量清扫 `GATEWAY_POOL_POLL_ALL_SECONDS`（默认 1 小时，负值关闭）兜底备用账号的额度新鲜度。）（2026-12-11 修订：慢速全量清扫改为备用账号独立排期——无消耗时按低频间隔，观察到消耗后 10 分钟复查并按速度加密到最快 5 分钟，同一 Agent 的备用账号逐个刷新且至少间隔 30 秒；现行契约见 [账号、接入与额度管理](specs/accounts-and-quotas.md)。）
   - 导入源目录由 `GATEWAY_ZCAS_DIR` 指定，指向 zcode-switcher 数据目录（含 `accounts-kimi/`）。
 
 **阶段 2：手动切换（kimi）** ✅ 已实现（2026-10-18）
@@ -269,7 +269,7 @@ ACP 子进程重启后，会话能否续上取决于 agent 自身：
   - 门控全部基于 `history.jsonl`（重启不丢）：切换冷却 10 分钟、每小时最多 6 次、24h 内切走 3 次即放弃该账号、最紧窗口距重置不足 5 分钟时宁可等待；无可用账号时发通知而不动作；
   - 目标选择（`decide.go` 的 `ChooseTarget`）：逐候选刷新额度，刷新失败直接剔除（不得用旧额度快照参选），选最紧窗口余量最大者，并列取最久未用；
   - 切换成功后每个存活会话显式调用一次 Jev（旧回合的额度错误按已恢复背景处理，不重复拦截）；需要续跑时走 `ResumeAfterSwitchPrompt` 独立预算 `MaxSwitchResume = 3`（不占用 `MaxAutoContinue`），人为操作同时重置两个计数；切换时 `ignoreBusy` 放行被打断的失败会话本身；
-  - 开关与三项阈值持久化在 `<dataDir>/pool/settings.json`（自动切换默认启用，`GATEWAY_POOL_AUTOSWITCH=0` 全局关闭），`POST /api/pool/{kind}/settings` 保存后立即生效；ZCode 轮询按普通切换阈值与重置卡核销阈值中的较低者先触发，核销阈值默认 98%；
+  - 开关与四项阈值持久化在 `<dataDir>/pool/settings.json`（自动切换默认启用，`GATEWAY_POOL_AUTOSWITCH=0` 全局关闭），`POST /api/pool/{kind}/settings` 保存后立即生效；ZCode 轮询按普通切换阈值与重置卡核销阈值中的较低者先触发，核销阈值默认 98%；ZCode 申领阈值默认 50%，5 小时已用达到该值且无卡时在闲时申领重置卡；
   - 通知复用 `internal/notifications` 的渠道配置。
 
 **阶段 4：zcode 接入** ✅ 已实现（2026-10-18）

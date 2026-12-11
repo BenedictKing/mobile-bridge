@@ -7,7 +7,7 @@ func TestThresholdSettingsPersist(t *testing.T) {
 	if got := m.Thresholds("kimi"); got != DefaultThresholdSettings() {
 		t.Fatalf("defaults: %+v", got)
 	}
-	custom := ThresholdSettings{Switch: 0.975, LongTerm: 0.985, ResetCard: 0.96}
+	custom := ThresholdSettings{Switch: 0.975, LongTerm: 0.985, ResetCard: 0.96, Opportunity: 0.6}
 	if err := m.SetThresholds("kimi", custom); err != nil {
 		t.Fatal(err)
 	}
@@ -27,12 +27,29 @@ func TestThresholdSettingsPersist(t *testing.T) {
 	}
 }
 
+// Settings written before the opportunity threshold existed must read back
+// with its default instead of failing validation.
+func TestThresholdSettingsOpportunityDefaultsForOlderFiles(t *testing.T) {
+	m := newTestManager(t)
+	legacy := m.loadSettings()
+	legacy.Thresholds["zcode"] = ThresholdSettings{Switch: 0.99, LongTerm: 0.99, ResetCard: 0.97}
+	if err := m.saveSettingsLocked(legacy); err != nil {
+		t.Fatal(err)
+	}
+	got := m.Thresholds("zcode")
+	want := ThresholdSettings{Switch: 0.99, LongTerm: 0.99, ResetCard: 0.97, Opportunity: defaultOpportunityThreshold}
+	if got != want {
+		t.Fatalf("legacy thresholds: got %+v want %+v", got, want)
+	}
+}
+
 func TestThresholdSettingsValidation(t *testing.T) {
 	m := newTestManager(t)
 	for _, invalid := range []ThresholdSettings{
-		{Switch: 0, LongTerm: 0.99, ResetCard: 0.98},
-		{Switch: 0.99, LongTerm: 1.01, ResetCard: 0.98},
-		{Switch: 0.99, LongTerm: 0.99, ResetCard: -0.1},
+		{Switch: 0, LongTerm: 0.99, ResetCard: 0.98, Opportunity: 0.5},
+		{Switch: 0.99, LongTerm: 1.01, ResetCard: 0.98, Opportunity: 0.5},
+		{Switch: 0.99, LongTerm: 0.99, ResetCard: -0.1, Opportunity: 0.5},
+		{Switch: 0.99, LongTerm: 0.99, ResetCard: 0.98, Opportunity: 1.2},
 	} {
 		if err := m.SetThresholds("kimi", invalid); err == nil {
 			t.Fatalf("invalid thresholds accepted: %+v", invalid)

@@ -1112,16 +1112,26 @@ func stubZcodeResetAPI(t *testing.T, cards int) *atomic.Int32 {
 	return stubZcodeResetAPIAt(t, cards, 99)
 }
 
+// zcodeResetHook, when set, gets first refusal on every request to the reset
+// stubs below and reports whether it answered; held is the stub's card count,
+// which a hook may change to hand out or take back a card.
+var zcodeResetHook func(path string, w http.ResponseWriter, r *http.Request, held *atomic.Int32) bool
+
 // stubZcodeResetAPIAt is stubZcodeResetAPI with the exhausted account's Token
 // window usage parameterized, so tests can sit on either side of the proactive
-// burn line.
+// burn line. /opportunity answers "not granted" until a hook scripts it.
 func stubZcodeResetAPIAt(t *testing.T, cards, usedPercentage int) *atomic.Int32 {
 	t.Helper()
 	var recovered atomic.Bool
+	var held atomic.Int32
+	held.Store(int32(cards))
 	useHits := &atomic.Int32{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
+		if zcodeResetHook != nil && zcodeResetHook(path, w, r, &held) {
+			return
+		}
 		switch {
 		case strings.Contains(path, "/zcode-plan/billing/"):
 			w.WriteHeader(http.StatusUnauthorized)
@@ -1140,11 +1150,13 @@ func stubZcodeResetAPIAt(t *testing.T, cards, usedPercentage int) *atomic.Int32 
 				`{"type":"TOKENS_LIMIT","percentage":` + strconv.Itoa(percentage) +
 				`,"nextResetTime":4099680000000}]}}`))
 		case strings.HasSuffix(path, "/coding-plan/reset/status"):
-			if cards > 0 {
+			if held.Load() > 0 {
 				_, _ = w.Write([]byte(`{"code":0,"data":{"available_five_hour_resets":[{"expire_at":4099680000000}],"available_week_resets":[]}}`))
 			} else {
 				_, _ = w.Write([]byte(`{"code":0,"data":{"available_five_hour_resets":[],"available_week_resets":[]}}`))
 			}
+		case strings.HasSuffix(path, "/coding-plan/reset/opportunity"):
+			_, _ = w.Write([]byte(`{"code":3301,"data":{"granted":false,"next_try_at":4099680000000}}`))
 		case strings.HasSuffix(path, "/coding-plan/reset/use"):
 			if r.Header.Get("authorization") != "Bearer jwt-zra-1234567890123456789" {
 				t.Errorf("use authorization: %q", r.Header.Get("authorization"))

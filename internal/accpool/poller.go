@@ -11,17 +11,16 @@ import (
 // Poller refreshes quotas in the background. To bound requests against the
 // official API (design doc open question 4), the fast loop polls only the
 // account occupying the official slot — on Interval at rest, tightened
-// adaptively as that account drains (see nextFastInterval) — while the slow
-// loop sweeps every pooled account whose snapshot is older than AllInterval,
-// so backup accounts stay fresh enough to trust (and display) without a
-// manual refresh.
+// adaptively as that account drains (see nextFastInterval) — while backups are
+// each scheduled on their own (poller_backup.go): idle at AllInterval, faster
+// while their quota is seen draining, and paced apart per agent.
 type Poller struct {
 	Manager  *Manager
 	Interval time.Duration
-	// AllInterval is the slow full-pool sweep cadence; a negative value
-	// disables the sweep (only the active account is polled). Snapshots
-	// younger than AllInterval are skipped, so restarts don't re-hit fresh
-	// accounts.
+	// AllInterval is the backup accounts' idle cadence and the cap of their
+	// drain-aware cadence; a negative value disables backup polling (only the
+	// active account is polled). Snapshots younger than AllInterval are not
+	// refreshed after a restart.
 	AllInterval time.Duration
 	// OnExhausted fires (on the poll goroutine) when the active account
 	// crosses its exhaustion threshold; the auto-switcher owns the reaction.
@@ -37,6 +36,12 @@ type Poller struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	lastActive map[string]string
+	// tracks, sweptAt and the opportunity schedules are only touched from the
+	// poll goroutine; mu keeps them safe for tests and Stop.
+	tracks             map[string]*backupTrack
+	sweptAt            map[string]time.Time
+	opportunity        map[string]*zcodeOpportunitySchedule
+	opportunityAskedAt time.Time
 }
 
 const (
@@ -67,7 +72,7 @@ func nextFastInterval(base time.Duration, remaining float64) time.Duration {
 
 // NewPoller reads GATEWAY_POOL_POLL_SECONDS (0 or absent = 5 minutes; a
 // negative value disables polling entirely) and GATEWAY_POOL_POLL_ALL_SECONDS
-// (0 or absent = 1 hour; a negative value disables the full-pool sweep).
+// (0 or absent = 1 hour; a negative value disables backup polling).
 func NewPoller(m *Manager) *Poller {
 	interval := defaultPollInterval
 	if raw := os.Getenv("GATEWAY_POOL_POLL_SECONDS"); raw != "" {
@@ -124,45 +129,85 @@ func (p *Poller) Stop() {
 
 func (p *Poller) loop(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	remaining := p.tick(ctx)
-	p.tickAll(ctx)
+	remaining, _ := p.tick(ctx)
 	fast := time.NewTimer(nextFastInterval(p.Interval, remaining))
 	defer fast.Stop()
-	var all *time.Timer
-	var allC <-chan time.Time
-	if p.AllInterval > 0 {
-		all = time.NewTimer(p.AllInterval)
-		allC = all.C
-		defer all.Stop()
+	// The backup scheduler wakes when the next backup falls due, never sooner
+	// than backupSpacing after the previous one of its agent.
+	sweep := time.NewTimer(0)
+	defer sweep.Stop()
+	var sweepC <-chan time.Time
+	runSweep := func() {
+		switch next := p.sweepStep(ctx); {
+		case p.AllInterval <= 0:
+			sweepC = nil
+		case next.IsZero():
+			// Nothing to schedule: look again later, accounts may be added.
+			armTimer(sweep, p.AllInterval)
+			sweepC = sweep.C
+		default:
+			armTimer(sweep, max(time.Duration(0), next.Sub(p.Manager.now())))
+			sweepC = sweep.C
+		}
 	}
+	runSweep()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-fast.C:
-			fast.Reset(nextFastInterval(p.Interval, p.tick(ctx)))
-		case <-allC:
-			p.tickAll(ctx)
-			all.Reset(p.AllInterval)
+			var changed bool
+			remaining, changed = p.tick(ctx)
+			fast.Reset(nextFastInterval(p.Interval, remaining))
+			if changed {
+				// The account that left the slot is a backup now.
+				armTimer(sweep, 0)
+				sweepC = sweep.C
+			}
+		case <-sweepC:
+			runSweep()
 		}
 	}
 }
 
+// armTimer rewinds a timer that may or may not have fired, draining a stale
+// tick so the old deadline cannot fire a second time.
+func armTimer(timer *time.Timer, delay time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(delay)
+}
+
 // tick refreshes every kind's active account and returns the smallest
-// remaining fraction observed — the adaptive fast loop keys off it. A failed
-// refresh (network, auth) is recorded on the account by RefreshQuota itself;
-// the loop keeps going either way.
-func (p *Poller) tick(ctx context.Context) float64 {
-	remaining := 1.0
+// remaining fraction observed — the adaptive fast loop keys off it — plus
+// whether any kind's active account moved since the last tick (the backup
+// schedule must then be recomputed). A failed refresh (network, auth) is
+// recorded on the account by RefreshQuota itself; the loop keeps going either
+// way.
+func (p *Poller) tick(ctx context.Context) (float64, bool) {
+	remaining, moved := 1.0, false
 	for _, kind := range p.Manager.Kinds() {
 		active := p.Manager.activeID(kind)
-		p.noteActiveChange(kind, active)
+		if p.noteActiveChange(kind, active) {
+			moved = true
+		}
 		if active == "" {
 			continue
 		}
 		account, _ := p.Manager.RefreshQuota(ctx, kind, active)
 		if account == nil {
 			continue
+		}
+		if account.QuotaError == "" {
+			p.sampleQuota(kind, account)
+			p.dailyCheckin(ctx, kind, account)
+			// A card granted here is seen by the exhaustion handling below,
+			// which re-reads the quota before it switches accounts.
+			p.afterRefresh(ctx, kind, account)
 		}
 		if fraction := WorstRemaining(account.Quota); fraction < remaining {
 			remaining = fraction
@@ -177,15 +222,40 @@ func (p *Poller) tick(ctx context.Context) float64 {
 			p.OnExhausted(kind)
 		}
 	}
-	return remaining
+	return remaining, moved
 }
 
-// noteActiveChange fires OnActiveChange when a kind's active account moved
-// between ticks (empty initial state and returns to empty do not fire).
-func (p *Poller) noteActiveChange(kind, active string) {
-	if p.OnActiveChange == nil {
+// dailyCheckin rides the CN daily check-in on the poller's refreshes of a
+// workbuddy account: once per local calendar day, best-effort (a failed
+// attempt stays due and retries on the next refresh).
+func (p *Poller) dailyCheckin(ctx context.Context, kind string, acc *Account) {
+	if kind != "workbuddy" || !workbuddyCheckinEligible(acc) ||
+		!workbuddyCheckinDue(acc, p.Manager.now()) {
 		return
 	}
+	_, _, _ = p.Manager.Checkin(ctx, kind, acc.ID)
+}
+
+// afterRefresh runs the work that rides on a successful poller refresh.
+func (p *Poller) afterRefresh(ctx context.Context, kind string, acc *Account) {
+	if kind != "zcode" {
+		return
+	}
+	p.zcodeOpportunityTick(ctx, acc, func(ctx context.Context) *Account {
+		// Only the snapshot is re-read: the schedule stays, so the next sample
+		// still measures consumption against the pre-grant snapshot.
+		refreshed, err := p.Manager.RefreshQuota(ctx, "zcode", acc.ID)
+		if err != nil || refreshed == nil {
+			return nil
+		}
+		return refreshed
+	})
+}
+
+// noteActiveChange records the kind's active account and reports whether it
+// moved since the last tick. OnActiveChange fires only on a real move between
+// two pooled accounts (empty initial state and returns to empty stay quiet).
+func (p *Poller) noteActiveChange(kind, active string) bool {
 	p.mu.Lock()
 	if p.lastActive == nil {
 		p.lastActive = map[string]string{}
@@ -193,35 +263,11 @@ func (p *Poller) noteActiveChange(kind, active string) {
 	previous := p.lastActive[kind]
 	p.lastActive[kind] = active
 	p.mu.Unlock()
-	if previous != "" && active != "" && previous != active {
+	if previous == active {
+		return false
+	}
+	if p.OnActiveChange != nil && previous != "" && active != "" {
 		p.OnActiveChange(kind, previous, active)
 	}
-}
-
-// tickAll sweeps every pooled account whose quota snapshot is older than
-// AllInterval (snapshots fresh from the fast loop are skipped). Failures land
-// on the account as quotaError, same as tick; the sweep never fires
-// OnExhausted — the preventive switcher only watches the active account.
-func (p *Poller) tickAll(ctx context.Context) {
-	if p.AllInterval <= 0 {
-		return
-	}
-	cutoff := p.Manager.now().Add(-p.AllInterval)
-	for _, kind := range p.Manager.Kinds() {
-		for _, acc := range p.Manager.list(kind) {
-			// CN daily check-in rides along with the all-accounts sweep:
-			// once per local calendar day, best-effort (a failed attempt
-			// stays due and retries on the next sweep).
-			if kind == "workbuddy" && workbuddyCheckinEligible(acc) && workbuddyCheckinDue(acc, p.Manager.now()) {
-				_, _, _ = p.Manager.Checkin(ctx, kind, acc.ID)
-			}
-			if acc.QuotaUpdatedAt > 0 && time.UnixMilli(acc.QuotaUpdatedAt).After(cutoff) {
-				continue
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			_, _ = p.Manager.RefreshQuota(ctx, kind, acc.ID)
-		}
-	}
+	return true
 }

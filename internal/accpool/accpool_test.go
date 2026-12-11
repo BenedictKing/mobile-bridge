@@ -512,7 +512,8 @@ func TestWorstRemaining(t *testing.T) {
 	}
 }
 
-func TestPollerTickAllRefreshesStaleOnly(t *testing.T) {
+// 备用账号各自排期：关闭时不请求；重启后快照仍新鲜的账号不重刷。
+func TestPollerSweepRefreshesStaleOnly(t *testing.T) {
 	m := newTestManager(t)
 	home := t.TempDir()
 	t.Setenv("KIMI_CODE_HOME", home)
@@ -545,13 +546,20 @@ func TestPollerTickAllRefreshesStaleOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Disabled sweep is a no-op even with a stale account present.
-	(&Poller{Manager: m, AllInterval: -1}).tickAll(context.Background())
+	ctx := context.Background()
+	// Disabled backup polling is a no-op even with a stale account present.
+	disabled := &Poller{Manager: m, AllInterval: -1}
+	if next := disabled.sweepStep(ctx); !next.IsZero() {
+		t.Fatalf("disabled backup polling must not schedule anything, got %v", next)
+	}
 	if usages.Load() != 0 {
-		t.Fatalf("disabled sweep should not fetch, got %d calls", usages.Load())
+		t.Fatalf("disabled backup polling should not fetch, got %d calls", usages.Load())
 	}
 
-	(&Poller{Manager: m, AllInterval: time.Hour}).tickAll(context.Background())
+	poller := &Poller{Manager: m, AllInterval: time.Hour}
+	if next := poller.sweepStep(ctx); !next.Equal(m.now().Add(time.Hour)) {
+		t.Fatalf("next backup due at %v, want one idle interval later", next)
+	}
 	if usages.Load() != 1 {
 		t.Fatalf("usages calls: %d", usages.Load())
 	}

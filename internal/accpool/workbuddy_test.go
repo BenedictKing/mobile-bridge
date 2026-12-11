@@ -1036,7 +1036,7 @@ func TestWorkbuddyCheckinDueDayGate(t *testing.T) {
 	}
 }
 
-// 全量轮询顺带补签：当天只打一次签到接口，跨天（或失败）才再打。
+// 备用账号在自己的排期刷新时顺带补签：当天只打一次签到接口，跨天（或失败）才再打。
 func TestWorkbuddyPollerAutoCheckin(t *testing.T) {
 	m, _ := setupWorkbuddyFixture(t)
 	checkins := 0
@@ -1061,14 +1061,47 @@ func TestWorkbuddyPollerAutoCheckin(t *testing.T) {
 	}
 	poller := NewPoller(m)
 	poller.AllInterval = time.Hour
-	poller.tickAll(context.Background())
-	poller.tickAll(context.Background())
+	poller.sweepStep(context.Background())
+	// The account is on the idle cadence now: the next step refreshes nothing.
+	if next := poller.sweepStep(context.Background()); !next.Equal(m.now().Add(time.Hour)) {
+		t.Fatalf("idle backup should be due one interval later, got %v", next)
+	}
 	if checkins != 1 {
 		t.Fatalf("checkin must fire once per calendar day, got %d", checkins)
 	}
 	saved, _ := m.loadAccount("workbuddy", "w_u1")
 	if saved.CheckinAt == 0 {
 		t.Fatal("auto checkin must be recorded")
+	}
+}
+
+// 当前账号的补签挂在快循环上（全量清扫已不再经过它）。
+func TestWorkbuddyPollerCheckinForActiveAccount(t *testing.T) {
+	m, _ := setupWorkbuddyFixture(t)
+	checkins := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/billing/meter/daily-checkin" {
+			checkins++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{}}`))
+	}))
+	defer server.Close()
+	stubWorkbuddyAPI(t, server.URL)
+
+	if err := m.saveAccount("workbuddy", workbuddyFixtureAccount("w_u1", "uid-1", "tok")); err != nil {
+		t.Fatal(err)
+	}
+	poller := NewPoller(m)
+	for range 2 {
+		acc, err := m.loadAccount("workbuddy", "w_u1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		poller.dailyCheckin(context.Background(), "workbuddy", acc)
+	}
+	if checkins != 1 {
+		t.Fatalf("the active account must check in once per calendar day, got %d", checkins)
 	}
 }
 
