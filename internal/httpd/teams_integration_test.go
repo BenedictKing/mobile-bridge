@@ -2253,7 +2253,10 @@ func TestTeamIntegration2Forward(t *testing.T) {
 	// 问答。先把团队预算
 	// 放宽（PATCH policy）——400 预算会把转录截在第一行内，看不到角色行结构；
 	// 有界性已由上方 forward#1 的 truncated 事实覆盖。t1 的问答随 t1 完成早已
-	// 落定（t2 在跑是 t1 完成的硬前提），无时序依赖。
+	// 落定（t2 在跑是 t1 完成的硬前提），来源侧无时序依赖；目标侧有：forward#1
+	// 的提示送达后其转发任务仍在途，收尾前一直持有 c 工作目录的写锁，此时接口按
+	// ErrForwardDeferred 回 400「转发暂缓」（准入先于记账，被暂缓的请求零副作用，
+	// 同 id 重试安全）。只在暂缓时等锁释放，其余失败照旧立即判负。
 	teamView := env.request(http.MethodGet, "/api/teams/"+teamID, "")
 	var teamRow struct {
 		Version uint64 `json:"version"`
@@ -2266,10 +2269,17 @@ func TestTeamIntegration2Forward(t *testing.T) {
 		t.Fatalf("放宽策略失败: %d %s", patched.Code, patched.Body.String())
 	}
 	sourceSession := taskExecutionSession(t, env.runDetail(t, teamID, runID), "t1")
-	response = env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+runID+"/forward",
-		`{"id":"`+uuid.NewString()+`","sourceSessionId":"`+sourceSession+
-			`","scope":"main","targetMemberId":"c","note":"请参考转录处理 FWD-TRANS"}`)
-	if response.Code != http.StatusOK {
+	transcriptBody := `{"id":"` + uuid.NewString() + `","sourceSessionId":"` + sourceSession +
+		`","scope":"main","targetMemberId":"c","note":"请参考转录处理 FWD-TRANS"}`
+	accepted := false
+	if !env.drive(t, teamIntegrationWait, func() bool {
+		response = env.request(http.MethodPost, "/api/teams/"+teamID+"/runs/"+runID+"/forward", transcriptBody)
+		if response.Code == http.StatusOK {
+			accepted = true
+			return true
+		}
+		return !strings.Contains(response.Body.String(), team.ErrForwardDeferred.Error())
+	}) || !accepted {
 		t.Fatalf("会话源转发失败: %d %s", response.Code, response.Body.String())
 	}
 	if !env.drive(t, teamIntegrationWait, func() bool {
