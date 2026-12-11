@@ -411,3 +411,156 @@ test('a remark draft follows its account and is dropped once the account is gone
   panel.render();
   assert.equal(panel.editing,null);
 });
+
+/* ---- 账号池标签 ---- */
+
+// 标签按钮比卡片多用到一个 DOM 面：选中态的 classList.toggle。
+class TabNode extends FakeNode{
+  constructor(tag){super(tag);this.classList={toggle(){}};}
+}
+const poolOf=(kind,size)=>({kind,autoSwitch:true,thresholds:{switch:99,longTerm:99,resetCard:98},history:[],
+  accounts:Array.from({length:size},(_,index)=>({id:kind+(index+1),label:'账号 '+(index+1),status:'active'}))});
+
+// 「账号与接入」的标签栏（app.js）配上真实的 PoolPanel / PoolOverview；各接入的读取由测试逐个放行，
+// 模拟有的接入先回来、有的后回来。
+function poolTabsFixture({tab='zcode'}={}){
+  const vm=require('node:vm'),fs=require('node:fs');
+  const {PoolPanel,PoolOverview}=require('../web/pool.js');
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new TabNode(tag)};
+  const nodes={};
+  const $=id=>nodes[id]||(nodes[id]=Object.assign(new TabNode('div'),{id,open:false,showModal(){this.open=true;}}));
+  const reads=[];
+  const take=url=>{
+    const read=reads.find(item=>item.url===url&&!item.settled);
+    assert.ok(read,`没有挂起的 ${url} 读取`);
+    read.settled=true;
+    return read;
+  };
+  const settle=async()=>{for(let round=0;round<8;round++)await new Promise(resolve=>setImmediate(resolve));};
+  class AccountsPanel{
+    constructor(options){Object.assign(this,options);this.value=null;}
+    async refresh(){const value=await this.read();this.value=value;this.onUpdate(value);}
+  }
+  const app=fs.readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=app.indexOf('function initializeAccounts'),end=app.indexOf("$('accounts-button').onclick",start);
+  assert.ok(start>0&&end>start,'pool tab slice exists');
+  const context={
+    $,t:value=>value,api:url=>new Promise((resolve,reject)=>reads.push({url,resolve,reject})),
+    PoolPanel,PoolOverview,AccountsPanel,AccountPanel:class{schedule(){}clear(){}},
+    ignoreSubmission:()=>{},BridgeLazy:{load:async()=>{}},lazyFailed:(_message,error)=>{throw error;},
+    document:globalThis.document,localStorage:{getItem:()=>tab,setItem(){}},
+    accountPanel:null,accountsPanel:null,poolTabSections:[],activePool:0,accountsLoading:false,
+  };
+  vm.runInNewContext(app.slice(start,end),context);
+  return {
+    context,reads,$,
+    open:()=>context.openAccounts(),
+    reply:(url,value)=>{take(url).resolve(value);return settle();},
+    fail:(url,message)=>{take(url).reject(Error(message));return settle();},
+    // 标签上显示的数字：'' 即不显示。
+    counts:()=>Object.fromEntries(context.poolTabSections.map(section=>[section.key,section.countNode.textContent])),
+    // 窄屏标签栏：可视区 358px，标签按「基础宽度 + 数字宽度」排开，位置随 scrollLeft 变化。面板首次打开后调用。
+    narrow(scrollStart=0){
+      const bar=$('pool-tabs'),base={all:60,codex:72,zcode:66,kimi:58,minimax:82,workbuddy:150};
+      bar.scrollLeft=scrollStart;bar.getBoundingClientRect=()=>({left:0,right:358});
+      for(const section of context.poolTabSections){
+        const width=item=>base[item.key]+7*item.countNode.textContent.length;
+        const start=()=>context.poolTabSections.slice(0,context.poolTabSections.indexOf(section)).reduce((sum,item)=>sum+width(item)+4,0);
+        section.button.offsetWidth=1;
+        section.button.getBoundingClientRect=()=>{const left=start();return{left:left-bar.scrollLeft,right:left+width(section)-bar.scrollLeft};};
+      }
+      return bar;
+    },
+  };
+}
+
+test('opening the accounts panel reads every access, not only the active tab',async()=>{
+  const app=poolTabsFixture({tab:'zcode'});
+  await app.open();
+  assert.equal(app.$('accounts-dialog').open,true);
+  // 每个接入各读一次，与当前停在哪个标签无关。
+  assert.deepEqual(app.reads.map(read=>read.url),['/api/accounts','/api/pool/zcode','/api/pool/kimi','/api/pool/minimax','/api/pool/workbuddy']);
+  // 读到之前谁都不显示数字，包括「全部」。
+  assert.deepEqual(app.counts(),{all:'',codex:'',zcode:'',kimi:'',minimax:'',workbuddy:''});
+  await app.reply('/api/accounts',{accounts:[]});
+  await app.reply('/api/pool/zcode',poolOf('zcode',4));
+  // 还有接入没回来：它们和「全部」继续空着，不把没读到的按 0 计。
+  assert.deepEqual(app.counts(),{all:'',codex:'0',zcode:'4',kimi:'',minimax:'',workbuddy:''});
+  await app.reply('/api/pool/kimi',poolOf('kimi',2));
+  await app.reply('/api/pool/minimax',poolOf('minimax',5));
+  assert.deepEqual(app.counts(),{all:'',codex:'0',zcode:'4',kimi:'2',minimax:'5',workbuddy:''});
+  // 没点过 CodeBuddy / WorkBuddy 标签，数字照样在，合计也齐了。
+  await app.reply('/api/pool/workbuddy',poolOf('workbuddy',1));
+  assert.deepEqual(app.counts(),{all:'12',codex:'0',zcode:'4',kimi:'2',minimax:'5',workbuddy:'1'});
+});
+
+test('reopening the panel re-reads every access so counts follow the pools without a tab visit',async()=>{
+  // 停在「全部」和停在具体池两种情况都读全部接入，且各读一次。
+  for(const tab of ['all','zcode']){
+    const app=poolTabsFixture({tab});
+    await app.open();
+    await app.reply('/api/accounts',{accounts:[]});
+    for(const kind of ['zcode','kimi','minimax','workbuddy'])await app.reply('/api/pool/'+kind,poolOf(kind,2));
+    assert.deepEqual(app.counts(),{all:'8',codex:'0',zcode:'2',kimi:'2',minimax:'2',workbuddy:'2'});
+    // 每次打开都重新读取，不沿用上一次打开时的数字。
+    await app.open();
+    assert.equal(app.reads.length,10);
+    await app.reply('/api/accounts',{accounts:[{id:'c1',name:'Codex 号',kind:'api',baseUrl:'https://x',model:'m'}]});
+    await app.reply('/api/pool/zcode',poolOf('zcode',1));
+    await app.reply('/api/pool/kimi',poolOf('kimi',2));
+    await app.reply('/api/pool/minimax',poolOf('minimax',2));
+    await app.reply('/api/pool/workbuddy',poolOf('workbuddy',5));
+    assert.deepEqual(app.counts(),{all:'11',codex:'1',zcode:'1',kimi:'2',minimax:'2',workbuddy:'5'});
+  }
+});
+
+test('an access that has never been read stays blank and keeps the total hidden',async()=>{
+  const app=poolTabsFixture({tab:'zcode'});
+  await app.open();
+  await app.reply('/api/accounts',{accounts:[]});
+  await app.reply('/api/pool/zcode',poolOf('zcode',4));
+  await app.reply('/api/pool/kimi',poolOf('kimi',2));
+  await app.reply('/api/pool/minimax',poolOf('minimax',2));
+  await app.fail('/api/pool/workbuddy','网络异常');
+  // 读失败的接入没有数字，也不能被当成 0 混进合计。
+  assert.deepEqual(app.counts(),{all:'',codex:'0',zcode:'4',kimi:'2',minimax:'2',workbuddy:''});
+  // 读到过之后，再次打开时读取失败就沿用上次读到的数字。
+  await app.open();
+  await app.reply('/api/accounts',{accounts:[]});
+  for(const kind of ['zcode','kimi','minimax'])await app.reply('/api/pool/'+kind,poolOf(kind,kind==='zcode'?4:2));
+  await app.reply('/api/pool/workbuddy',poolOf('workbuddy',1));
+  assert.equal(app.counts().all,'9');
+  await app.open();
+  await app.reply('/api/accounts',{accounts:[]});
+  for(const kind of ['zcode','kimi','minimax'])await app.reply('/api/pool/'+kind,poolOf(kind,kind==='zcode'?4:2));
+  await app.fail('/api/pool/workbuddy','网络异常');
+  assert.deepEqual(app.counts(),{all:'9',codex:'0',zcode:'4',kimi:'2',minimax:'2',workbuddy:'1'});
+});
+
+test('a narrow tab bar keeps the active tab in view as the counts widen the tabs',async()=>{
+  const minimax=poolTabsFixture({tab:'minimax'});
+  await minimax.open();
+  // 数字到之前 MiniMax 刚好完整可见。
+  const bar=minimax.narrow();
+  assert.equal(bar.scrollLeft,0);
+  await minimax.reply('/api/accounts',{accounts:[]});
+  for(const kind of ['zcode','kimi','minimax','workbuddy'])await minimax.reply('/api/pool/'+kind,poolOf(kind,kind==='minimax'?5:2));
+  // 左边的标签带上数字后变宽，把 MiniMax 挤出可视区：再校正一次。
+  assert.deepEqual(minimax.counts(),{all:'11',codex:'0',zcode:'2',kimi:'2',minimax:'5',workbuddy:'2'});
+  assert.equal(bar.scrollLeft,38);
+  // 再次打开时数字已知，打开即滚到位。
+  bar.scrollLeft=0;await minimax.open();
+  assert.equal(bar.scrollLeft,38);
+  // 被滚出左侧的当前标签往回滚；已在可视区内的不动。
+  const codex=poolTabsFixture({tab:'codex'});
+  await codex.open();
+  const codexBar=codex.narrow(200);
+  await codex.open();
+  assert.equal(codexBar.scrollLeft,64);
+  const all=poolTabsFixture({tab:'all'});
+  await all.open();
+  const allBar=all.narrow();
+  await all.open();
+  assert.equal(allBar.scrollLeft,0);
+});

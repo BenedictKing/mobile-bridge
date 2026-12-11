@@ -2562,10 +2562,15 @@ function initializeAccounts(){
   poolOverview=new PoolOverview({root:$('pool-overview'),panels:poolPanels,codex:{value:()=>accountsPanel.value,refresh:()=>accountsPanel.refresh()},openCodex:()=>{selectPoolTab(1);poolTabSections[1].button.focus();}});
   const codexUpdate=accountsPanel.onUpdate;accountsPanel.onUpdate=value=>{codexUpdate(value);sync();};
   // 账号池 tab：「全部」汇总所有已保存账号；Codex 标签就是真实切换面板，其余每个 ACP 池各一个标签。
-  poolTabSections=[
-    {key:'all',label:'全部',root:$('pool-overview'),refresh:()=>{poolOverview.render();poolOverview.refresh();},count:()=>poolPanels.reduce((sum,panel)=>sum+panel.rows().length,0)+(accountsPanel.value?.accounts?.length||0)},
+  // 各接入标签的数字是它已保存的账号数，取自它自己的读取结果；还没读到数据的接入没有数字。
+  const accessSections=[
     {key:'codex',label:'Codex',root:$('codex-access'),refresh:()=>accountsPanel.refresh(),count:()=>accountsPanel.value?.accounts?.length},
     ...poolPanels.map(panel=>({key:panel.kind,label:panel.label,root:panel.root,refresh:()=>panel.refresh(),count:()=>panel.value&&!panel.value.readOnly?panel.rows().length:undefined})),
+  ];
+  poolTabSections=[
+    // 「全部」是各接入账号数之和；任一接入还没读到数据就不显示，不把它按 0 计。
+    {key:'all',label:'全部',root:$('pool-overview'),refresh:()=>{poolOverview.render();poolOverview.refresh();},count:()=>{const counts=accessSections.map(section=>section.count());return counts.some(count=>count===undefined)?undefined:counts.reduce((sum,count)=>sum+count,0);}},
+    ...accessSections,
   ];
   try{activePool=Math.max(0,poolTabSections.findIndex(section=>section.key===localStorage.getItem('bridge-pool-tab')));}catch{}
   const bar=$('pool-tabs');
@@ -2593,20 +2598,35 @@ function selectPoolTab(index,refresh=true){
   try{localStorage.setItem('bridge-pool-tab',poolTabSections[index].key);}catch{}
   if(refresh)poolTabSections[index].refresh();
 }
-// 标签上的账号数：未读取过的池不显示数字，避免把「还没读」显示成 0。
+// 标签上的账号数：还没读到数据的接入不显示数字，避免把「还没读」显示成 0。
 function syncPoolTabCounts(){
+  let changed=false;
   for(const section of poolTabSections){
-    const count=section.count?.();
-    if(section.countNode)section.countNode.textContent=typeof count==='number'?String(count):'';
+    const count=section.count?.(),text=typeof count==='number'?String(count):'';
+    if(section.countNode&&section.countNode.textContent!==text){section.countNode.textContent=text;changed=true;}
   }
+  // 数字补齐后各标签变宽，当前标签可能被挤出可视区。
+  if(changed)revealPoolTab();
 }
+// 把当前标签滚进标签栏的可视区。只动标签栏自己的横向滚动，面板内容的纵向位置不受影响；
+// 对话框没打开时标签栏没有布局，跳过。
+function revealPoolTab(){
+  const section=poolTabSections[activePool],bar=$('pool-tabs');
+  if(!section?.button||!section.button.offsetWidth)return;
+  const tab=section.button.getBoundingClientRect(),edge=bar.getBoundingClientRect();
+  if(tab.right>edge.right)bar.scrollLeft+=Math.ceil(tab.right-edge.right);
+  else if(tab.left<edge.left)bar.scrollLeft+=Math.floor(tab.left-edge.left);
+}
+// 打开面板时读取每个接入，而不是只读当前标签：标签上的数字取自各接入自己的读取结果，只读当前标签的话
+// 没点过的标签就没有数字，「全部」也凑不齐。「全部」由这些数据汇总，不必单独读。
+function refreshAccessSections(){for(const section of poolTabSections)if(section.key!=='all')section.refresh();}
 async function openAccounts(){
   if(accountsLoading)return;
   accountsLoading=true;$('accounts-button').disabled=true;
   try{
     await BridgeLazy.load('accounts');
     if(!accountsPanel)initializeAccounts();
-    $('accounts-dialog').showModal();poolTabSections[activePool]?.refresh();
+    $('accounts-dialog').showModal();revealPoolTab();refreshAccessSections();
   }catch(error){lazyFailed('账号面板加载失败，请再次点击重试：',error);}
   finally{accountsLoading=false;$('accounts-button').disabled=false;}
 }

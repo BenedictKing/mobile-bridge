@@ -1,3 +1,25 @@
+## 「账号与接入」标签账号数与窄屏标签滚动（2026-12-11，隔离验证）
+
+- 用户报告：点到具体 Agent 标签之前，该 Agent 的账号数不显示，「全部」也少算（截图：`全部 11`，`CodeBuddy / WorkBuddy` 没有数字；点到该标签后变成 1 与 12）。
+- 原因：打开面板只刷新当前停留的标签（`openAccounts` 调 `poolTabSections[activePool].refresh()`），而各标签的数字取自各接入自己的读取结果；没点过的池没有数据，所以没有数字，「全部」把它们按 0 计。
+- 改动只在前端（`web/app.js`、`web/index.html` 的 `app.js` 版本号）与演示副本，后端未动。打开面板时读取每个接入（Codex 与四个 ACP 池各一次，「全部」是汇总、不单独读）；任一接入还没读到数据时「全部」不显示数字。规格见 `docs/specs/accounts-and-quotas.md` 第 3 节「账号池面板按接入分标签」与第 6 节。
+- 读取成本：`GET /api/pool/{kind}` 对非 Kimi 池只读本地快照（`RefreshCurrentSlot` 直接返回），Kimi 槽位未变时同样只读、不发额度请求，与此前停在「全部」标签时打开面板相同。
+- 一并修掉的相邻问题（实测中发现，main 上早已存在）：手机宽度下标签栏横向滚动，记住的标签在可视区外时，打开面板不会把它滚进来——`initializeAccounts` 里的 `scrollIntoView` 发生在对话框 `showModal()` 之前，那时没有布局。修复前的网关在 390px 下停在 MiniMax 被遮 2px、停在 CodeBuddy / WorkBuddy 被遮 194px；本次让没点过的标签也带上数字后左侧标签变宽，停在 MiniMax 会变成被遮 47px，所以一并处理：打开面板时以及标签数字变化后，把当前标签滚进可视区，只滚动标签栏自身的横向滚动，不动面板内容的纵向位置。
+- `npm run check:web`：类型检查、667 项前端用例（含新增 4 例）、2 项脚本用例通过，展示站镜像与 `web/` 一致。`make check`（Go 构建、vet、单测、竞态）在最终代码上通过（`exit=0`），单测与竞态两遍各 45 个包 ok，无 FAIL、无 DATA RACE。
+- 新增用例（`tests/test_pool.js`；用 `vm` 切片运行 `app.js` 里真实的标签栏接线，配上真实的 `PoolPanel` / `PoolOverview`，各接入的读取由测试逐个放行）：
+  - 停在 ZCode 打开：5 个接入各读一次；读完前所有标签与「全部」为空，部分读完时未回的接入与「全部」继续为空，读完后为 12 / 0 / 4 / 2 / 5 / 1。
+  - 停在「全部」与停在 ZCode 两种情况下重新打开都重读且各读一次，数字随数据变化。
+  - 从未读到的接入留空、「全部」留空；读到过之后读取失败沿用上次数字。
+  - 窄屏标签栏：数字到之前 MiniMax 刚好完整可见；数字到齐后被挤出可视区时滚回；数字已知时打开即滚到位；被滚出左侧的标签往回滚；已在可视区内的不动。
+  - 四条在 HEAD 的 `app.js` 上全部失败（第一条的实际读取只有 `/api/pool/zcode`）。
+- 浏览器实测（本机 Chrome 无头 + 用同一份代码构建的两个隔离网关，HEAD 原样与叠加本次改动；独立数据目录、关闭鉴权、`GATEWAY_AGENTS=codex`、各 Agent 的 home 指向空目录、额度轮询关闭，池内是合成账号 ZCode 4 / Kimi 2 / MiniMax 5 / WorkBuddy 1，未连真实网关与真实凭据）：
+  - 修复前，按用户路径（记住 ZCode，打开后点过 Codex、Kimi、MiniMax，没点 CodeBuddy）：`全部 11 / Codex 0 / ZCode 4 / Kimi 2 / MiniMax 5 / CodeBuddy 空`，与截图一致。停在具体池标签直接打开、不点标签：只发出当前池的一次读取，停在 ZCode 显示 `全部 4`、停在 Codex 显示 `全部 0`，其余标签为空。停在「全部」时正常（12）。
+  - 修复后，同一路径：`全部 12 / Codex 0 / ZCode 4 / Kimi 2 / MiniMax 5 / CodeBuddy 1`。停在 ZCode 直接打开、不点任何标签：5 个请求各一次（`/api/accounts` 与四个 `/api/pool/{kind}`），数字同上。停在「全部」打开：同样 5 个请求各一次。
+  - 读取中途（扣住 CodeBuddy / WorkBuddy 的响应）：`全部` 与 `CodeBuddy / WorkBuddy` 留空，其余四个标签已显示数字；放行后 `全部 12 / CodeBuddy 1`。
+  - 窄屏 390px（扣住全部读取，面板打开后才放行），六个记住的标签各测一遍：停在 MiniMax 时标签栏滚到 48px、停在 CodeBuddy / WorkBuddy 时滚到最右端，当前标签完整可见；其余四个停在原位即可完整可见。数字已知、标签栏被滑回最左后关闭再打开，立即滚回。重新打开时面板内容的纵向位置不变（先滚到 120px，重新打开后仍是 120px）。桌面宽度 1100px 下标签栏不溢出，没有任何滚动，纵向位置同样不变。截图逐张看过（CodeBuddy / WorkBuddy、MiniMax）。
+  - 页面没有脚本错误；除已知的 `GET /api/sessions?q=…` 409 外没有其他失败响应。
+- 未验证：重启后的真实网关页面、真机与 Safari（窄屏结论来自无头 Chrome 的 390px 视口）、真实网络延迟下数字逐个出现的观感。加载新的静态资源需要重启网关，由用户执行。
+
 ## 备用账号按消耗速度刷新、多账号错峰与 ZCode 闲时申领重置卡（2026-12-11，本地，网关未重启）
 
 - 改动范围：`internal/accpool/poller_backup.go`（新）、`internal/accpool/zcode_opportunity.go`（新）、`internal/accpool/poller.go`（主循环增加备用账号排期，`tickAll` 移除）。申领的触发线固定为 5 小时已用 50%：最初做成了面板设置项（`thresholds.opportunity`），按用户要求改为固定值，设置项、路由字段、面板输入框和对应词条已全部移除（相关文件还原为改动前的内容）。
