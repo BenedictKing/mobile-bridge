@@ -42,6 +42,11 @@ const (
 	zcodeOpportunityIdleSpacing = time.Hour
 	zcodeOpportunityDailyGrants = 2
 
+	// zcodeOpportunityThreshold is the used ratio of the Token window from
+	// which a cardless account is asked for. Half is a product decision, not
+	// a setting.
+	zcodeOpportunityThreshold = 0.5
+
 	// Business codes of /opportunity: 3301 = not granted, retry after
 	// next_try_at; 2007 = a server-side dependency failed.
 	zcodeOpportunityCodeDenied           = 3301
@@ -194,7 +199,7 @@ func (p *Poller) zcodeOpportunityTick(ctx context.Context, acc *Account, reload 
 	used := float64(window.Used) / float64(window.Limit)
 	schedule := p.opportunitySchedule(acc.ID)
 	schedule.noteGrants(now, cards.FiveHourCards)
-	if cards.FiveHourCards > 0 || !zcodeOffPeak(now) || used < p.Manager.Thresholds("zcode").Opportunity {
+	if cards.FiveHourCards > 0 || !zcodeOffPeak(now) || used < zcodeOpportunityThreshold {
 		return
 	}
 	if now.Before(schedule.nextAt) || (!schedule.retryPending && !schedule.pacingDue(now, used)) {

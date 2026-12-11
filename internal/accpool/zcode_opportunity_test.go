@@ -152,7 +152,7 @@ func dropConnection(w http.ResponseWriter) {
 	_ = conn.Close()
 }
 
-// 无卡、已用过申领阈值、闲时：申领一次；发放后新卡进入快照。
+// 无卡、已用 55%、闲时：申领一次；发放后新卡进入快照。
 func TestPollerZcodeOpportunityAsksForCardlessAccountOffPeak(t *testing.T) {
 	rig := newZcodeOpportunityRig(t, 0, 55)
 	rig.reply = func(w http.ResponseWriter, held *atomic.Int32) {
@@ -363,26 +363,13 @@ func TestPollerZcodeOpportunityWaitsOutPeakHours(t *testing.T) {
 	}
 }
 
-func TestPollerZcodeOpportunityThresholdIsConfigurable(t *testing.T) {
-	rig := newZcodeOpportunityRig(t, 0, 60)
-	set := func(ratio float64) {
-		thresholds := rig.m.Thresholds("zcode")
-		thresholds.Opportunity = ratio
-		if err := rig.m.SetThresholds("zcode", thresholds); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx := context.Background()
-	set(0.7)
-	rig.poller.tick(ctx)
-	if calls := rig.asks.all(); len(calls) != 0 {
-		t.Fatalf("60%% used is below a 70%% threshold, got %+v", calls)
-	}
-	set(0.55)
-	rig.poller.tick(ctx)
-	if calls := rig.asks.all(); len(calls) != 1 {
-		t.Fatalf("60%% used is past a 55%% threshold, got %d asks", len(calls))
-	}
+// 触发线固定在已用 50%（不是设置项）：49% 不申领，正好 50% 申领。
+func TestPollerZcodeOpportunityThresholdIsHalf(t *testing.T) {
+	rig := newZcodeOpportunityRig(t, 0, 49)
+	rig.probe(t,
+		zcodeStep{0, 49, 0},
+		zcodeStep{time.Minute, 50, 1},
+	)
 }
 
 // denySoon answers every ask with a denial whose retry boundary lies in the

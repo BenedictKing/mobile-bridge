@@ -1053,7 +1053,6 @@ func (m *Manager) Detail(kind string) (*jsoncompat.Object, error) {
 	thresholdView.Set("switch", json.Number(fmt.Sprintf("%g", thresholds.Switch*100)))
 	thresholdView.Set("longTerm", json.Number(fmt.Sprintf("%g", thresholds.LongTerm*100)))
 	thresholdView.Set("resetCard", json.Number(fmt.Sprintf("%g", thresholds.ResetCard*100)))
-	thresholdView.Set("opportunity", json.Number(fmt.Sprintf("%g", thresholds.Opportunity*100)))
 	detail.Set("thresholds", thresholdView)
 	detail.Set("accounts", accounts)
 	detail.Set("history", historyView(m.History(kind, 50)))

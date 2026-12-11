@@ -194,13 +194,12 @@ func TestPoolThresholdSettingsRoute(t *testing.T) {
 	detail := jsonObject(t, response.Body.String())
 	thresholds, _ := detail.MustGet("thresholds").(*jsoncompat.Object)
 	if thresholds == nil || string(jsoncompat.EncodeCompact(thresholds.MustGet("switch"))) != "99" ||
-		string(jsoncompat.EncodeCompact(thresholds.MustGet("resetCard"))) != "98" ||
-		string(jsoncompat.EncodeCompact(thresholds.MustGet("opportunity"))) != "50" {
+		string(jsoncompat.EncodeCompact(thresholds.MustGet("resetCard"))) != "98" {
 		t.Fatalf("default thresholds: %s", response.Body.String())
 	}
 
 	response = poolRoute(t, server, http.MethodPost, "/api/pool/zcode/settings",
-		`{"thresholds":{"switch":97.5,"longTerm":99.5,"resetCard":96,"opportunity":45}}`)
+		`{"thresholds":{"switch":97.5,"longTerm":99.5,"resetCard":96}}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("save: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -209,10 +208,7 @@ func TestPoolThresholdSettingsRoute(t *testing.T) {
 	if got := string(jsoncompat.EncodeCompact(thresholds.MustGet("switch"))); got != "97.5" {
 		t.Fatalf("switch threshold: %s", got)
 	}
-	if got := string(jsoncompat.EncodeCompact(thresholds.MustGet("opportunity"))); got != "45" {
-		t.Fatalf("opportunity threshold view: %s", got)
-	}
-	want := accpool.ThresholdSettings{Switch: 0.975, LongTerm: 0.995, ResetCard: 0.96, Opportunity: 0.45}
+	want := accpool.ThresholdSettings{Switch: 0.975, LongTerm: 0.995, ResetCard: 0.96}
 	if got := server.Pool.Thresholds("zcode"); got != want {
 		t.Fatalf("persisted thresholds: %+v", got)
 	}

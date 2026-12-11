@@ -34,24 +34,20 @@ test('threshold fields are per agent and reset cards are zcode-only',()=>{
   globalThis.BridgeI18n={t:value=>value};
   globalThis.document={createElement:tag=>new FakeNode(tag)};
   const zcode=fixture('zcode'),kimi=fixture('kimi');
-  assert.deepEqual(inputs(zcode.root).map(input=>input.dataset.key),['switch','longTerm','resetCard','opportunity']);
+  assert.deepEqual(inputs(zcode.root).map(input=>input.dataset.key),['switch','longTerm','resetCard']);
   assert.deepEqual(inputs(kimi.root).map(input=>input.dataset.key),['switch','longTerm']);
   assert.equal(inputs(zcode.root)[2].value,98);
-  assert.equal(inputs(zcode.root)[3].value,50);
-  const hint='闲时指中国标准时间周一至周五 14:00–18:00 以外；是否发放由官方判定。';
-  assert.equal(find(zcode.root,node=>node.textContent===hint).length,1);
-  assert.equal(find(kimi.root,node=>node.textContent===hint).length,0);
 });
 
 test('saving thresholds sends percentages through the settings action',async()=>{
   const {panel,root,calls}=fixture('zcode');
   const controls=inputs(root);
-  controls[0].value='97.5';controls[1].value='99.5';controls[2].value='96';controls[3].value='45';
+  controls[0].value='97.5';controls[1].value='99.5';controls[2].value='96';
   const save=find(root,node=>node.textContent==='保存阈值')[0];
   await save.onclick();
   assert.equal(calls.length,1);
   assert.equal(calls[0].action,'settings');
-  assert.deepEqual(calls[0].payload,{thresholds:{switch:97.5,longTerm:99.5,resetCard:96,opportunity:45}});
+  assert.deepEqual(calls[0].payload,{thresholds:{switch:97.5,longTerm:99.5,resetCard:96}});
   assert.equal(panel.error,'');
 });
 

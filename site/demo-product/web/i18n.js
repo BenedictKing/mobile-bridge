@@ -1792,8 +1792,6 @@ const en={
   "普通窗口（5 小时 / 天）": "Regular windows (5 hours / day)",
   "周 / 月窗口": "Weekly / monthly windows",
   "5 小时重置卡主动核销": "Proactive 5-hour reset-card use",
-  "无卡时闲时申领重置卡": "Off-peak reset-card request while none are held",
-  "闲时指中国标准时间周一至周五 14:00–18:00 以外；是否发放由官方判定。": "Off-peak means outside Mon–Fri 14:00–18:00 China Standard Time; whether a card is granted is up to the server.",
   "保存阈值": "Save thresholds",
   "阈值必须大于 0 且不超过 100": "Thresholds must be greater than 0 and no more than 100",
   "阈值已保存": "Thresholds saved",
