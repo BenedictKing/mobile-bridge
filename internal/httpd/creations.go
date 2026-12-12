@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -46,11 +47,21 @@ type creationEntry struct {
 	// 前者是创建时的能力档快照，会话被空闲回收或网关重启后重新打开时据此补回
 	// 模型与强度；后者是该会话建立时 Agent 自报的模型与强度（即「默认」），
 	// 能力档改回默认时显式下发，因为空串在 UpdateSettings 里表示「不改」。
-	Profile  *creationProfile `json:"profile,omitempty"`
-	Defaults *creationProfile `json:"defaults,omitempty"`
+	Profile  *creationProfile  `json:"profile,omitempty"`
+	Defaults *creationProfile  `json:"defaults,omitempty"`
+	Worktree *creationWorktree `json:"worktree,omitempty"`
 
 	dispatchInFlight bool
 	dispatchAccepted bool
+}
+
+// sessionCwd is the effective runtime directory; ProjectCwd is the originally
+// selected project and must not change when a worktree is provisioned.
+func (e *creationEntry) sessionCwd() string {
+	if e.Worktree != nil && e.Worktree.Cwd != "" {
+		return e.Worktree.Cwd
+	}
+	return e.ProjectCwd
 }
 
 // creationProfile 是一份模型设置：Agent kind、模型 id 与推理强度。Defaults
@@ -278,6 +289,30 @@ func (c *creations) release(requestID string) error {
 func definiteCreateFailure(err error) bool {
 	var acpErr *acp.Error
 	return !errors.As(err, &acpErr) || acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
+}
+
+// failSessionCreate releases the claim only when no conversation can have
+// been created. With an unknown result the runtime may still use the worktree.
+func (h *handler) failSessionCreate(requestID string, entry *creationEntry, started time.Time, status int, err error, definite bool) {
+	outcome := "failed-uncertain"
+	if definite {
+		if entry.Worktree != nil && entry.Worktree.Cwd != "" {
+			path := entry.Worktree.Cwd
+			if cleanupErr := discardSessionWorktree(path); cleanupErr != nil {
+				err = fmt.Errorf("%w；未能清理工作区 %s：%v", err, path, cleanupErr)
+			}
+		}
+		if h.server.Creations != nil {
+			if releaseErr := h.server.Creations.release(requestID); releaseErr != nil {
+				logCreation(requestID, entry.Agent, entry.sessionCwd(), "failed-release-error", "", started, errors.Join(err, releaseErr))
+				h.fail(http.StatusServiceUnavailable, errorBody(releaseErr.Error()))
+				return
+			}
+			outcome = "failed-released"
+		}
+	}
+	logCreation(requestID, entry.Agent, entry.sessionCwd(), outcome, "", started, err)
+	h.fail(status, errorBody(err.Error()))
 }
 
 // logCreation records one create-chat outcome so a reported failure can be

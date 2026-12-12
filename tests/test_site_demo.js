@@ -38,12 +38,15 @@ test('offline Codex creation preserves its project and execution target when reo
   assert.equal(saved?.key, first.projectKey);
   assert.equal((await create({project:saved.key})).cwd, cwd);
   assert.equal((await create({project:projects[1].cwd, cwd:projects[1].cwd})).projectKey, projects[1].key);
+  const isolated = await create({project:saved.key, execution:'cli', worktree:{base:'head'}});
+  assert.ok(isolated.cwd.startsWith(cwd+'/.agents/worktrees/'));
+  created.push({id:isolated.id, project:saved, execution:'cli', worktree:isolated.cwd});
   const {sessions} = await get('/api/sessions');
-  for (const {id, project, execution} of created) {
+  for (const {id, project, execution, worktree} of created) {
     const {meta} = await get('/api/sessions/' + id + '/timeline');
     for (const row of [sessions.find(s => s.id === id), meta]) {
       assert.deepEqual([row.cwd, row.projectKey, row.agent, row.executionTarget],
-        [project.cwd, project.key, 'codex', execution]);
+        [worktree || project.cwd, project.key, 'codex', execution]);
     }
   }
 });

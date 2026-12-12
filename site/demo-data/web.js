@@ -110,8 +110,10 @@ window.fetch=async(input,options={})=>{
   }
   if(!project)return unsupported();
   const id=crypto.randomUUID(),executionTarget=body.execution==='cli'?'cli':'desktop';
+  const isolated=body.worktree?.base==='fresh'||body.worktree?.base==='head';
+  const cwd=isolated?project.cwd.replace(/[/\\]+$/,'')+'/.agents/worktrees/chat-'+id.slice(0,8):project.cwd;
   const session={id,host:'local',hostLabel:T('此电脑','This computer'),agent:'codex',executionTarget,
-   title:body.title||T('新聊天','New chat'),cwd:project.cwd,projectKey:project.key,
+   title:body.title||T('新聊天','New chat'),cwd,projectKey:project.key,
    projectName:project.name,recency:Date.now()};
   sessions.unshift(session);
   meta.set(id,{...baseMeta(session),requests:[],submissions:[]});

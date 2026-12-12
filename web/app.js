@@ -590,9 +590,15 @@ function rememberWorktree(){
 function updateWorktreeRow(){
   const project=newChatProjects.find(p=>p.key===$('new-chat-project').value);
   const local=newChatCustomSelected()||!!project&&project.host==='local';
-  $('new-chat-worktree-row').hidden=!local;
-  if(!local)$('new-chat-worktree').checked=false;  // SSH 项目不支持 worktree，隐藏并取消勾选
-  $('new-chat-worktree-base-row').hidden=!local||!$('new-chat-worktree').checked;
+  const row=$('new-chat-worktree-row'),checkbox=$('new-chat-worktree');
+  if(!local)checkbox.checked=false;
+  else if(row.hidden){
+    // 切回本机项目时恢复预选，不让经过 SSH 项目成为一次「取消勾选」。
+    checkbox.checked=worktreeDefault.enabled;
+    $('new-chat-worktree-base').value=worktreeDefault.base;
+  }
+  row.hidden=!local;
+  $('new-chat-worktree-base-row').hidden=!local||!checkbox.checked;
 }
 $('new-chat-project').onchange=()=>{
   const custom=newChatCustomSelected();

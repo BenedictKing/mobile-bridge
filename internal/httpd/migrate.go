@@ -130,7 +130,7 @@ func (s *Server) RegisterCodexCLIThreads() {
 		return
 	}
 	for _, entry := range s.Creations.cliTargets() {
-		s.Codex.RegisterCLI(entry.ID, entry.ProjectCwd)
+		s.Codex.RegisterCLI(entry.ID, entry.sessionCwd())
 	}
 }
 

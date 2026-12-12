@@ -294,6 +294,10 @@ test('an SSH project hides the worktree choice without rewriting the remembered 
   nodes['new-chat-project'].value='codex:remote';nodes['new-chat-project'].onchange();
   assert.equal(nodes['new-chat-worktree-row'].hidden,true);
   assert.equal(nodes['new-chat-worktree'].checked,false);
+  nodes['new-chat-project'].value='codex:abc';nodes['new-chat-project'].onchange();
+  assert.equal(nodes['new-chat-worktree-row'].hidden,false);
+  assert.equal(nodes['new-chat-worktree'].checked,true);
+  assert.equal(nodes['new-chat-worktree-base'].value,'head');
   await pendingWrites();
   assert.deepEqual(settingsWrites(calls),[]);
   assert.deepEqual(JSON.parse(JSON.stringify(rememberedNow())),{enabled:true,base:'head'});

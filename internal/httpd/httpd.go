@@ -671,6 +671,11 @@ func (h *handler) handleMethod(write bool) {
 			return
 		}
 		body := value.(*jsoncompat.Object)
+		worktree, err := parseCreationWorktree(body.MustGet("worktree"))
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
 		agent, _ := body.MustGet("agent").(string)
 		requestedExecution := stringField(body, "execution")
 		execution := ""
@@ -708,7 +713,7 @@ func (h *handler) handleMethod(write bool) {
 		if cwd == "" {
 			cwd = h.resolveProjectCwd(body.MustGet("project"))
 		}
-		if cwd == "" && readAppHosts(h.server.CodexHome).isProjectKey(project) {
+		if (cwd == "" || worktree != nil) && readAppHosts(h.server.CodexHome).isProjectKey(project) {
 			h.fail(http.StatusConflict, errorBody("SSH 项目暂不支持在手机端新建聊天，请在电脑 App 中创建"))
 			return
 		}
@@ -734,22 +739,31 @@ func (h *handler) handleMethod(write bool) {
 				h.fail(http.StatusBadRequest, errorBody("未知的 Agent 类型或当前网关未启用创建服务"))
 				return
 			}
-		} else if agent == "" && h.server.Codex == nil {
-			// Legacy agent-less configuration: a single generic ACP manager
-			// (GATEWAY_ACP_BIN) serves creation when codex is unavailable.
-			manager = h.server.ACPManager("")
-			kind = "acp"
 		} else if h.server.Codex == nil {
-			h.fail(http.StatusBadRequest, errorBody("未知的 Agent 类型或当前网关未启用创建服务"))
-			return
+			if agent == "" {
+				// A single generic ACP manager serves agent-less requests
+				// when Codex is not configured.
+				manager = h.server.ACPManager("")
+				kind = "acp"
+			}
+			if manager == nil {
+				h.fail(http.StatusBadRequest, errorBody("未知的 Agent 类型或当前网关未启用创建服务"))
+				return
+			}
 		}
 		// Idempotency ledger: the same phone request retried after a network
 		// hiccup must return the same chat, never a duplicate.
 		started := time.Now()
 		ledger := h.server.Creations
+		if worktree != nil && ledger == nil {
+			h.fail(http.StatusServiceUnavailable, errorBody("创建 worktree 需要持久化创建账本"))
+			return
+		}
+		creation := &creationEntry{Agent: agent, Project: project, Title: title,
+			Host: "local", ProjectCwd: cwd, Worktree: worktree, Execution: execution}
 		if ledger != nil {
-			entry, claimed, claimErr := ledger.begin(requestID, &creationEntry{Agent: agent, Project: project, Title: title,
-				Host: "local", ProjectCwd: cwd, Execution: execution, At: ledger.now()})
+			creation.At = ledger.now()
+			entry, claimed, claimErr := ledger.begin(requestID, creation)
 			if claimErr != nil {
 				h.fail(http.StatusServiceUnavailable, errorBody(claimErr.Error()))
 				return
@@ -757,14 +771,19 @@ func (h *handler) handleMethod(write bool) {
 			if !claimed {
 				// A previously claimed request without an explicit runtime keeps its saved owner across default changes.
 				executionChanged := requestedExecution != "" && entry.Execution != "" && entry.Execution != execution
-				if entry.Agent != agent || entry.Project != project || entry.Title != title || executionChanged {
+				worktreeProjectChanged := worktree != nil && entry.ProjectCwd != "" && filepath.Clean(entry.ProjectCwd) != filepath.Clean(cwd)
+				if entry.Agent != agent || entry.Project != project || entry.Title != title || executionChanged ||
+					!sameCreationWorktree(entry.Worktree, worktree) || worktreeProjectChanged {
 					h.fail(http.StatusBadRequest, errorBody("同一创建请求不能用于不同内容"))
 					return
 				}
-				if entry.ID == "" {
+				if entry.ID == "" || entry.Worktree != nil && entry.Worktree.Cwd == "" {
 					logCreation(requestID, agent, cwd, "uncertain-retry", "", started, nil)
 					h.fail(http.StatusConflict, uncertainCreationBody())
 					return
+				}
+				if entry.Worktree != nil {
+					cwd = entry.sessionCwd()
 				}
 				if h.server.Creations.executionForTarget(entry.ID) == "cli" {
 					h.server.Codex.RegisterCLI(entry.ID, cwd)
@@ -774,26 +793,31 @@ func (h *handler) handleMethod(write bool) {
 				return
 			}
 		}
+		if worktree != nil {
+			path, createErr := createSessionWorktree(cwd, title, worktree.Base)
+			creation.Worktree = &creationWorktree{Base: worktree.Base, Cwd: path}
+			if createErr != nil {
+				h.failSessionCreate(requestID, creation, started, http.StatusConflict, createErr, true)
+				return
+			}
+			// Record the actual directory before starting an Agent: an unknown
+			// creation outcome must leave enough information for inspection.
+			if err := ledger.update(requestID, func(entry *creationEntry) {
+				entry.Worktree = creation.Worktree
+			}); err != nil {
+				h.failSessionCreate(requestID, creation, started, http.StatusServiceUnavailable, err, true)
+				return
+			}
+		}
+		sessionCwd := creation.sessionCwd()
 		created := ""
 		if manager != nil {
 			// ACP creation keeps the creating process as the session handle
 			// (zcode's lazy placeholder can only be served by the process
 			// that minted it).
-			session, createErr := manager.Create("sess_"+uuid.NewString(), cwd, title, 60*time.Second)
+			session, createErr := manager.Create("sess_"+uuid.NewString(), sessionCwd, title, 60*time.Second)
 			if createErr != nil {
-				// A definite failure frees the request id: otherwise every retry
-				// of the same dialog answers "上次创建结果尚不确定" forever.
-				outcome := "failed-uncertain"
-				if ledger != nil && definiteCreateFailure(createErr) {
-					if releaseErr := ledger.release(requestID); releaseErr != nil {
-						logCreation(requestID, agent, cwd, "failed-release-error", "", started, releaseErr)
-						h.fail(http.StatusServiceUnavailable, errorBody(releaseErr.Error()))
-						return
-					}
-					outcome = "failed-released"
-				}
-				logCreation(requestID, agent, cwd, outcome, "", started, createErr)
-				h.fail(http.StatusConflict, errorBody(createErr.Error()))
+				h.failSessionCreate(requestID, creation, started, http.StatusConflict, createErr, definiteCreateFailure(createErr))
 				return
 			}
 			created = session.ID
@@ -803,30 +827,29 @@ func (h *handler) handleMethod(write bool) {
 				h.inheritSessionSettings(manager, inheritFrom, session)
 			}
 		} else {
-			id, createErr := h.server.Codex.CreateConversation(cwd, title)
+			id, createErr := h.server.Codex.CreateConversation(sessionCwd, title)
 			if createErr != nil {
-				logCreation(requestID, agent, cwd, "failed-uncertain", "", started, createErr)
-				h.fail(http.StatusConflict, errorBody(createErr.Error()))
+				h.failSessionCreate(requestID, creation, started, http.StatusConflict, createErr, false)
 				return
 			}
 			created = id
 		}
 		if ledger != nil {
 			if err := ledger.complete(requestID, created); err != nil {
-				logCreation(requestID, agent, cwd, "ledger-error", created, started, err)
+				logCreation(requestID, agent, sessionCwd, "ledger-error", created, started, err)
 				h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
 				return
 			}
 		}
-		logCreation(requestID, agent, cwd, "created", created, started, nil)
+		logCreation(requestID, agent, sessionCwd, "created", created, started, nil)
 		if execution == "cli" {
-			h.server.Codex.RegisterCLI(created, cwd)
+			h.server.Codex.RegisterCLI(created, sessionCwd)
 		}
 		if explicitCwd {
 			// 自定义目录表示用户重新选择了该项目：已隐藏的同目录项目随之恢复。
 			h.server.restoreHiddenProject(cwd)
 		}
-		h.output(http.StatusOK, h.createResponse(created, kind, title, cwd), contentTypeJSON, "")
+		h.output(http.StatusOK, h.createResponse(created, kind, title, sessionCwd), contentTypeJSON, "")
 	case write && path == "/api/activity":
 		if h.session(write) == nil {
 			return
