@@ -27,6 +27,11 @@ const codexControlRow=(row,agent)=>{
   const closing='</'+match[1]+'>',end=text.indexOf(closing,match[0].length);
   return end<0?row.truncated===true:end+closing.length===text.length;
 };
+// Codex cua_repl 的收尾标记：模型按工具说明单独发一条只有 ::browser-complete{title="…"}
+// 的消息。它是过程状态而不是回复；正文由 markdown.js 折成一行记录，这里只判断整行消息。
+// 正则与 markdown.js 的 BROWSER_NOTICE 保持一致。
+const BROWSER_NOTICE=/^\s*:{1,3}browser-complete\{(?:[^"'\n}]|"[^"\n]*"|'[^'\n]*')*\}[ \t]*$/;
+const browserNoticeRow=row=>row?.role==='assistant'&&!row.truncated&&BROWSER_NOTICE.test(String(row.text||''));
 // Codex 错误可能把上游 error.message 再编码进外层 message，只提取已有文本，不猜测其他字段。
 const codexErrorText=text=>{
   let value;try{value=JSON.parse(text);}catch{return text;}
@@ -311,7 +316,7 @@ class ChatTimeline {
     this.userJumpButtons=new Map();
     this.userIndex=null;
     this.initialTurnId=initialTurnId;
-    this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();
+    this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();this.browserRows=new Set();
     this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentBatches=new Set();this.subagentBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
     this.detailReads=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
@@ -344,8 +349,27 @@ class ChatTimeline {
     if(row.backgroundTask)return true;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
     if(reasoningRow(row))return this.showReasoning&&(row.truncated===true||!!row.text?.trim());
+    // 浏览器操作记录归「执行过程」；但它已是所属回合最后一条助手文本时保留（tail，
+    // 由 syncBrowserNotices 维护），否则这一轮看起来没有任何回复。
+    if(browserNoticeRow(row))return this.showProcess||!!this.rows.get(row.key)?.tail;
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
+  }
+  // 中转常把这条标记标成最终回复；回合就此结束时它没有后续正文。回合不再运行且它
+  // 是该回合最后一条助手文本，就不管“执行过程”是否打开都留着它。
+  syncBrowserNotices(){
+    if(!this.browserRows.size)return;
+    const tails=new Map(),latest=this.meta?.latestUserTurnId;
+    for(const {row} of this.rows.values())if(row.role==='assistant'&&String(row.text||'').trim())tails.set(row.turnId,row.key);
+    for(const key of this.browserRows){
+      const entry=this.rows.get(key);
+      if(!entry)continue;
+      const row=entry.row,tail=tails.get(row.turnId)===key&&!(row.turnId&&row.turnId===latest&&this.meta?.status==='active');
+      if(entry.tail===tail)continue;
+      entry.tail=tail;
+      const node=this.nodes.get(key)?.node;
+      if(node)node.hidden=!this.rowVisible(row);
+    }
   }
   setVisibility({showReasoning,showProcess}){
     if(this.showReasoning===showReasoning&&this.showProcess===showProcess)return;
@@ -524,7 +548,7 @@ class ChatTimeline {
     if(reset){this.deltaRecoveryState=null;this.deltaRecovery=null;}
     else if(!history&&this.deltaRecoveryState&&!this.deltaRecoveryState.applying)return this.recoverDelta({after:this.sequence,epoch:this.epoch,start:this.before||''},page.sequence);
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.browserRows.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
     // 只有当作最新状态的 meta 才驱动 ! 命令卡；补页带回的旧 meta 不算。缺 shellRuns 键即没有运行中的命令。
     const fresh=(!history&&page.sequence>=this.sequence)||reset;
@@ -537,6 +561,7 @@ class ChatTimeline {
       if(previous&&previous.sequence>page.sequence)continue;
       this.trackSubagentTransition(previous?.row,row);
       this.rows.set(row.key,{row,sequence:page.sequence});
+      if(browserNoticeRow(row))this.browserRows.add(row.key);
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;
       const open=old?.node.tagName==='DETAILS'&&old.node.open;
@@ -551,6 +576,7 @@ class ChatTimeline {
     this.shellCards?.sync(this.shellRunList);
     this.ensureSubagentDetails(ordered);
     this.renderTurnSummaries(ordered);
+    this.syncBrowserNotices();
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
@@ -577,6 +603,7 @@ class ChatTimeline {
     for(const delta of frame.rows||[]){
       const entry=this.rows.get(delta.key);
       entry.row.text+=delta.append;entry.row.version=delta.version;
+      if(browserNoticeRow(entry.row))this.browserRows.add(delta.key);
       if(entry.sequence<frame.sequence)entry.sequence=frame.sequence;
       const cached=this.details.get(delta.key);
       if(cached){
@@ -600,6 +627,7 @@ class ChatTimeline {
       this.ensureSubagentDetails(ordered);
       this.renderTurnSummaries(ordered);
     }
+    this.syncBrowserNotices();
     this.shellCards?.sync(frame.meta?frame.meta.shellRuns??[]:undefined);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
@@ -756,7 +784,10 @@ class ChatTimeline {
     more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,()=>{if(!detailFailed)return load();});if(collapsed)node.append(collapsed);node.append(body,more);paint();
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
-      if((row.text||'').trim()){
+      // 没有可复制正文的消息（整条只有 Git 回执、浏览器操作记录这类标记）不给复制按钮；
+      // 还要读取全文才能确定的照旧给。
+      const copyable=row.truncated||String(typeof window!=='undefined'&&window.markdownCopyText?window.markdownCopyText(row.text):row.text).trim();
+      if(copyable){
         const copy=document.createElement('button');copy.type='button';copy.className='plain icon-action message-copy';iconAction(copy,'copy',timelineText('复制'));copy.onclick=()=>window.BridgeClipboard?.copy(async()=>{const text=await this.fullText(row);return window.markdownCopyText?window.markdownCopyText(text):text;},copy);actions.append(copy);
       }
       node.append(actions);

@@ -408,6 +408,9 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 							if !keep {
 								continue
 							}
+							if entry, keep = migrationReplyRecord(entry); !keep {
+								continue
+							}
 							if scope != "latest" || entry.role == "user" || entry.role == "assistant" || entry.text == migrationImageMarker {
 								entries = append(entries, entry)
 								owner = len(entries) - 1
@@ -585,6 +588,40 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 		}
 	}
 	return ordered, contentTruncated || len(kept) < len(capped)
+}
+
+// migrationReplyRecord classifies assistant text that is not a reply. A message
+// that is only Codex's cua_repl completion marker becomes one activity line: it
+// must neither speak for the assistant nor anchor the latest reply. The marker
+// on a line of its own inside a longer reply is removed; other mentions stay.
+func migrationReplyRecord(entry migrationEntry) (migrationEntry, bool) {
+	if entry.role != "assistant" {
+		return entry, true
+	}
+	if title, notice := textutil.BrowserNotice(entry.text); notice {
+		return browserNoticeEntry(title), true
+	}
+	stripped := textutil.StripBrowserNotices(entry.text)
+	if stripped == entry.text {
+		return entry, true
+	}
+	if strings.TrimSpace(stripped) == "" {
+		// Markers on several lines and nothing else: keep the first outcome.
+		for _, line := range strings.Split(entry.text, "\n") {
+			if title, notice := textutil.BrowserNotice(line); notice {
+				return browserNoticeEntry(title), true
+			}
+		}
+	}
+	entry.text = strings.TrimSpace(stripped)
+	return entry, true
+}
+
+func browserNoticeEntry(title string) migrationEntry {
+	if title == "" {
+		return migrationEntry{"activity", "浏览器操作"}
+	}
+	return migrationEntry{"activity", "浏览器操作：" + title}
 }
 
 // limitMigrationText preserves both the opening context and the closing result

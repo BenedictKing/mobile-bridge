@@ -112,6 +112,9 @@ func TestPlainAssistantDirectives(t *testing.T) {
 		{"voice marker alone on a not-first line stays",
 			"Intro\n::codex-realtime-inline{}\nText",
 			"Intro\n::codex-realtime-inline{}\nText"},
+		{"browser completion markers on their own line drop out",
+			"::browser-complete{title=\"Checked browser availability\"}\n\nNext\n:browser-complete{title=\"A\"}\n```\n::browser-complete{title=\"B\"}\n```\nNote ::browser-complete{title=\"C\"}",
+			"\nNext\n```\n::browser-complete{title=\"B\"}\n```\nNote ::browser-complete{title=\"C\"}"},
 	}
 	for _, c := range cases {
 		if got := PlainAssistantDirectives(c.in); got != c.want {
@@ -120,5 +123,51 @@ func TestPlainAssistantDirectives(t *testing.T) {
 	}
 	if got := PlainAssistantDirectives("普通回复"); got != "普通回复" {
 		t.Errorf("plain text must pass through: %q", got)
+	}
+}
+
+func TestBrowserNotice(t *testing.T) {
+	for text, want := range map[string]string{
+		`::browser-complete{title="Checked browser availability"}`:     "Checked browser availability",
+		"  ::browser-complete{title=\"Found no browser session\"}  \n": "Found no browser session",
+		`:browser-complete{title='Paused for a "code"'}`:               `Paused for a "code"`,
+		`:::browser-complete{title=Done}`:                              "Done",
+		`::browser-complete{title="Paused for a \"code\""}`:            `Paused for a "code"`,
+		`::browser-complete{}`:                                         "",
+	} {
+		if title, ok := BrowserNotice(text); !ok || title != want {
+			t.Errorf("BrowserNotice(%q) = %q, %v; want %q, true", text, title, ok, want)
+		}
+	}
+	for _, text := range []string{
+		"", "普通回复",
+		"Note ::browser-complete{title=\"A\"}",
+		"::browser-complete{title=\"A\"} trailing",
+		"::browser-complete{title=\"A",
+		"::browser-complete{title=\"A\"}\nIntro",
+		"\\::browser-complete{title=\"A\"}",
+	} {
+		if title, ok := BrowserNotice(text); ok {
+			t.Errorf("BrowserNotice(%q) = %q, true; want not a notice", text, title)
+		}
+	}
+}
+
+func TestStripBrowserNotices(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"::browser-complete{title=\"A\"}\nIntro\n::browser-complete{title=\"B\"}\nOutro", "Intro\nOutro"},
+		{"Intro\n::browser-complete{title=\"A\"}", "Intro\n"},
+		{"::browser-complete{title=\"A\"}", ""},
+		{"```\n::browser-complete{title=\"A\"}\n```", "```\n::browser-complete{title=\"A\"}\n```"},
+		{"Note ::browser-complete{title=\"A\"}", "Note ::browser-complete{title=\"A\"}"},
+		{"\\::browser-complete{title=\"A\"}", "\\::browser-complete{title=\"A\"}"},
+	}
+	for _, c := range cases {
+		if got := StripBrowserNotices(c.in); got != c.want {
+			t.Errorf("StripBrowserNotices(%q)\n = %q\nwant %q", c.in, got, c.want)
+		}
+	}
+	if plain := "普通回复"; StripBrowserNotices(plain) != plain {
+		t.Errorf("text without a marker must pass through: %q", StripBrowserNotices(plain))
 	}
 }

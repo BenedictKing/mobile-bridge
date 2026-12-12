@@ -258,3 +258,34 @@ test('code comments take the priority from the title before the attribute',()=>{
   assert.equal(text(find(plain,'code-comment-priority')[0]),'P0');
   assert.equal(text(find(item,'code-comment-location')[0]),'src/range.ts:8-2');
 });
+
+test('cua browser completion markers fold into a read-only record and never reach the body',()=>{
+  const marker='::browser-complete{title="Checked browser availability"}';
+  const node=render(marker);
+  const records=find(node,'browser-notices');
+  assert.deepEqual(records.map(text),['浏览器操作 · Checked browser availability']);
+  assert.equal(find(records[0],'browser-notice')[0].tag,'span','the record is read-only, not a link');
+  assert.equal(without(node,'browser-notices'),'','a marker-only message has no body text left');
+  // 相邻的合成一组；没有标题时只剩前缀；1–3 个冒号与转义引号都认。
+  const grouped=render('::browser-complete{title="Found no browser session"}\n\n:browser-complete{}\n\n:::browser-complete{title="Paused for a \\"code\\""}');
+  assert.equal(find(grouped,'browser-notices').length,1);
+  assert.deepEqual(find(grouped,'browser-notice').map(text),['浏览器操作 · Found no browser session','浏览器操作','浏览器操作 · Paused for a "code"']);
+  // 夹在正文里的独占一行标记：正文保留，标记折成记录，顺序不变。
+  const inside=render('Intro\n::browser-complete{title="A"}\nOutro');
+  assert.equal(without(inside,'browser-notices'),'IntroOutro');
+  assert.equal(text(find(inside,'browser-notice')[0]),'浏览器操作 · A');
+  // 与别的文字同行、代码块、行内代码和转义写法保持原文。
+  const literal=render('Note ::browser-complete{title="A"}\n\n```\n::browser-complete{title="B"}\n```\n\n`::browser-complete{title="C"}` and \\::browser-complete{title="D"}');
+  assert.equal(find(literal,'browser-notices').length,0);
+  assert.match(text(literal),/Note ::browser-complete\{title="A"\}/);
+  assert.match(text(literal),/::browser-complete\{title="D"\}/);
+  // 流式输出：名字没写全、花括号没闭合时先不出原文，不闪现半截指令。
+  for(const partial of ['::','::b','::browser-co','::browser-complete','::browser-complete{','::browser-complete{title="Che'])assert.equal(text(render(partial)),'',partial);
+  assert.equal(text(render('Intro\n::browser-complete{title="Che')),'Intro');
+  // 已经换行的残缺写法不是流式中的半截，照原样保留。
+  assert.match(text(render('::browser-complete{title="a\nnext')),/^::browser-complete\{title="a/);
+  // 复制：记录不进剪贴板，代码块里的照旧。
+  assert.equal(window.markdownCopyText(marker),'');
+  assert.equal(window.markdownCopyText(marker+'\n\nDone'),'\nDone');
+  assert.equal(window.markdownCopyText('```\n'+marker+'\n```'),'```\n'+marker+'\n```');
+});

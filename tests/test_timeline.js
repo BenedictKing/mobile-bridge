@@ -1045,7 +1045,7 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
   assert.match(html,/\/presentation\.css\?v=[^"]+/);
-  assert(html.includes('/timeline.js?v=20261212-background-tasks'));
+  assert(html.includes('/timeline.js?v=20261212-browser-notice'));
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
   assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
   assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');
@@ -1345,4 +1345,65 @@ test('a failed output read is retried while its card is open, and a dropped card
   t.mock.timers.tick(10000);await settled();
   assert.equal(attempts,2);
   assert.equal(timeline.shellCards.size,0);
+});
+
+test('browser completion markers follow the process toggle whatever phase they carry',()=>{
+  const marker='::browser-complete{title="Checked browser availability"}';
+  for(const phase of ['commentary','final_answer',undefined]){
+    const {timeline}=setup();
+    const row={key:'m',role:'assistant',phase,order:1,turnId:'t1',text:marker,version:'v1'};
+    timeline.rows.set('m',{row,sequence:1});
+    assert.equal(timeline.rowVisible(row),true,'shown while the process is visible');
+    timeline.showProcess=false;
+    assert.equal(timeline.rowVisible(row),false,String(phase)+' is not a reply');
+    timeline.dispose();
+  }
+  // 与别的文字同行、代码块里的不是整行标记，仍按普通消息的规则显示。
+  const {timeline}=setup();timeline.showProcess=false;
+  for(const text of ['Note '+marker,'```\n'+marker+'\n```']){
+    const row={key:'x',role:'assistant',phase:'final_answer',order:1,turnId:'t1',text,version:'v1'};
+    timeline.rows.set('x',{row,sequence:1});
+    assert.equal(timeline.rowVisible(row),true);
+  }
+  timeline.dispose();
+});
+
+test('a browser marker that is the last reply text of a finished turn stays without the process toggle',()=>{
+  const {timeline}=setup();timeline.showProcess=false;
+  const marker={key:'m',role:'assistant',phase:'final_answer',order:1,turnId:'t1',text:'::browser-complete{title="Found no browser session"}',version:'v1'};
+  timeline.apply({epoch:'e',sequence:1,meta:{status:'active',latestUserTurnId:'t1'},rows:[{key:'u',role:'user',order:0,turnId:'t1',text:'open the site',version:'v1'},marker]});
+  assert.equal(timeline.nodes.get('m').node.hidden,true,'hidden while the turn may still produce a reply');
+  timeline.apply({epoch:'e',sequence:2,meta:{status:'idle',latestUserTurnId:'t1'},rows:[]});
+  assert.equal(timeline.nodes.get('m').node.hidden,false,'the turn ended without any other reply text');
+  timeline.setVisibility({showReasoning:true,showProcess:false});
+  assert.equal(timeline.nodes.get('m').node.hidden,false);
+  // 正文随后补到：标记退回“执行过程”。
+  timeline.apply({epoch:'e',sequence:3,meta:{status:'idle',latestUserTurnId:'t1'},rows:[{key:'a',role:'assistant',order:2,turnId:'t1',text:'All set',version:'v1'}]});
+  assert.equal(timeline.nodes.get('a').node.hidden,false);
+  assert.equal(timeline.nodes.get('m').node.hidden,true);
+  timeline.dispose();
+});
+
+test('a browser marker followed by a real reply is ordinary process',()=>{
+  const {timeline}=setup();timeline.showProcess=false;
+  timeline.apply({epoch:'e',sequence:1,meta:{status:'idle',latestUserTurnId:'t1'},rows:[
+    {key:'u',role:'user',order:0,turnId:'t1',text:'check the layout',version:'v1'},
+    {key:'m',role:'assistant',phase:'commentary',order:1,turnId:'t1',text:'::browser-complete{title="Checked browser availability"}',version:'v1'},
+    {key:'a',role:'assistant',order:2,turnId:'t1',text:'Done',version:'v1'}]});
+  assert.equal(timeline.nodes.get('m').node.hidden,true);
+  timeline.dispose();
+});
+
+test('a reply made only of browser markers has no copy button',()=>{
+  const descendants=(node,cls,out=[])=>{if(String(node.className).split(/\s+/).includes(cls))out.push(node);node.children.filter(child=>typeof child!=='string').forEach(child=>descendants(child,cls,out));return out;};
+  const {timeline}=setup();
+  global.window={markdownCopyText:text=>text.replace(/^::browser-complete\{[^}\n]*\}[ \t]*\n?/gm,'')};
+  try{
+    for(const text of ['::browser-complete{title="A"}','::browser-complete{title="A"}\n\n::browser-complete{title="B"}']){
+      const row={key:'m',role:'assistant',phase:'commentary',order:0,text,version:'v1'};
+      assert.equal(descendants(timeline.renderRow(row,false),'message-copy').length,0);
+    }
+    const body={key:'a',role:'assistant',order:0,text:'::browser-complete{title="A"}\n\nAll set',version:'v1'};
+    assert.equal(descendants(timeline.renderRow(body,false),'message-copy').length,1,'a reply with text keeps its copy button');
+  }finally{delete global.window;timeline.dispose();}
 });

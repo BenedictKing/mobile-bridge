@@ -608,3 +608,59 @@ func TestMigrationMessageLocales(t *testing.T) {
 		t.Fatalf("en instructions=%q", en)
 	}
 }
+
+func TestMigrationTreatsBrowserCompletionMarkerAsActivity(t *testing.T) {
+	marker := `::browser-complete{title="Checked browser availability"}`
+	view := migrationHistoryView(
+		migrationEntry{"user", "看下页面"},
+		migrationEntry{"assistant", marker},
+		migrationEntry{"assistant", "先给了结论。\n" + marker + "\n正文继续。"},
+	)
+	for _, scope := range []string{"main", "full"} {
+		entries, _ := migrationTranscript(view, scope)
+		want := []migrationEntry{
+			{"user", "看下页面"},
+			{"activity", "浏览器操作：Checked browser availability"},
+			{"assistant", "先给了结论。\n正文继续。"},
+		}
+		if len(entries) != len(want) {
+			t.Fatalf("%s entries=%+v", scope, entries)
+		}
+		for index := range want {
+			if entries[index] != want[index] {
+				t.Fatalf("%s entries[%d]=%+v, want %+v", scope, index, entries[index], want[index])
+			}
+		}
+	}
+	latest, _ := migrationTranscript(view, "latest")
+	if len(latest) != 2 || latest[0] != (migrationEntry{"user", "看下页面"}) || latest[1] != (migrationEntry{"assistant", "先给了结论。\n正文继续。"}) {
+		t.Fatalf("latest entries=%+v", latest)
+	}
+}
+
+// A reply that ends with the marker must not take the slot reserved for the
+// latest reply: under a tight budget the real answer is what survives.
+func TestMigrationBrowserMarkerIsNotTheLatestReplyAnchor(t *testing.T) {
+	entries := []migrationEntry{{"user", "最初的任务"}}
+	for index := 0; index < 60; index++ {
+		entries = append(entries, migrationEntry{"user", fmt.Sprintf("第 %d 条很长的用户消息", index) + strings.Repeat("细节", 200)})
+	}
+	entries = append(entries, migrationEntry{"assistant", "真正的最终回复"}, migrationEntry{"assistant", `::browser-complete{title="Stopped browser work"}`})
+	kept, _ := migrationTranscriptBounded(migrationHistoryView(entries...), "full", 6000)
+	answer, notices := false, 0
+	for _, entry := range kept {
+		answer = answer || entry.role == "assistant" && entry.text == "真正的最终回复"
+		if strings.Contains(entry.text, "browser-complete") {
+			t.Fatalf("the marker text reached the transcript: %+v", entry)
+		}
+		if entry == (migrationEntry{"activity", "浏览器操作：Stopped browser work"}) {
+			notices++
+		}
+	}
+	if !answer {
+		t.Fatalf("the real answer lost its reserved slot: %+v", kept)
+	}
+	if notices != 1 {
+		t.Fatalf("the marker should be kept as one activity line, got %d: %+v", notices, kept)
+	}
+}

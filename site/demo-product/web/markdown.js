@@ -157,24 +157,39 @@
     return {text: text + original.slice(cursor), actions};
   };
   const TAG_LINE = /^\[[^\]\n]*\][ \t]*\r?\n$/, REALTIME_MARKER = /^(?:\[[^\]\n]*\][ \t]*)?:{1,3}codex-realtime-inline\{\}[ \t]*\r?\n$/;
+  // cua_repl 的收尾标记：模型按工具说明单独发一条只有 ::browser-complete{title="…"} 的消息。
+  // 它是过程状态而不是回复，独占一行时折成一行只读记录，标题是模型写的结果原文。
+  // timeline.js 用同一条正则判断整行消息，两处必须一致。
+  const BROWSER_NOTICE = /^[ \t]*:{1,3}browser-complete\{((?:[^"'\n}]|"[^"\n]*"|'[^'\n]*')*)\}[ \t]*\r?\n?$/;
+  // 流式输出里还没写完的标记：名字是 ::browser-complete{ 的一段前缀，或花括号没闭合。
+  const BROWSER_OPENING='::browser-complete{';
+  const browserOpening=line=>{
+    const body=line.replace(/^[ \t]+/,'').replace(/\r?\n$/,'');
+    return !body.includes('\n')&&(body.startsWith('::')&&body.length<BROWSER_OPENING.length&&BROWSER_OPENING.startsWith(body)||body.startsWith(BROWSER_OPENING)&&!body.includes('}'));
+  };
+  const BROWSER_TAIL = /(?:^|\n)[ \t]*::[A-Za-z-]*\r?\n?$/;
   // 独占一行或夹在行内的协议标记（代码块内的除外）单独切成卡片：Codex 可视化
   // （\uE200visualize\uE202{json}\uE201 与 ::codex-inline-vis{file=…}）、ZCode/Codex
-  // 代码评审评论（::code-comment{…}，相邻多条合成一张卡）、Git 回执与语音标记。
-  const LINE_MARKER = /visualize|code-comment\{|codex-inline-vis\{|::git-|codex-realtime-inline\{\}/;
+  // 代码评审评论（::code-comment{…}，相邻多条合成一张卡）、Git 回执、浏览器操作记录与语音标记。
+  const LINE_MARKER = /visualize|code-comment\{|codex-inline-vis\{|::git-|codex-realtime-inline\{\}|browser-complete\{/;
   const sourceLines = source => source.match(/[^\n]*\n|[^\n]+$/g) || [];
   const lineCardSegments = text => {
     const source=String(text||'');
-    if(!LINE_MARKER.test(source))return [{type:'text',text:source}];
-    const excluded=codeLines(source),parts=[],seen=new Set();
-    let plain='',heldTag='';
+    if(!LINE_MARKER.test(source)&&!BROWSER_TAIL.test(source))return [{type:'text',text:source}];
+    const excluded=codeLines(source),parts=[],seen=new Set(),lines=sourceLines(source);
+    let plain='',heldTag='',held=false;
     const flush=()=>{if(plain){parts.push({type:'text',text:plain});plain='';}};
     // 卡片前的空白没有意义：截掉再切，段落尾部不会多出一个空行。
     const cut=()=>{plain=plain.replace(/\s+$/,'');flush();};
     // 相邻的同类标记合成一张卡，标记之间的空行不打断。
     const gather=(type,item)=>{cut();const last=parts.at(-1);if(last?.type===type)last.items.push(item);else parts.push({type,items:[item]});};
-    for(const [index,original] of sourceLines(source).entries()){
+    for(const [index,original] of lines.entries()){
       let line=original;
       if(excluded.has(index)){plain+=heldTag;heldTag='';plain+=line;continue;}
+      const browser=BROWSER_NOTICE.exec(line);
+      if(browser){gather('browser',(directiveAttrs(browser[1]).title||'').trim());continue;}
+      // 没写完的标记只可能是流式中的最后一行；夹在中间的是残缺写法，照原样保留。
+      if(index===lines.length-1&&browserOpening(line)){held=true;continue;}
       // 语音会话的首行标记：[标签] 与 ::codex-realtime-inline{} 只给语音时间线用，
       // 后面才是给人看的正文。
       if(heldTag||index===0){
@@ -225,7 +240,8 @@
     }
     plain+=heldTag;
     flush();
-    return parts.length?parts:[{type:'text',text:source}];
+    // 扣下了没写完的标记时正文可以为空，这时不能退回原文。
+    return parts.length||held?parts:[{type:'text',text:source}];
   };
   // 渲染与复制共用的切片：Lead 动作信封和协议卡片单独成段，其余正文走 Markdown。
   const segments = text => {
@@ -261,14 +277,15 @@
     }
     return result + line.slice(at);
   };
-  // 复制正文时与 Codex 一致：后续操作只留标签（不外泄提示词），Git 回执和语音
-  // 标记不进剪贴板；其余指令保持原文。
+  // 复制正文时与 Codex 一致：后续操作只留标签（不外泄提示词），Git 回执、浏览器
+  // 操作记录和语音标记不进剪贴板；其余指令保持原文。
   window.markdownCopyText = text => {
     const source=String(text||'');
     if(!LINE_MARKER.test(source))return source;
     const excluded=codeLines(source),lines=sourceLines(source),out=[];
     for(const [index,line] of lines.entries()){
       if(excluded.has(index)){out.push(line);continue;}
+      if(BROWSER_NOTICE.test(line))continue;
       if(REALTIME_MARKER.test(line)&&index<lines.length-1){
         if(index===1&&TAG_LINE.test(lines[0]))out[out.length-1]='';
         continue;
@@ -378,6 +395,19 @@
           node.append(code);
         }
         if (openable) { node.href = action.url; node.target = '_blank'; node.rel = 'noopener noreferrer'; }
+        box.append(node);
+      }
+      return box;
+    }
+    // 浏览器操作记录：cua_repl 的收尾标记折成一行，标题是模型写的结果（可能是
+    // “没找到会话”“已停止”），所以前缀只说“浏览器操作”，不写完成或成功。
+    function browserNoticesCard(titles) {
+      const box = document.createElement('div');
+      box.className = 'browser-notices';
+      for (const title of titles) {
+        const node = document.createElement('span');
+        node.className = 'browser-notice';
+        node.textContent = title ? t('浏览器操作') + ' · ' + title : t('浏览器操作');
         box.append(node);
       }
       return box;
@@ -576,6 +606,7 @@
       }else if(part.type==='unavailable')body.append(unavailable());
       else if(part.type==='comments')body.append(codeCommentsCard(part.items));
       else if(part.type==='git')body.append(gitReceiptsCard(part.items));
+      else if(part.type==='browser')body.append(browserNoticesCard(part.items));
       else appendTokens(markdown.parse(part.text, {}), body);
     }
     node.append(body);

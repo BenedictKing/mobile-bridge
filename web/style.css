@@ -178,6 +178,11 @@ a.file-citation{color:inherit}
 .git-receipts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
 .git-receipt{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font-size:12px;line-height:1.6;text-decoration:none}
 .git-receipt code{white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+/* cua_repl 收尾标记折成的浏览器操作记录：与 Git 回执同款的一行灰底标签，标题较长时折行。 */
+.browser-notices{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
+.browser-notice{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font-size:12px;line-height:1.6;text-decoration:none;overflow-wrap:anywhere}
+/* 没有复制也没有编辑、分支的消息（整条只有记录类标记）不留一条空的操作栏。 */
+.message-actions:empty{display:none}
 .code-comment-location{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .code-comment-body{padding:0 14px 10px;overflow-wrap:anywhere}
 /* 可视化预览卡：默认折叠，展开时才加载 iframe src；跟随两套主题变量。

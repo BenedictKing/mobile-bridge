@@ -353,6 +353,75 @@ func stripReceipts(line string) string {
 	return out.String()
 }
 
+// The cua_repl completion marker: Codex's browser tool has the model send a
+// message holding only ::browser-complete{title="…"} when a browser activity
+// ends. It is process state, not a reply. web/markdown.js folds it into a
+// one-line record; the gateway-side readers use these to keep the marker out of
+// plain-text previews and transcripts. The line pattern matches web/markdown.js
+// and web/timeline.js; keep the three in step.
+var (
+	browserNoticeLine  = regexp.MustCompile(`^[ \t]*:{1,3}browser-complete\{((?:[^"'\n}]|"[^"\n]*"|'[^'\n]*')*)\}[ \t]*\r?\n?$`)
+	browserTitleQuoted = regexp.MustCompile(`title="((?:[^"\\]|\\.)*)"`)
+	browserTitleSingle = regexp.MustCompile(`title='([^'\n]*)'`)
+	browserTitleBare   = regexp.MustCompile(`title=([^\s}]+)`)
+	backslashEscape    = regexp.MustCompile(`\\(.)`)
+)
+
+// browserNotice returns the headline when line is exactly one closed marker.
+// Relays often label the marker final_answer, so the phase never decides here.
+func browserNotice(line string) (string, bool) {
+	groups := browserNoticeLine.FindStringSubmatch(line)
+	if groups == nil {
+		return "", false
+	}
+	for _, pattern := range []*regexp.Regexp{browserTitleQuoted, browserTitleSingle, browserTitleBare} {
+		if group := pattern.FindStringSubmatch(groups[1]); group != nil {
+			title := group[1]
+			if pattern == browserTitleQuoted {
+				title = backslashEscape.ReplaceAllStringFunc(title, func(match string) string {
+					if match == `\n` {
+						return "\n"
+					}
+					return match[1:]
+				})
+			}
+			// A headline reads on one line; attribute values never hold real line breaks.
+			return strings.Join(strings.Fields(title), " "), true
+		}
+	}
+	return "", true
+}
+
+// BrowserNotice reports the headline of text that is exactly one cua_repl
+// completion marker, ignoring the whitespace around it.
+func BrowserNotice(text string) (string, bool) {
+	return browserNotice(strings.TrimSpace(text))
+}
+
+// StripBrowserNotices removes the completion markers that take a whole line,
+// outside fenced code. A marker that shares its line with other text stays.
+func StripBrowserNotices(text string) string {
+	if !strings.Contains(text, "browser-complete{") {
+		return text
+	}
+	var out strings.Builder
+	fence := ""
+	for _, whole := range strings.SplitAfter(text, "\n") {
+		if whole == "" {
+			continue
+		}
+		next, isFence := fenceLine(fence, strings.TrimSpace(whole))
+		if !isFence && next == "" {
+			if _, notice := browserNotice(strings.TrimRight(whole, "\r\n")); notice {
+				continue
+			}
+		}
+		fence = next
+		out.WriteString(whole)
+	}
+	return out.String()
+}
+
 // plainInline reduces the citations and follow-ups of one line. Citations
 // prefer the literal quoting convention, follow-ups the escaped one, as in
 // web/markdown.js.
@@ -395,9 +464,10 @@ func plainInline(line string) string {
 // PlainAssistantDirectives reduces the directives in a reply to what a reader
 // sees, for plain-text previews: file citations become file names, follow-ups
 // keep their label but never the prompt, review comments read as
-// "title — location body", and Git receipts, visualization references and the
-// voice marker drop out. Fenced code, inline code and markers that do not parse
-// stay as written; Markdown itself is left to the caller.
+// "title — location body", and Git receipts, visualization references, the
+// voice marker and browser completion markers drop out. Fenced code, inline
+// code and markers that do not parse stay as written; Markdown itself is left
+// to the caller.
 func PlainAssistantDirectives(text string) string {
 	if !strings.Contains(text, ":") && !strings.Contains(text, "\uE200") {
 		return text
@@ -427,6 +497,9 @@ func PlainAssistantDirectives(text string) string {
 		}
 		out.WriteString(held)
 		held = ""
+		if _, notice := browserNotice(line); notice {
+			continue
+		}
 		if visualizeLine.MatchString(strings.TrimSpace(line)) {
 			continue
 		}
