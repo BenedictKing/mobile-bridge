@@ -35,7 +35,7 @@ function loadDeleteGuard({session,teamForSession}){
   assert.ok(start>0&&end>start,'delete guard slice exists');
   const nodes={},calls=[];
   const context={t:value=>value,toasted:[],sending:false,switchingExecution:false,chatTransferBlocked:()=>false,
-    listRows:[{id:session,host:'local'}],chatKey:id=>id,chatReadPositions:new Map(),recentInteractions:new Map(),
+    listRows:[{id:session,host:'local'}],chatKey:id=>id,chatReadPositions:new Map(),recentInteractions:new Map(),localSends:new Map(),
     sessionUrl:(id,action)=>id+'/'+action,clearComposerDraft(){},saveDraft(){},invalidatePendingChatOpen(){},
     selectionQuote:null,chatTimeline:{dispose(){context.disposed=true;}},chatOpenPending:{},currentTeam:null,
     closeSkillSuggestions(){},syncDocumentTitle(){},syncSendButton(){},renderList(){},loadList:async()=>{},

@@ -121,12 +121,12 @@ function goalComposer({active=false,host='local'}={}){
   const context={
     $:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},window:{BridgePresentation:{resizeMessage(){},showError(){}}},
     sending:false,currentId:'chat',currentHost:host,currentTeam:null,state:{host,status:active?'active':'idle',capabilities:['goals'],goalRuntimeAvailable:true},
-    closeSkillSuggestions(){},parseCompactCommand:()=>null,parseMigrateCommand:()=>null,attachments:{ready:()=>true,ids:()=>[],setLocked(){},clear(){}},
+    closeSkillSuggestions(){},parseCompactCommand:()=>null,parseMigrateCommand:()=>null,attachments:{ready:()=>true,ids:()=>[],names:()=>[],setLocked(){},clear(){}},
     invalidSkills:new Set(),selectedSkills:new Set(),sessionStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},
     workModes:{selection:null,value:mode=>mode==='steer'?null:nodes['work-mode'].value,render(){},submitted(){}},
     chatKey:()=> host+'|chat',sessionUrl:()=> '/api/sessions/chat/send?host='+host,uuid:()=> 'request-1',
     composerDrafts:drafts,
-    api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},toast(){},syncSendButton(){},
+    api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},startLocalSend(){},finishLocalSend(){},toast(){},syncSendButton(){},
   };
   context.window.BridgePendingCommands=new PendingCommands(new MemoryStorage(),context.sessionStorage);
   vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+source.slice(composerStart,composerEnd)+'\n'+source.slice(receiptStart,receiptEnd)+'\n'+steerGuard+'\n'+source.slice(submitStart,submitEnd),context);

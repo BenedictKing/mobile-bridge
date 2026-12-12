@@ -10,7 +10,7 @@ function queueHelpers(){
   const start=source.indexOf('let queueOrderSync=null;');
   const end=source.indexOf('// waiting_input 任务卡',start);
   assert.ok(start>=0&&end>start,'queue helpers not found');
-  const context={window:{BridgePendingCommands:new PendingCommands(new MemoryStorage())},chatKey:(id,host)=>host+'|'+id};
+  const context={window:{BridgePendingCommands:new PendingCommands(new MemoryStorage())},chatKey:(id,host)=>host+'|'+id,currentTeam:null};
   vm.runInNewContext(source.slice(start,end)+'\nthis.unique=uniqueQueueRows;this.move=moveQueueRows;this.render=renderQueue;this.applyPending=applyPendingQueueOrder;this.pendingOrder=()=>queueOrderSync;',context);
   return{uniqueQueueRows:context.unique,moveQueueRows:context.move,renderQueue:context.render,context};
 }

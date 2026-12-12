@@ -56,6 +56,7 @@ class ChatAttachments {
   }
   ready(){return this.rows.every(r=>r.status==='ready');}
   ids(){return this.rows.map(r=>r.id);}
+  names(key,ids){const rows=this.drafts.get(key)||[];return ids.map(id=>rows.find(row=>row.id===id)?.name||id);}
   setLocked(value){this.locked=value;this.render();}
   clear(key,ids){
     const rows=this.drafts.get(key)||[];

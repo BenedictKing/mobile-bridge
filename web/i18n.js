@@ -10,6 +10,7 @@ const en={
 "执行方已更新，尚未连接":"Runtime changed. Not connected yet.",
 "等待派发":"Waiting to send",
 "已补充到当前任务":"Added to the current turn",
+"已接收，正在同步聊天记录":"Accepted. Syncing chat history",
 "还没有已归档的聊天":"No archived chats yet",
 "在本机 Codex 的聊天详情中可以归档聊天。":"Open a local Codex chat’s details to archive it.",
 "归档聊天":"Archive chat",

@@ -200,7 +200,7 @@ window.fetch=async(input,options={})=>{
  if(p.endsWith('/catalog')||p.endsWith('/skills'))return response(catalog(m));
  if(p.endsWith('/permissions')){m.permissionMode=body.preset;return response({confirmed:true});}
  if(p.endsWith('/settings')){Object.assign(m,{model:body.model||m.model,effort:body.effort||m.effort});return response({confirmed:true,applied:true});}
- if(p.endsWith('/send')){rows.get(id).push({key:crypto.randomUUID(),role:'user',text:body.text},{key:crypto.randomUUID(),role:'assistant',text:T('收到。这是示例数据，不会调用模型。','Received. This is sample data; no model is called.')});return response({status:'accepted',id:body.id});}
+ if(p.endsWith('/send')){rows.get(id).push({key:crypto.randomUUID(),role:'user',requestId:body.id,text:body.text},{key:crypto.randomUUID(),role:'assistant',text:T('收到。这是示例数据，不会调用模型。','Received. This is sample data; no model is called.')});return response({status:'accepted',id:body.id});}
  if(p.endsWith('/queue')){m.submissions=[...(m.submissions||[]),{id:body.id,text:body.text,mode:'queue',status:'queued'}];return response({status:'queued'});}
  if(p.endsWith('/stop'))return response({ok:true});
  if(p.endsWith('/respond')){m.requests=[];return response({ok:true});}

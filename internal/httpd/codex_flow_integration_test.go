@@ -117,7 +117,8 @@ func TestOfficialCodexQueueDuringToolCall(t *testing.T) {
 	}
 	post("/execution", `{"target":"cli"}`)
 	post("/settings", `{"model":"gpt-6.3-astra","effort":"persistent"}`)
-	result, err := b.StartTurnWithOptions(id, uuid.NewString(), "first", "send", "default", nil, nil)
+	regularID := uuid.NewString()
+	result, err := b.StartTurnWithOptions(id, regularID, "first", "send", "default", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,12 +142,15 @@ func TestOfficialCodexQueueDuringToolCall(t *testing.T) {
 	if _, err := s.Uploads.Put(id, photo, "sample.png", shot.Bytes()); err != nil {
 		t.Fatal(err)
 	}
+	submissionIDs := []string{regularID}
 	for _, message := range []struct{ text, fileID string }{{"extra-A", file}, {"extra-B", ""}, {"", photo}} {
 		attachment := ""
 		if message.fileID != "" {
 			attachment = `,"attachments":[{"id":"` + message.fileID + `"}]`
 		}
-		body := `{"mode":"queue","workMode":"default","id":"` + uuid.NewString() + `","text":"` + message.text + `"` + attachment + `}`
+		submissionID := uuid.NewString()
+		submissionIDs = append(submissionIDs, submissionID)
+		body := `{"mode":"queue","workMode":"default","id":"` + submissionID + `","text":"` + message.text + `"` + attachment + `}`
 		for range 2 {
 			if response := post("/send", body); !strings.Contains(response, turnID) || !strings.Contains(response, `"steered": true`) {
 				t.Fatal(response)
@@ -173,4 +177,28 @@ func TestOfficialCodexQueueDuringToolCall(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("no request after tool call")
 	}
+	waitFor(t, "native timeline rows with the browser submission IDs", func() bool {
+		page := env.request("GET", base+"/timeline?limit=100", "")
+		value, err := jsoncompat.Unmarshal(page.Body.Bytes())
+		if page.Code != 200 || err != nil {
+			t.Fatalf("timeline %d: %v", page.Code, err)
+		}
+		records := value.(*jsoncompat.Object).MustGet("rows").(*jsoncompat.Array)
+		counts := map[string]int{}
+		for _, item := range records.Items {
+			row := item.(*jsoncompat.Object)
+			if row.MustGet("role") == "user" && row.MustGet("turnId") == turnID {
+				counts[stringField(row, "requestId")]++
+			}
+		}
+		for _, submissionID := range submissionIDs {
+			if counts[submissionID] > 1 {
+				t.Fatalf("duplicate user message for %s", submissionID)
+			}
+			if counts[submissionID] == 0 {
+				return false
+			}
+		}
+		return true
+	})
 }

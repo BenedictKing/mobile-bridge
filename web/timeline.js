@@ -331,8 +331,8 @@ const rowLabel=(row,text=row.text)=>{
 
 // History and live changes share stable keys, but never share a request queue.
 class ChatTimeline {
-  constructor({url, request, renderMeta, renderText, status, onAction, hideInternalTeamMessages=false,initialTurnId=null}) {
-    Object.assign(this,{url,request,renderMeta,renderText,status,onAction,hideInternalTeamMessages});
+  constructor({url, request, renderMeta, renderText, status, onAction, onUserSubmissions, hideInternalTeamMessages=false,initialTurnId=null}) {
+    Object.assign(this,{url,request,renderMeta,renderText,status,onAction,onUserSubmissions,hideInternalTeamMessages});
     if(typeof currentTeam!=='undefined'&&currentTeam)this.hideInternalTeamMessages=true;
     this.viewportLocked=!!(typeof currentTeam!=='undefined'&&currentTeam&&typeof teamCanvas!=='undefined'&&teamCanvas);
     this.viewport=document.getElementById('timeline');
@@ -365,10 +365,13 @@ class ChatTimeline {
     this.newer.onclick=()=>{this.jumpBottom();this.anchor=this.capture();};
     this.resize=new ResizeObserver(()=>this.restore(this.anchor,this.following));
     this.resize.observe(this.container);this.syncNewer();
+    const localSends=document.getElementById('local-sends');
+    if(localSends)this.resize.observe(localSends);
     // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
     this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
   dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
+  hasUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&row.requestId===id)return true;return false;}
   atBottom(){return this.viewport.scrollHeight-this.viewport.scrollTop-this.viewport.clientHeight<110;}
   nearTop(){const nodes=[...this.container.children].filter(n=>!n.hidden);return nodes.length>0&&nodes.slice(0,11).some(n=>n.getBoundingClientRect().bottom>=this.viewport.getBoundingClientRect().top);}
   capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&this.nodes.has(n.dataset.key)&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
@@ -586,11 +589,13 @@ class ChatTimeline {
     if(page.meta?.userIndex)this.userIndex=page.meta.userIndex;
     if(!history)this.pendingRequests=!!page.meta.requests?.length;
     let changed=false;
+    const userSubmissions=[];
     for(const row of page.rows){
       const previous=this.rows.get(row.key);
       if(previous&&previous.sequence>page.sequence)continue;
       this.trackSubagentTransition(previous?.row,row);
       this.rows.set(row.key,{row,sequence:page.sequence});
+      if(row.role==='user'&&row.requestId)userSubmissions.push(row.requestId);
       if(browserNoticeRow(row))this.browserRows.add(row.key);
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;
@@ -607,6 +612,7 @@ class ChatTimeline {
     this.ensureSubagentDetails(ordered);
     this.renderTurnSummaries(ordered);
     this.syncBrowserNotices();
+    if(userSubmissions.length)this.onUserSubmissions?.(userSubmissions);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}

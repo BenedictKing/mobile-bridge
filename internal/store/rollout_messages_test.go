@@ -11,7 +11,7 @@ import (
 func TestRolloutPairsImageMessagesInEitherOrder(t *testing.T) {
 	const text = "inspect this"
 	local := func(id, path string) string {
-		return fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":%q,"content":[{"type":"text","text":%q},{"type":"local_image","path":%q}]}}}`, id, text, path)
+		return fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":%q,"client_id":%q,"content":[{"type":"text","text":%q},{"type":"local_image","path":%q}]}}}`, id, "submission-"+id, text, path)
 	}
 	response := func(id, tag, url string) string {
 		return fmt.Sprintf(`{"type":"response_item","payload":{"type":"message","role":"user","id":%q,"content":[{"type":"input_text","text":%q},{"type":"input_text","text":%q},{"type":"input_image","image_url":%q},{"type":"input_text","text":"</image>"}]}}`, id, text, tag, url)
@@ -43,6 +43,9 @@ func TestRolloutPairsImageMessagesInEitherOrder(t *testing.T) {
 			items := orDefault(obj(turns[0]), "items").Items
 			if len(items) != len(tt.markers) {
 				t.Fatalf("got %d rows, want %d", len(items), len(tt.markers))
+			}
+			if got := obj(items[0]).MustGet("clientId"); got != "submission-native-a" {
+				t.Fatalf("first native submission identity lost: %v", got)
 			}
 			for i, marker := range tt.markers {
 				if !strings.Contains(string(jsoncompat.EncodeCompact(items[i])), marker) {

@@ -75,6 +75,7 @@ type rolloutMessages struct {
 func (m *rolloutMessages) add(items *jsoncompat.Array, role string, payload *jsoncompat.Object, native bool) {
 	text, images := rolloutMessageContent(role, payload)
 	id, _ := payload.MustGet("id").(string)
+	clientID := model.RequestID(payload)
 	pending, other := &m.responses, &m.native
 	if native {
 		pending, other = other, pending
@@ -90,6 +91,9 @@ func (m *rolloutMessages) add(items *jsoncompat.Array, role string, payload *jso
 	}
 	if match >= 0 {
 		prior := (*other)[match]
+		if role == "user" && clientID != nil {
+			prior.row.Set("clientId", clientID)
+		}
 		// Prefer the representation with all images, then the raw model input.
 		if role == "user" && (len(images) > len(prior.images) || !native && len(images) == len(prior.images)) {
 			prior.row.Set("content", getDefault(payload, "content", &jsoncompat.Array{}))
@@ -102,6 +106,9 @@ func (m *rolloutMessages) add(items *jsoncompat.Array, role string, payload *jso
 	if role == "user" {
 		row.Set("type", "userMessage")
 		row.Set("content", getDefault(payload, "content", &jsoncompat.Array{}))
+		if clientID != nil {
+			row.Set("clientId", clientID)
+		}
 	} else {
 		row.Set("type", "agentMessage")
 		row.Set("text", text)

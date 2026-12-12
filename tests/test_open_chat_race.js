@@ -33,6 +33,7 @@ function loadOpenChat({historyRead=()=>Promise.resolve(),sessionRows=[]}={}){
     sessionStorage:{getItem:()=>null},renderSkillPills:noop,submittedRequestIds:new Set(),selectionQuote:null,
     t:value=>value,syncSendButton:noop,showDetailRoute:route=>routes.push(route),ChatTimeline:Timeline,api:()=>Promise.resolve(),
     sessionUrl:(id,action)=>id+'/'+action,renderState:noop,renderMarkdown:noop,renderDetailArtifact:noop,
+    renderLocalSends:noop,reconcileLocalSends:noop,
     loadNotificationState:noop,loadPermissionSettings:noop,toast:noop,window:{},compactChat:{busy:false},
     teamSubmissionFields:()=>({}),chatKey:(id,host)=>host+'|'+id,fastModeControl:{reset:noop},startCatalog:noop,
   };
