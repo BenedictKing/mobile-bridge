@@ -134,12 +134,8 @@ func (s *Server) RegisterCodexCLIThreads() {
 	}
 }
 
-// max messages / total chars / chars per entry, per scope. The totals stay
-// under send's 100k cap including header and footer (Python parity). The
-// message cap only guards against pathological fan-out: short progress
-// updates dominate long sessions, and a tight cap evicted the original
-// discussion across repeated compactions while most of the text budget sat
-// unused, so "main" lets the char/byte budgets decide.
+// Max messages / total chars / chars per activity. Main gateway compaction
+// replaces the total char and wire budgets with a whole-message token limit.
 var migrationBudgets = map[string][3]int{
 	"main":   {150, 60000, 6000},
 	"full":   {500, 90000, 12000},
@@ -361,7 +357,7 @@ func migrationTranscript(view *jsoncompat.Object, scope string) ([]migrationEntr
 	return migrationTranscriptBounded(view, scope, submission.MaxBytes)
 }
 
-func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes int) ([]migrationEntry, bool) {
+func migrationCandidates(view *jsoncompat.Object, scope string) ([]migrationEntry, int, bool) {
 	entries := []migrationEntry{}
 	contentTruncated := false
 	recovery, _ := view.MustGet("nativeCompactionRecovery").(*jsoncompat.Object)
@@ -491,41 +487,55 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 			}
 		}
 	}
-	maxMessages, maxChars, entryChars := migrationBudgets[scope][0], migrationBudgets[scope][1], migrationBudgets[scope][2]
-	capped := make([]migrationEntry, 0, len(entries))
-	for _, entry := range entries {
+	entryChars := migrationBudgets[scope][2]
+	for i, entry := range entries {
 		if entry.role != "user" && entry.role != "assistant" && utf8.RuneCountInString(entry.text) > entryChars {
-			entry.text = string([]rune(entry.text)[:entryChars]) + "…"
+			entries[i].text = string([]rune(entry.text)[:entryChars]) + "…"
+			contentTruncated = true
 		}
-		capped = append(capped, entry)
 	}
+	return entries, native, contentTruncated
+}
+
+func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes int) ([]migrationEntry, bool) {
+	capped, native, contentTruncated := migrationCandidates(view, scope)
+	maxMessages, maxChars := migrationBudgets[scope][0], migrationBudgets[scope][1]
 	selected := make([]bool, len(capped))
-	kept := []migrationEntry{}
+	kept := 0
 	total, bytesUsed := 0, 0
-	add := func(index, reserve int) bool {
-		if index < 0 || index >= len(capped) || selected[index] || len(kept) >= maxMessages {
-			return false
+	visitMigrationEntries(capped, native, scope, func(index, reserve int) {
+		if index < 0 || selected[index] || kept >= maxMessages {
+			return
 		}
 		entry := capped[index]
 		// Include role labels, separators and the portable history frame.
 		charsLeft, bytesLeft := maxChars-total-8, maxBytes-bytesUsed-32
 		if utf8.RuneCountInString(entry.text) > charsLeft || len(entry.text) > bytesLeft {
 			if reserve == 0 || charsLeft < 2 || bytesLeft < 4 {
-				return false
+				return
 			}
 			entry.text = limitMigrationText(entry.text, charsLeft/reserve, bytesLeft/reserve)
 			if entry.text == "" {
-				return false
+				return
 			}
 			capped[index] = entry
 			contentTruncated = true
 		}
 		selected[index] = true
-		kept = append(kept, entry)
+		kept++
 		total += utf8.RuneCountInString(entry.text) + 8
 		bytesUsed += len(entry.text) + 32
-		return true
+	})
+	ordered := make([]migrationEntry, 0, kept)
+	for index, entry := range capped {
+		if selected[index] {
+			ordered = append(ordered, entry)
+		}
 	}
+	return ordered, contentTruncated || kept < len(capped)
+}
+
+func visitMigrationEntries(capped []migrationEntry, native int, scope string, add func(index, reserve int)) {
 	// Anchors come from native history only: a queued message is not the
 	// question the selected exchange answered, and must not demote it.
 	firstTask, lastUser, lastAssistant := -1, -1, -1
@@ -581,13 +591,6 @@ func migrationTranscriptBounded(view *jsoncompat.Object, scope string, maxBytes 
 	for index := len(capped) - 1; index >= 0; index-- {
 		add(index, 0)
 	}
-	ordered := make([]migrationEntry, 0, len(kept))
-	for index, entry := range capped {
-		if selected[index] {
-			ordered = append(ordered, entry)
-		}
-	}
-	return ordered, contentTruncated || len(kept) < len(capped)
 }
 
 // migrationReplyRecord classifies assistant text that is not a reply. A message
@@ -646,13 +649,16 @@ func limitMigrationText(text string, maxChars, maxBytes int) string {
 	return render(low)
 }
 
-func migrationMessage(sourceLabel string, view *jsoncompat.Object, uiLocale, scope, instructions string) string {
+type migrationEnvelope struct {
+	texts                        migrationTexts
+	header, footer, instructions string
+}
+
+func newMigrationEnvelope(sourceLabel, title, cwd, uiLocale, scope, instructions string) migrationEnvelope {
 	texts := migrationTextsByLocale[normalizeUILocale(uiLocale)]
 	if scope == "latest" {
 		texts.header, texts.cont = texts.latestHeader, texts.latestContinue
 	}
-	title := textutil.CleanTitle(stringField(view, "title"))
-	cwd, _ := view.MustGet("cwd").(string)
 	lines := []string{
 		sprintf(texts.header, sourceLabel),
 		texts.title + title,
@@ -662,12 +668,16 @@ func migrationMessage(sourceLabel string, view *jsoncompat.Object, uiLocale, sco
 	if instructions = strings.TrimSpace(instructions); instructions != "" {
 		footer = append(footer, "", texts.instructions, instructions)
 	}
-	overhead := len(strings.Join(lines, "\n")) + len(strings.Join(footer, "\n")) + len(texts.truncated) + len(migrationHistoryFrame(nil, instructions)) + 6
-	entries, truncated := migrationTranscriptBounded(view, scope, submission.MaxBytes-overhead)
+	return migrationEnvelope{texts, strings.Join(lines, "\n"), strings.Join(footer, "\n"), instructions}
+}
+
+func (e migrationEnvelope) render(entries []migrationEntry, truncated bool) string {
+	texts := e.texts
+	lines := []string{e.header}
 	if truncated {
 		lines = append(lines, texts.truncated)
 	}
-	lines = append(lines, "", migrationHistoryFrame(entries, instructions))
+	lines = append(lines, "", migrationHistoryFrame(entries, e.instructions))
 	lines = append(lines, "")
 	for _, entry := range entries {
 		role := texts.roles[entry.role]
@@ -676,8 +686,16 @@ func migrationMessage(sourceLabel string, view *jsoncompat.Object, uiLocale, sco
 		}
 		lines = append(lines, role+texts.sep+entry.text)
 	}
-	lines = append(lines, footer...)
+	lines = append(lines, e.footer)
 	return strings.Join(lines, "\n")
+}
+
+func migrationMessage(sourceLabel string, view *jsoncompat.Object, uiLocale, scope, instructions string) string {
+	title := textutil.CleanTitle(stringField(view, "title"))
+	envelope := newMigrationEnvelope(sourceLabel, title, stringField(view, "cwd"), uiLocale, scope, instructions)
+	overhead := len(envelope.header) + len(envelope.footer) + len(envelope.texts.truncated) + len(migrationHistoryFrame(nil, envelope.instructions)) + 6
+	entries, truncated := migrationTranscriptBounded(view, scope, submission.MaxBytes-overhead)
+	return envelope.render(entries, truncated)
 }
 
 func sprintf(format, value string) string {
@@ -1007,6 +1025,7 @@ func (h *handler) handleMigrate(threadID string) {
 			return
 		}
 		if !claimed {
+			savedMigration = entry
 			if entry.State == "tracking_closed" {
 				h.fail(http.StatusConflict, errorBody("该迁移追踪已结束；如需重新迁移，请发起新的请求"))
 				return
@@ -1125,23 +1144,6 @@ func (h *handler) handleMigrate(threadID string) {
 		return
 	}
 
-	message := migrationMessage(sourceLabel, view, uiLocale, scope, instructions)
-	if savedMigration != nil && savedMigration.Message != "" {
-		// Deferred retries send the durable snapshot, even if the source queue
-		// was edited meanwhile. Successful replays do not rewrite its transcript.
-		message = savedMigration.Message
-	}
-	if ledger != nil {
-		notice := migrationSourceNotice(uiLocale, operation, targetLabel, title, createdID)
-		if err := ledger.setSourceNotice(requestID, threadID, notice, operation); err != nil {
-			h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
-			return
-		}
-		if err := ledger.setMessage(requestID, message); err != nil {
-			h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
-			return
-		}
-	}
 	result := jsoncompat.NewObject()
 	result.Set("id", createdID)
 	result.Set("host", "local")
@@ -1157,6 +1159,34 @@ func (h *handler) handleMigrate(threadID string) {
 		result.Set("sent", true)
 		h.output(http.StatusOK, result, contentTypeJSON, "")
 		return
+	}
+	var message string
+	switch {
+	case savedMigration != nil && savedMigration.Message != "":
+		// A deferred retry always sends the original snapshot, even when the
+		// source queue or the requested scope has changed in the meantime.
+		message = savedMigration.Message
+		err = validateCompactionSnapshot(savedMigration)
+	case operation == "compact" && scope == "main":
+		envelope := newMigrationEnvelope(sourceLabel, title, stringField(view, "cwd"), uiLocale, scope, instructions)
+		message, err = envelope.mainCompaction(view)
+	default:
+		message = migrationMessage(sourceLabel, view, uiLocale, scope, instructions)
+	}
+	if err != nil {
+		h.fail(http.StatusConflict, errorBody(err.Error()))
+		return
+	}
+	if ledger != nil {
+		notice := migrationSourceNotice(uiLocale, operation, targetLabel, title, createdID)
+		if err := ledger.setSourceNotice(requestID, threadID, notice, operation); err != nil {
+			h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+			return
+		}
+		if err := ledger.setMessage(requestID, message); err != nil {
+			h.fail(http.StatusServiceUnavailable, errorBody(err.Error()))
+			return
+		}
 	}
 	if ledger != nil && modelName != "" {
 		if err := ledger.setSettings(requestID, modelName, effort); err != nil {

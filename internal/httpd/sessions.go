@@ -477,6 +477,10 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			}
 			if h.server.Creations != nil {
 				if requestID, pending := h.server.Creations.pendingForTarget(threadID); pending != nil {
+					if err := validateCompactionSnapshot(pending); err != nil {
+						h.fail(http.StatusConflict, errorBody(err.Error()))
+						return true
+					}
 					if session == nil || h.server.Codex.Owner(session) == "" {
 						h.fail(http.StatusConflict, errorBody("目标会话尚未连接，迁移正文已保存；连接后再重试"))
 						return true
