@@ -161,6 +161,13 @@ func PromptTitle(text string) string {
 	return textutil.TitleFromText(text)
 }
 
+// UserContentTitle uses the structured input before the native index joins
+// adjacent text parts and loses the boundary after the attachment header.
+func UserContentTitle(content any) string {
+	content, _ = splitFileReferences(content)
+	return PromptTitle(TextContent(normalizeUserImages(content, "", nil)))
+}
+
 // fileReferencePaths recognizes the standalone input part the gateway's
 // desktop-queue path prepends (codex addAppServerFileReferences): the marker
 // line followed only by "- <path>" lines. Anything else returns nil so real

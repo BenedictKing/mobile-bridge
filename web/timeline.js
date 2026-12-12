@@ -369,12 +369,19 @@ class ChatTimeline {
     this.newer.onclick=()=>{this.jumpBottom();this.anchor=this.capture();};
     this.resize=new ResizeObserver(()=>this.restore(this.anchor,this.following));
     this.resize.observe(this.container);this.syncNewer();
+    this.reasoningMeasures=new WeakMap();
+    this.reasoningResize=new ResizeObserver(entries=>{for(const {target} of entries)this.reasoningMeasures.get(target)?.();});
     const localSends=document.getElementById('local-sends');
     if(localSends)this.resize.observe(localSends);
     // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
     this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
-  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
+  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
+  replaceRow(old,node){
+    const body=old.querySelector('.reasoning-body');
+    if(body)this.reasoningResize.unobserve(body);
+    old.replaceWith(node);
+  }
   hasUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&row.requestId===id)return true;return false;}
   atBottom(){return this.viewport.scrollHeight-this.viewport.scrollTop-this.viewport.clientHeight<110;}
   nearTop(){const nodes=[...this.container.children].filter(n=>!n.hidden);return nodes.length>0&&nodes.slice(0,11).some(n=>n.getBoundingClientRect().bottom>=this.viewport.getBoundingClientRect().top);}
@@ -586,7 +593,7 @@ class ChatTimeline {
     if(reset){this.deltaRecoveryState=null;this.deltaRecovery=null;}
     else if(!history&&this.deltaRecoveryState&&!this.deltaRecoveryState.applying)return this.recoverDelta({after:this.sequence,epoch:this.epoch,start:this.before||''},page.sequence);
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.browserRows.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.browserRows.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.reasoningResize.disconnect();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
     // 只有当作最新状态的 meta 才驱动 ! 命令卡；补页带回的旧 meta 不算。缺 shellRuns 键即没有运行中的命令。
     const fresh=(!history&&page.sequence>=this.sequence)||reset;
@@ -604,10 +611,10 @@ class ChatTimeline {
       if(browserNoticeRow(row))this.browserRows.add(row.key);
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;
-      const open=old?.node.tagName==='DETAILS'&&old.node.open;
+      const open=old?.node.open;
       const node=this.renderRow(row,open);node.dataset.key=row.key;
       node.hidden=!this.rowVisible(row);changed=changed||!node.hidden;
-      if(old)old.node.replaceWith(node);
+      if(old)this.replaceRow(old.node,node);
       this.nodes.set(row.key,{node,stamp});
     }
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
@@ -655,10 +662,10 @@ class ChatTimeline {
       }
       const stamp=JSON.stringify(entry.row),old=this.nodes.get(delta.key);
       if(old?.stamp===stamp)continue;
-      const open=old?.node.tagName==='DETAILS'&&old.node.open;
+      const open=old?.node.open;
       const node=this.renderRow(entry.row,open);node.dataset.key=delta.key;
       node.hidden=!this.rowVisible(entry.row);changed=changed||!node.hidden;
-      if(old)old.node.replaceWith(node);
+      if(old)this.replaceRow(old.node,node);
       this.nodes.set(delta.key,{node,stamp});
     }
     // 纯文本追加沿用工具节点所在的位置。空思考首次有正文时才会改变批次边界。
@@ -708,10 +715,11 @@ class ChatTimeline {
   renderRow(row,open){
     const sourceRow=row,shell=shellResult(row);
     if(shell)row={...row,role:'activity',kind:'commandExecution',shellCommand:shell.command,status:shell.cancelled?'cancelled':shell.exitCode===0?'completed':'failed',exitCode:shell.exitCode,text:shellDisplay(shell)};
-    const notice=taskNotice(row),activity=row.role==='activity'||!!notice,
+    const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
-          node=document.createElement(activity&&!steered&&!maintenance&&!row.backgroundTask?'details':'div');
+          collapsible=activity&&!reasoning&&!steered&&!maintenance&&!row.backgroundTask,
+          node=document.createElement(collapsible?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
     // 全部完成的计划收起时只留标题（计划 · N/N ✓），进行中的仍列出条目看进度。
@@ -722,7 +730,8 @@ class ChatTimeline {
     if(toolRow(row)&&!row.backgroundTask)node.dataset.tool='';
     if(slashCommand(row))node.dataset.slashCommand='';
     if(commandRow(row)&&!row.backgroundTask){node.dataset.command='';node.dataset.commandStatus=commandState(row);}
-    const heading=document.createElement(activity&&!steered&&!row.backgroundTask?'summary':'span');heading.className=activity?'':'who';
+    const heading=document.createElement(reasoning?'div':collapsible?'summary':'span');
+    heading.className=reasoning?'reasoning-heading':activity?'':'who';
     // 助手消息不再逐条标注 Agent：一条会话只属于一个 Agent，身份在标题栏展示。
     if(activity||row.role==='user'||row.role==='error'){
       heading.textContent=rowLabel(row);
@@ -742,7 +751,6 @@ class ChatTimeline {
       node.append(heading);
     }
     if(steered||maintenance)return node;
-    const reasoning=reasoningRow(row);
     const subagentBody=subagentRow(row),body=document.createElement(activity&&!planEntries&&!reasoning&&!subagentBody?'pre':'div');
     body.className=activity?(planEntries?'activity-body plan-body':reasoning?'activity-body message-body reasoning-body':subagentBody?'activity-body message-body subagent-body':'activity-body'):'message-body';
     const subagent=subagentRow(row),collapsed=subagent?document.createElement('div'):null,
@@ -866,7 +874,32 @@ class ChatTimeline {
       if(summary){const attachment=document.createElement('small');attachment.className='muted';attachment.textContent=summary;attachments.append(attachment);}
       node.append(attachments);
     }
-    if(activity){node.open=!!open;node.ontoggle=()=>{if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
+    if(reasoning){
+      const label=heading.textContent,toggle=document.createElement('button');
+      toggle.type='button';toggle.className='reasoning-toggle';toggle.textContent=label;
+      const setOpen=expanded=>{
+        node.open=expanded;
+        if(expanded)node.setAttribute('open','');else node.removeAttribute('open');
+        toggle.setAttribute('aria-expanded',String(expanded));
+      };
+      const needsDetail=()=>!!row.truncated&&this.details.get(row.key)?.next!==null;
+      let expandable=false;
+      const measure=()=>{
+        const next=node.open||needsDetail()||body.isConnected&&(
+          body.scrollHeight>body.clientHeight||body.scrollWidth>body.clientWidth||!!body.querySelector('.code-copy'));
+        if(next===expandable)return;
+        expandable=next;
+        if(expandable){heading.textContent='';heading.replaceChildren(toggle);}
+        else heading.textContent=label;
+      };
+      toggle.onclick=()=>{
+        setOpen(!node.open);
+        if(node.open&&needsDetail()&&!this.details.has(row.key))load();
+        measure();
+      };
+      setOpen(!!open);measure();
+      this.reasoningMeasures.set(body,measure);this.reasoningResize.observe(body);
+    }else if(collapsible){node.open=!!open;node.ontoggle=()=>{if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
     return node;
   }
   // 每轮「变更文件」汇总卡:按 turnId 聚合各行的 changes(同路径去重、

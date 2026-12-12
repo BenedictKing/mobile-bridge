@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 var errThreadNotFound = errors.New("找不到这个桌面会话")
@@ -167,7 +168,7 @@ func (s *SessionStore) List(query string, limit, offset int, archived bool) ([]*
 	if err != nil {
 		return nil, err
 	}
-	fields, statement, args, err := listPlan(columns, query, limit, offset, archived)
+	fields, statement, args, err := listPlan(columns, query, limit, offset, archived, true)
 	if err != nil {
 		return nil, err
 	}
@@ -175,18 +176,34 @@ func (s *SessionStore) List(query string, limit, offset int, archived bool) ([]*
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	return scanObjects(rows, fields)
+	result, err := scanObjects(rows, fields)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range result {
+		if path, _ := row.MustGet("rollout_path").(string); path != "" && textutil.PlaceholderTitle(DisplayTitle(row)) {
+			id, _ := row.MustGet("id").(string)
+			if title := s.indexedRolloutTitle(id, path); title != "" {
+				row.Set("title", title)
+			}
+		}
+		row.Delete("rollout_path")
+	}
+	return result, nil
 }
 
 // listPlan builds the thread query both stores share: the local store runs it
 // against the desktop database, RemoteStore ships it to a read-only helper on
 // another computer. Columns the schema lacks are left out, so an older remote
 // index still lists what it has.
-func listPlan(columns map[string]bool, query string, limit, offset int, archived bool) ([]string, string, []any, error) {
+func listPlan(columns map[string]bool, query string, limit, offset int, archived, local bool) ([]string, string, []any, error) {
 	if limit < 0 || offset < 0 {
 		return nil, "", nil, errors.New("分页参数无效")
 	}
 	available := []string{"id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "archived", "is_pinned", "first_user_message"}
+	if local {
+		available = append(available, "rollout_path")
+	}
 	fields := []string{}
 	for _, field := range available {
 		if columns[field] {
@@ -544,36 +561,42 @@ func (s *SessionStore) historySource(threadID string, allowSubagent bool) (*json
 		}
 	}
 	pathText, _ := meta.MustGet("rollout_path").(string)
-	if pathText == "" {
-		return s.unindexedRollout(threadID, meta, allowSubagent, errors.New("找不到这个会话的历史记录"))
-	}
-	path, err := filepath.Abs(pathText)
-	if err != nil {
-		return nil, "", errors.New("会话记录路径无效")
-	}
-	path, err = filepath.EvalSymlinks(path)
+	path, err := s.checkedRolloutPath(pathText)
 	if errors.Is(err, os.ErrNotExist) {
 		return s.unindexedRollout(threadID, meta, allowSubagent, errors.New("找不到这个会话的历史记录"))
 	}
 	if err != nil {
-		return nil, "", errors.New("找不到这个会话的历史记录")
+		return nil, "", err
+	}
+	return meta, path, nil
+}
+
+func (s *SessionStore) checkedRolloutPath(pathText string) (string, error) {
+	if pathText == "" {
+		return "", os.ErrNotExist
+	}
+	path, err := filepath.Abs(pathText)
+	if err != nil {
+		return "", errors.New("会话记录路径无效")
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", os.ErrNotExist
+		}
+		return "", errors.New("找不到这个会话的历史记录")
 	}
 	home, err := filepath.Abs(s.Home)
 	if err != nil {
-		return nil, "", ErrUnavailable
+		return "", ErrUnavailable
 	}
-	allowed := false
 	for _, rootName := range []string{"sessions", "archived_sessions"} {
 		root, _ := filepath.EvalSymlinks(filepath.Join(home, rootName))
 		if root != "" && withinPath(root, path) {
-			allowed = true
-			break
+			return path, nil
 		}
 	}
-	if !allowed {
-		return nil, "", errors.New("会话记录路径不在 Codex 数据目录中")
-	}
-	return meta, path, nil
+	return "", errors.New("会话记录路径不在 Codex 数据目录中")
 }
 
 func withinPath(root, path string) bool {

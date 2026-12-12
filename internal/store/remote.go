@@ -231,7 +231,7 @@ func (r *RemoteStore) List(query string, limit, offset int, archived bool) ([]*j
 	if err != nil {
 		return nil, err
 	}
-	fields, statement, args, err := listPlan(columns, query, limit, offset, archived)
+	fields, statement, args, err := listPlan(columns, query, limit, offset, archived, false)
 	if err != nil {
 		return nil, err
 	}

@@ -146,21 +146,7 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			continue
 		}
 		payloadType, _ := payload.MustGet("type").(string)
-		role, _ := payload.MustGet("role").(string)
-		var dialogue *jsoncompat.Object
-		native := recordType == "event_msg" && payloadType == "item_completed"
-		if native {
-			if item := obj(payload.MustGet("item")); item != nil {
-				switch item.MustGet("type") {
-				case "UserMessage", "userMessage":
-					role, dialogue = "user", item
-				case "AgentMessage", "agentMessage":
-					role, dialogue = "assistant", item
-				}
-			}
-		} else if recordType == "response_item" && payloadType == "message" && (role == "user" || role == "assistant") {
-			dialogue = payload
-		}
+		role, dialogue, native := rolloutDialogue(recordType, payload)
 		if dialogue != nil {
 			if current == nil {
 				historyTurn()
@@ -293,11 +279,17 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 	}
 	result := jsoncompat.NewObject()
 	result.Set("id", threadID)
-	title := any(DisplayTitle(meta))
-	if title == "" && meta.MustGet("title") == nil {
-		title = nil
+	title := DisplayTitle(meta)
+	if textutil.PlaceholderTitle(title) {
+		if fallback := firstRolloutTitle(bytes.NewReader(raw)); fallback != "" {
+			title = fallback
+		}
 	}
-	result.Set("title", title)
+	if title == "" && meta.MustGet("title") == nil {
+		result.Set("title", nil)
+	} else {
+		result.Set("title", title)
+	}
 	result.Set("cwd", meta.MustGet("cwd"))
 	result.Set("latestModel", meta.MustGet("model"))
 	result.Set("modelProvider", meta.MustGet("model_provider"))
@@ -332,7 +324,10 @@ func DisplayTitle(row *jsoncompat.Object) string {
 	if name != "" {
 		return name
 	}
-	return strings.TrimSpace(indexed)
+	if textutil.PlaceholderTitle(indexed) {
+		return strings.TrimSpace(indexed)
+	}
+	return ""
 }
 
 func orDefault(container *jsoncompat.Object, key string) *jsoncompat.Array {

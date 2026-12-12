@@ -22,7 +22,7 @@ const DETAILS={
   'thought-code-first':'```go\n'+CODE+'\n```\n\n'+Array.from({length:6},(_,i)=>'第 '+i+' 段说明。').join('\n\n'),
   'thought-table':'| 项 | 值 |\n|---|---|\n'+Array.from({length:80},(_,i)=>'| setting'+String(i).padStart(2,'0')+' | 0.'+String(i).padStart(2,'0')+' |').join('\n'),
 };
-const PREVIEW=600,ROW=key=>`#messages details.activity[data-key="${key}"]`;
+const PREVIEW=600,ROW=key=>`#messages .activity[data-key="${key}"]`;
 const rows=[{key:'u1',role:'user',text:'看下设置',order:0,version:'0'},
   ...Object.keys(DETAILS).map((key,index)=>({key,role:'activity',kind:'reasoning',order:index+1,version:'1',truncated:true,text:DETAILS[key].slice(0,PREVIEW)}))];
 
@@ -46,9 +46,9 @@ const measure=(page,key)=>page.$eval(ROW(key),node=>{
 
 // 展开会让折叠项读取全文，等到正文明显长于截断预览后再量。
 async function toggle(page,key,open){
-  await page.locator(ROW(key)+' summary').click();
+  await page.locator(ROW(key)+' .reasoning-toggle').click();
   await page.waitForFunction(({key,open})=>{
-    const node=document.querySelector(`#messages details.activity[data-key="${key}"]`);
+    const node=document.querySelector(`#messages .activity[data-key="${key}"]`);
     return node?.open===open&&(!open||node.querySelector('.activity-body').textContent.length>900);
   },{key,open});
 }
@@ -88,3 +88,40 @@ for(const layout of ['desktop','compact']){
     assert.equal(closed.preOverflow,'visible');
   }));
 }
+
+test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后重新判断',{skip},async()=>{
+  const thought=(key,order,text,options={})=>({key,order,text,role:'activity',kind:'reasoning',version:'1',...options});
+  const rows=[thought('short',1,'Checking session routes'),
+    thought('responsive',2,'Checking session routes and connection state. '.repeat(7),{kind:'agentThought'}),
+    thought('code',3,'```text\n'+Array.from({length:14},(_,i)=>`line ${i}`).join('\n')+'\n```'),
+    thought('truncated',4,'首段',{truncated:true})];
+  const {page,context,errors}=await openApp(browser,{hash:'#chat-web~local',gateway:createGateway({rows,details:{truncated:'首段，后面还有更多内容'}})});
+  try{
+    const row=key=>page.locator(ROW(key));
+    const toggle=key=>row(key).getByRole('button',{name:'思考摘要',exact:true});
+    await row('short').waitFor();
+    await toggle('code').waitFor();
+    assert.equal(await toggle('short').count(),0);
+    assert.equal(await row('short').locator('.reasoning-heading').innerText(),'思考摘要');
+    assert.match(await row('short').innerText(),/Checking session routes/);
+    assert.equal(await toggle('responsive').count(),0);
+    await toggle('truncated').click();
+    await row('truncated').getByText('首段，后面还有更多内容').waitFor();
+
+    await page.setViewportSize({width:390,height:844});
+    await toggle('responsive').waitFor();
+    assert.equal(await toggle('short').count(),0);
+    if(process.env.REASONING_PREVIEW_SCREENSHOT)await page.screenshot({path:process.env.REASONING_PREVIEW_SCREENSHOT});
+    const body=row('responsive').locator('.reasoning-body');
+    const previewHeight=await body.evaluate(node=>node.clientHeight);
+    await toggle('responsive').press('Enter');
+    assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'true');
+    assert.ok(await body.evaluate(node=>node.clientHeight)>previewHeight);
+    await toggle('responsive').press('Space');
+    assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'false');
+    assert.equal(await body.evaluate(node=>node.clientHeight),previewHeight);
+    await page.setViewportSize({width:1280,height:800});
+    await toggle('responsive').waitFor({state:'detached'});
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});

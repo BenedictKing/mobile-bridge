@@ -1,13 +1,96 @@
 package store
 
 import (
+	"bufio"
+	"bytes"
+	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/model"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
+
+// Limit cold-list work to the head of an untitled chat. Ordinary named chats
+// never open a rollout just to render the list.
+const rolloutTitleBudget = 4 << 20
+
+func (s *SessionStore) indexedRolloutTitle(id, indexedPath string) string {
+	// Do not walk the history tree for stale index rows during list discovery.
+	path, err := s.checkedRolloutPath(indexedPath)
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewReader(io.LimitReader(f, rolloutTitleBudget))
+	if _, replaced := replacementRolloutID(id, path); replaced {
+		header, err := r.ReadBytes('\n')
+		if err != nil {
+			return ""
+		}
+		prefix, err := s.restoreRolloutPrefix(id, path, header, rolloutTitleBudget)
+		if err != nil {
+			return ""
+		}
+		if title := firstRolloutTitle(bytes.NewReader(prefix)); title != "" {
+			return title
+		}
+	}
+	return firstRolloutTitle(r)
+}
+
+func firstRolloutTitle(r io.Reader) string {
+	scanner := bufio.NewScanner(io.LimitReader(r, rolloutTitleBudget))
+	scanner.Buffer(nil, rolloutTitleBudget)
+	for scanner.Scan() {
+		value, err := jsoncompat.Unmarshal(scanner.Bytes())
+		record := obj(value)
+		if err != nil || record == nil {
+			continue
+		}
+		payload := obj(record.MustGet("payload"))
+		if payload == nil {
+			continue
+		}
+		role, dialogue, _ := rolloutDialogue(record.MustGet("type"), payload)
+		if role == "user" && dialogue != nil {
+			if title := model.UserContentTitle(dialogue.MustGet("content")); !textutil.PlaceholderTitle(title) {
+				return title
+			}
+		}
+	}
+	return ""
+}
+
+func rolloutDialogue(recordType any, payload *jsoncompat.Object) (role string, dialogue *jsoncompat.Object, native bool) {
+	payloadType := payload.MustGet("type")
+	native = recordType == "event_msg" && payloadType == "item_completed"
+	if native {
+		if item := obj(payload.MustGet("item")); item != nil {
+			switch item.MustGet("type") {
+			case "UserMessage", "userMessage":
+				return "user", item, true
+			case "AgentMessage", "agentMessage":
+				return "assistant", item, true
+			}
+		}
+	} else if recordType == "response_item" && payloadType == "message" {
+		switch payload.MustGet("role") {
+		case "user":
+			return "user", payload, false
+		case "assistant":
+			return "assistant", payload, false
+		}
+	}
+	return "", nil, native
+}
 
 type rolloutMessage struct {
 	id, role, text string

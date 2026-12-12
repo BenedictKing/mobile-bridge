@@ -210,7 +210,11 @@ main{background:var(--page);overflow:hidden}
 .message a{color:var(--green);text-underline-offset:3px}
 .message pre,.activity pre{background:var(--code);border-color:var(--line);font-size:var(--code-size);border-radius:var(--r-sm)}
 .activity{margin:0;font-size:13px}
-.activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
+.activity summary,.reasoning-heading{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
+.activity.timeline-row:has(>.reasoning-heading){border-left:2px solid var(--control);padding-left:8px}
+.reasoning-toggle{display:block;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.reasoning-toggle::before{content:'';display:inline-block;border-block:.34em solid transparent;border-inline-start:.5em solid currentColor;margin-inline-end:.4em}
+.reasoning-toggle[aria-expanded=true]::before{transform:rotate(90deg)}
 .activity[data-kind=webSearch] summary{overflow-wrap:anywhere}
 .activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
@@ -517,7 +521,7 @@ main{background:var(--page);overflow:hidden}
   .markdown-body th,.markdown-body td{min-width:72px;padding:8px;font-size:12px}
   .message.user{margin-left:24px;padding:11px 14px}
   .message .who{font-size:12px}
-  .activity summary{min-height:40px;padding:9px 0}
+  .activity summary,.reasoning-heading{min-height:40px;padding:9px 0}
   /* 气泡左侧只剩 24px，图标改落在气泡下方的间距里，右对齐。 */
   .message.user>.message-actions{top:100%;bottom:auto;right:0;margin:2px 0 0}
   .message.user:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}

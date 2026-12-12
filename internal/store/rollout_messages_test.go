@@ -67,7 +67,7 @@ func TestRolloutMessageRepresentationsPairPerOccurrence(t *testing.T) {
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"only","content":[{"type":"Text","text":"new disk reply"}]}}}
 `
 	history := History("thread", jsoncompat.NewObject(), []byte(raw), nil)
-	data := string(jsoncompat.EncodeCompact(history))
+	data := string(jsoncompat.EncodeCompact(history.MustGet("turns")))
 	if strings.Count(data, "native first") != 1 || strings.Count(data, "repeat") != 2 || strings.Count(data, "new disk reply") != 1 {
 		t.Fatal(data)
 	}
