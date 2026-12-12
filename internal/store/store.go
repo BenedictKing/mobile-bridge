@@ -8,8 +8,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/model"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 func obj(value any) *jsoncompat.Object {
@@ -254,9 +257,9 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 	}
 	result := jsoncompat.NewObject()
 	result.Set("id", threadID)
-	title := meta.MustGet("name")
-	if !jsoncompat.Truthy(title) {
-		title = meta.MustGet("title")
+	title := any(DisplayTitle(meta))
+	if title == "" && meta.MustGet("title") == nil {
+		title = nil
 	}
 	result.Set("title", title)
 	result.Set("cwd", meta.MustGet("cwd"))
@@ -274,6 +277,26 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 		result.Set("latestTokenUsageInfo", usage)
 	}
 	return result
+}
+
+// DisplayTitle resolves the same indexed title for lists and saved history.
+func DisplayTitle(row *jsoncompat.Object) string {
+	name, _ := row.MustGet("name").(string)
+	name = strings.TrimSpace(textutil.CleanTitle(name))
+	if !textutil.PlaceholderTitle(name) {
+		return name
+	}
+	indexed, _ := row.MustGet("title").(string)
+	first, _ := row.MustGet("first_user_message").(string)
+	for _, text := range []string{indexed, first} {
+		if title := model.PromptTitle(text); !textutil.PlaceholderTitle(title) {
+			return title
+		}
+	}
+	if name != "" {
+		return name
+	}
+	return strings.TrimSpace(indexed)
 }
 
 func orDefault(container *jsoncompat.Object, key string) *jsoncompat.Array {

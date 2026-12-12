@@ -1045,7 +1045,7 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
   assert.match(html,/\/presentation\.css\?v=[^"]+/);
-  assert(html.includes('/timeline.js?v=20261211-shell-runs1'));
+  assert(html.includes('/timeline.js?v=20261212-background-tasks'));
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
   assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
   assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');

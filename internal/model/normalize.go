@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 	"github.com/google/uuid"
 )
 
@@ -37,7 +38,22 @@ func fieldsFor(method string) []string {
 // NormalizeState mirrors normalize_state: turns → ordered messages, stored
 // tool-call pairing, opening injection, and the view metadata header.
 func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object {
+	return normalizeState(state, connected, nil)
+}
+
+// NormalizeStateWithImagePersister stores inline images before they enter the
+// normalized view, keeping their encoded bytes out of persisted snapshots.
+func NormalizeStateWithImagePersister(state *jsoncompat.Object, connected bool, persist ImagePersister) *jsoncompat.Object {
+	return normalizeState(state, connected, persist)
+}
+
+func normalizeState(state *jsoncompat.Object, connected bool, persist ImagePersister) *jsoncompat.Object {
 	turns := OrderedTurns(state)
+	id := state.MustGet("id")
+	if !jsoncompat.Truthy(id) {
+		id = state.MustGet("sessionId")
+	}
+	sessionID, _ := id.(string)
 	// Desktop optimistic turns can outlive their userMessage replay (including
 	// inputs accepted into an already-running turn). Match submission identity,
 	// never text: two deliberate sends with identical content must stay visible.
@@ -102,7 +118,7 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 					messages.Items = append(messages.Items, NormalizeItem(item))
 				}
 			} else {
-				row := normalizeTurnItem(item, jsoncompat.PyStr(turn.MustGet("status")))
+				row := normalizeTurnItem(item, jsoncompat.PyStr(turn.MustGet("status")), sessionID, persist)
 				// Go-side display filter: harness-only injections (Codex
 				// environment_context, Kimi system-reminder) normalize to empty
 				// user rows. Drop them so they neither render a blank bubble
@@ -137,28 +153,31 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 			if replayed && len(messages.Items) == 0 && !jsoncompat.Truthy(turn.MustGet("turnId")) {
 				continue
 			}
-			if openingText := TextContent(opening); !replayed && openingText != "" {
-				turnID := turn.MustGet("turnId")
-				if !jsoncompat.Truthy(turnID) && jsoncompat.Truthy(requestID) {
-					turnID = requestID
-				} else if turnID == nil {
-					turnID = jsoncompat.Num(ordinal)
-				}
-				openingRow := jsoncompat.NewObject()
-				openingRow.Set("id", "opening-"+jsoncompat.PyStr(turnID))
-				openingRow.Set("role", "user")
-				openingRow.Set("kind", "userMessage")
-				openingRow.Set("text", openingText)
-				if jsoncompat.Truthy(requestID) {
-					openingRow.Set("requestId", jsoncompat.PyStr(requestID))
-				}
+			if !replayed {
 				openingItem := jsoncompat.NewObject()
 				openingItem.Set("type", "userMessage")
 				openingItem.Set("content", opening)
-				if attachments := NormalizeItem(openingItem).MustGet("attachments"); attachments != nil {
-					openingRow.Set("attachments", attachments)
+				openingRow := normalizeTurnItem(openingItem, "", sessionID, persist)
+				if openingRow.MustGet("text") != "" || openingRow.MustGet("attachments") != nil {
+					turnID := turn.MustGet("turnId")
+					if !jsoncompat.Truthy(turnID) && jsoncompat.Truthy(requestID) {
+						turnID = requestID
+					} else if turnID == nil {
+						turnID = jsoncompat.Num(ordinal)
+					}
+					opening := jsoncompat.NewObject()
+					opening.Set("id", "opening-"+jsoncompat.PyStr(turnID))
+					opening.Set("role", "user")
+					opening.Set("kind", "userMessage")
+					opening.Set("text", openingRow.MustGet("text"))
+					if jsoncompat.Truthy(requestID) {
+						opening.Set("requestId", jsoncompat.PyStr(requestID))
+					}
+					if attachments := openingRow.MustGet("attachments"); attachments != nil {
+						opening.Set("attachments", attachments)
+					}
+					messages.Items = append([]any{opening}, messages.Items...)
 				}
-				messages.Items = append([]any{openingRow}, messages.Items...)
 			}
 		}
 		turnRow := jsoncompat.NewObject()
@@ -204,10 +223,6 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 		}
 	}
 	view := jsoncompat.NewObject()
-	id := state.MustGet("id")
-	if !jsoncompat.Truthy(id) {
-		id = state.MustGet("sessionId")
-	}
 	view.Set("id", id)
 	title := state.MustGet("title")
 	if !jsoncompat.Truthy(title) {
@@ -263,6 +278,31 @@ func NormalizeState(state *jsoncompat.Object, connected bool) *jsoncompat.Object
 		view.Set("usage", usage)
 	}
 	return view
+}
+
+// ApplyConversationTitle fills a missing display title from the first visible prompt.
+func ApplyConversationTitle(view *jsoncompat.Object) {
+	title, _ := view.MustGet("title").(string)
+	title = strings.TrimSpace(textutil.CleanTitle(title))
+	if textutil.PlaceholderTitle(title) {
+		for _, turn := range orEmptyArray(view.MustGet("turns")).Items {
+			for _, value := range orEmptyArray(obj(turn).MustGet("messages")).Items {
+				message := obj(value)
+				if message.MustGet("role") != "user" {
+					continue
+				}
+				text, _ := message.MustGet("text").(string)
+				if fallback := PromptTitle(text); fallback != "" {
+					view.Set("title", fallback)
+					return
+				}
+			}
+		}
+	}
+	if title == "" {
+		title = "未命名聊天"
+	}
+	view.Set("title", title)
 }
 
 func nativeCompactionRecovery(threadID string, turns *jsoncompat.Array) *jsoncompat.Object {

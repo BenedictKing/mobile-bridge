@@ -45,6 +45,10 @@ var (
 	zcodeResetBaseURL = "https://zcode.z.ai/api/v1/coding-plan/reset"
 )
 
+var zcodeSignalProcess = func(process *os.Process, signal os.Signal) error {
+	return process.Signal(signal)
+}
+
 // The ZCode client sends app_version + platform with billing/balance; the
 // server routes plan versions on them and may answer empty plans otherwise.
 const (
@@ -1549,21 +1553,47 @@ func (m *Manager) importZcode(dir string) (imported []string, skipped []ImportSk
 // switch must stop it first. All three hooks are package variables so tests
 // can replace them.
 
-// zcodeDesktopRunning reports whether the ZCode desktop app is up. On darwin
-// pgrep cannot see the main process (zcode-switcher comment), so match the
-// ps ucomm column exactly; Helpers ("ZCode Helper…") and the CLI never match.
+// zcodeDesktopPids matches the app bundle's main and helper processes so a
+// forced manual switch cannot leave a helper holding the account-slot files.
+var zcodeDesktopPids = func() []int {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	out, err := exec.Command("ps", "-axo", "pid=,args=").Output()
+	if err != nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	patterns := []string{"/Applications/ZCode.app/", filepath.Join(home, "Applications", "ZCode.app") + "/"}
+	seen := map[int]bool{}
+	var pids []int
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.Contains(strings.Join(fields[1:], " "), "zcode-switcher") {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil || seen[pid] {
+			continue
+		}
+		args := strings.Join(fields[1:], " ")
+		for _, pattern := range patterns {
+			if pattern != "/" && strings.Contains(args, pattern) {
+				seen[pid] = true
+				pids = append(pids, pid)
+				break
+			}
+		}
+	}
+	return pids
+}
+
+// zcodeDesktopRunning reports whether the ZCode desktop app is up, including
+// app-bundle helpers that may retain its account-slot files.
 var zcodeDesktopRunning = func() bool {
 	switch runtime.GOOS {
 	case "darwin":
-		out, err := exec.Command("ps", "-axo", "ucomm=").Output()
-		if err != nil {
-			return false
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.TrimSpace(line) == "ZCode" {
-				return true
-			}
-		}
+		return len(zcodeDesktopPids()) > 0
 	case "windows":
 		out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq ZCode.exe", "/NH", "/FO", "CSV").Output()
 		if err == nil && strings.Contains(strings.ToLower(string(out)), `"zcode.exe"`) {
@@ -1574,23 +1604,22 @@ var zcodeDesktopRunning = func() bool {
 }
 
 // zcodeDesktopStop terminates the desktop app and waits until it is gone.
-var zcodeDesktopStop = func(wait time.Duration) bool {
+// force is used only after an explicit manual-switch confirmation and the
+// gateway's active-turn/pending-request gate; SIGTERM opens ZCode's own quit
+// dialog and leaves the account switch waiting behind it.
+var zcodeDesktopStop = func(wait time.Duration, force bool) bool {
 	if !zcodeDesktopRunning() {
 		return true
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		out, err := exec.Command("ps", "-axo", "pid=,ucomm=").Output()
-		if err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 2 && fields[1] == "ZCode" {
-					if pid, convErr := strconv.Atoi(fields[0]); convErr == nil {
-						if process, findErr := os.FindProcess(pid); findErr == nil {
-							_ = process.Signal(syscall.SIGTERM)
-						}
-					}
+		for _, pid := range zcodeDesktopPids() {
+			if process, err := os.FindProcess(pid); err == nil {
+				signal := syscall.SIGTERM
+				if force {
+					signal = syscall.SIGKILL
 				}
+				_ = zcodeSignalProcess(process, signal)
 			}
 		}
 	case "windows":

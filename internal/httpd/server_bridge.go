@@ -472,13 +472,13 @@ func (s *Server) savedCodexView(threadID string, history *jsoncompat.Object) *js
 }
 
 func (s *Server) codexHistoryView(id string, history *jsoncompat.Object) *jsoncompat.Object {
-	view := buildHistoryView(history)
+	view := buildHistoryView(history, s.CodexMediaDir)
 	turns, _ := history.MustGet("turns").(*jsoncompat.Array)
 	// Immediately after a writer handoff the rollout can still be empty.
 	// Keep the last known turns until the disk has its own history to show.
 	if s.Codex != nil && (turns == nil || len(turns.Items) == 0) {
 		if state, ok := s.Codex.View(id); ok && len(model.OrderedTurns(state).Items) != 0 {
-			view = model.NormalizeState(state, false)
+			view = normalizeCodexView(state, false, s.CodexMediaDir)
 			annotateViewChanges(view, model.OrderedTurns(state))
 		}
 	}
@@ -562,7 +562,7 @@ func (s *Server) liveViewForBridge(threadID string) (*jsoncompat.Object, bool) {
 	if state == nil {
 		return nil, false
 	}
-	view := model.NormalizeState(state, connected)
+	view := normalizeCodexView(state, connected, s.CodexMediaDir)
 	annotateViewChanges(view, model.OrderedTurns(state))
 	s.applyGoalOverlay(threadID, view)
 	s.codexSubagentView(threadID, view)

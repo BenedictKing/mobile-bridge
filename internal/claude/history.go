@@ -27,6 +27,7 @@ type historyReader struct {
 	mu         sync.Mutex
 	signatures map[string][2]int64
 	pending    map[string]bool
+	forks      map[string]forkedSkillWatches
 	mediaDir   string
 }
 
@@ -44,7 +45,7 @@ func TranscriptReader(root string, mediaDirs ...string) func(string) (*acpview.N
 // hit the unchanged-signature cache and report "未找到可读取的原生会话历史".
 func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 	reader := &historyReader{index: &transcriptIndex{root: root},
-		signatures: map[string][2]int64{}, pending: map[string]bool{}}
+		signatures: map[string][2]int64{}, pending: map[string]bool{}, forks: map[string]forkedSkillWatches{}}
 	if len(mediaDirs) > 0 {
 		reader.mediaDir = mediaDirs[0]
 	}
@@ -63,6 +64,7 @@ func (r *historyReader) Reset(sessionID string) {
 	r.mu.Lock()
 	delete(r.signatures, sessionID)
 	delete(r.pending, sessionID)
+	delete(r.forks, sessionID)
 	r.mu.Unlock()
 }
 
@@ -79,21 +81,24 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 	r.mu.Lock()
 	previous, seen := r.signatures[sessionID]
 	pending := r.pending[sessionID]
+	watches := r.forks[sessionID]
 	r.mu.Unlock()
 	stale := false
 	if seen && previous == signature {
-		if !pending || time.Since(info.ModTime()) < historyStaleAfter {
+		stale = pending && time.Since(info.ModTime()) >= historyStaleAfter
+		if !stale && !watches.changed() {
 			return nil, nil
 		}
-		stale = true
 	}
-	snapshot, _, err := readHistory(path, stale, r.mediaDir)
+	watches = make(forkedSkillWatches)
+	snapshot, _, err := projectHistory(path, stale, r.mediaDir, watches)
 	if err != nil || snapshot == nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	r.signatures[sessionID] = signature
 	r.pending[sessionID] = snapshot.LastTurnInProgress() || backgroundHistoryPending(snapshot)
+	r.forks[sessionID] = watches
 	r.mu.Unlock()
 	return snapshot, nil
 }
@@ -169,6 +174,10 @@ func (l *SessionLister) List() []*jsoncompat.Object {
 }
 
 func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnapshot, string, error) {
+	return projectHistory(path, stale, mediaDir, nil)
+}
+
+func projectHistory(path string, stale bool, mediaDir string, watches forkedSkillWatches) (*acpview.NativeSnapshot, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, "", nil
@@ -177,6 +186,7 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	builder := acpview.NewNativeBuilder(sessionID)
 	backgroundTasks := map[string]string{}
+	forks := map[string]forkedSkill{}
 	cwd := ""
 	compactSummary := ""
 	// contextUsed mirrors claude-agent-acp's gauge: the last main-thread
@@ -201,6 +211,18 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 			cwd = current
 		}
 		kind, _ := event.MustGet("type").(string)
+		if kind == "system" && event.MustGet("subtype") == "local_command" && builder.HasTurns() {
+			if skill, ok := parseForkedSkill(event); ok && forks[skill.ID].ID == "" {
+				builder.BeginBackgroundTask(skill.rowID(), "@"+skill.Name)
+				builder.End("end_turn")
+				forks[skill.ID] = skill
+			}
+			continue
+		}
+		if kind == "queue-operation" && event.MustGet("operation") == "enqueue" {
+			settleForkedSkill(builder, acpview.Text(event.MustGet("content")), forks)
+			continue
+		}
 		if kind == "summary" {
 			if title, _ := event.MustGet("summary").(string); title != "" {
 				builder.SetTitle(title)
@@ -242,6 +264,9 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 				originKind, _ = origin.MustGet("kind").(string)
 			}
 			if originKind == "task-notification" {
+				if settleForkedSkill(builder, acpview.Text(content), forks) {
+					continue
+				}
 				if applyBackgroundTaskNotification(builder, content, backgroundTasks) {
 					continue
 				}
@@ -268,6 +293,13 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 		return nil, "", err
 	}
 	flushCompaction()
+	if watches != nil {
+		for _, skill := range forks {
+			if !skill.settled {
+				skill.project(builder, path, watches)
+			}
+		}
+	}
 	if stale {
 		for _, toolID := range backgroundTasks {
 			builder.BackgroundTask(toolID, "outcome_unknown", "后台任务长时间没有新记录，结果待确认；未自动重试。")
@@ -289,7 +321,7 @@ func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
 		}
 		for _, value := range messages.Items {
 			message, _ := value.(*jsoncompat.Object)
-			if message != nil && message.MustGet("backgroundTask") == true && message.MustGet("status") == "inProgress" {
+			if message != nil && message.MustGet("kind") == "toolCall" && message.MustGet("backgroundTask") == true && message.MustGet("status") == "inProgress" {
 				return true
 			}
 		}

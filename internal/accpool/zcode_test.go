@@ -15,9 +15,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -420,6 +423,89 @@ func TestZcodeSwitchSuccess(t *testing.T) {
 	}
 }
 
+func TestZcodeManualSwitchForceStopsDesktopAfterBusyGate(t *testing.T) {
+	m, _, targets := setupZcodeFixture(t)
+	restoreRunning, restoreStop, restoreRelaunch := zcodeDesktopRunning, zcodeDesktopStop, zcodeDesktopRelaunch
+	zcodeDesktopRunning = func() bool { return true }
+	forceRequested := false
+	zcodeDesktopStop = func(wait time.Duration, force bool) bool {
+		if wait != 8*time.Second {
+			t.Errorf("desktop stop timeout=%v", wait)
+		}
+		forceRequested = force
+		return true
+	}
+	zcodeDesktopRelaunch = func() {}
+	t.Cleanup(func() {
+		zcodeDesktopRunning, zcodeDesktopStop, zcodeDesktopRelaunch = restoreRunning, restoreStop, restoreRelaunch
+	})
+	if err := m.Switch(context.Background(), "zcode", targets[1].ID, "manual", &fakeSM{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !forceRequested {
+		t.Fatal("manual switch must force quit after the explicit UI confirmation")
+	}
+}
+
+func TestZcodeBusyManualSwitchDoesNotStopDesktop(t *testing.T) {
+	m, _, targets := setupZcodeFixture(t)
+	restoreRunning, restoreStop := zcodeDesktopRunning, zcodeDesktopStop
+	zcodeDesktopRunning = func() bool { return true }
+	stopCalls := 0
+	zcodeDesktopStop = func(time.Duration, bool) bool { stopCalls++; return true }
+	t.Cleanup(func() { zcodeDesktopRunning, zcodeDesktopStop = restoreRunning, restoreStop })
+	err := m.Switch(context.Background(), "zcode", targets[1].ID, "manual", &fakeSM{busy: []string{"回合进行中"}}, nil)
+	var busy *BusyError
+	if !errors.As(err, &busy) || stopCalls != 0 || m.activeID("zcode") != targets[0].ID {
+		t.Fatalf("busy switch err=%v stopCalls=%d", err, stopCalls)
+	}
+}
+
+func TestZcodeDesktopForceStopKillsMainAndHelpers(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("ZCode desktop process termination is macOS-only")
+	}
+	restorePIDs, restoreSignal := zcodeDesktopPids, zcodeSignalProcess
+	live := map[int]bool{101: true, 102: true}
+	var killed []int
+	zcodeDesktopPids = func() []int {
+		var pids []int
+		for pid := range live {
+			pids = append(pids, pid)
+		}
+		return pids
+	}
+	zcodeSignalProcess = func(process *os.Process, signal os.Signal) error {
+		if signal != syscall.SIGKILL {
+			t.Errorf("force quit signal=%v, want SIGKILL", signal)
+		}
+		killed = append(killed, process.Pid)
+		delete(live, process.Pid)
+		return nil
+	}
+	t.Cleanup(func() { zcodeDesktopPids, zcodeSignalProcess = restorePIDs, restoreSignal })
+	if !zcodeDesktopStop(time.Second, true) {
+		t.Fatal("desktop bundle did not stop")
+	}
+	slices.Sort(killed)
+	if !slices.Equal(killed, []int{101, 102}) {
+		t.Fatalf("terminated PIDs=%v", killed)
+	}
+}
+
+func TestZcodeAutomaticSwitchLeavesRunningDesktopUntouched(t *testing.T) {
+	m, _, targets := setupZcodeFixture(t)
+	restoreRunning, restoreStop := zcodeDesktopRunning, zcodeDesktopStop
+	zcodeDesktopRunning = func() bool { return true }
+	stopCalls := 0
+	zcodeDesktopStop = func(time.Duration, bool) bool { stopCalls++; return true }
+	t.Cleanup(func() { zcodeDesktopRunning, zcodeDesktopStop = restoreRunning, restoreStop })
+	err := m.Switch(context.Background(), "zcode", targets[1].ID, "auto-quota", &fakeSM{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "自动切换已暂停") || stopCalls != 0 || m.activeID("zcode") != targets[0].ID {
+		t.Fatalf("automatic switch err=%v stopCalls=%d", err, stopCalls)
+	}
+}
+
 func TestZcodeSwitchRollbackOnReattachFailure(t *testing.T) {
 	m, home, targets := setupZcodeFixture(t)
 	sessions := &fakeSM{live: map[string]string{"sess-1": "/tmp"}, failOn: map[string]bool{"sess-1": true}}
@@ -544,7 +630,7 @@ func TestZcodeSwitchReadsOutgoingSlotAfterDesktopStop(t *testing.T) {
 	latest := zcodeSlotWithJWT(t, "za", 300)
 	restoreRunning, restoreStop, restoreRelaunch := zcodeDesktopRunning, zcodeDesktopStop, zcodeDesktopRelaunch
 	zcodeDesktopRunning = func() bool { return true }
-	zcodeDesktopStop = func(time.Duration) bool {
+	zcodeDesktopStop = func(time.Duration, bool) bool {
 		writeZcodeSlotFiles(t, home, &latest)
 		return true
 	}
@@ -609,7 +695,7 @@ func TestZcodeSwitchValidationFailureLeavesCurrentAccount(t *testing.T) {
 	restoreRunning, restoreStop := zcodeDesktopRunning, zcodeDesktopStop
 	zcodeDesktopRunning = func() bool { return true }
 	stopped := false
-	zcodeDesktopStop = func(time.Duration) bool { stopped = true; return true }
+	zcodeDesktopStop = func(time.Duration, bool) bool { stopped = true; return true }
 	t.Cleanup(func() {
 		zcodeValidateLogin = restoreValidation
 		zcodeDesktopRunning, zcodeDesktopStop = restoreRunning, restoreStop

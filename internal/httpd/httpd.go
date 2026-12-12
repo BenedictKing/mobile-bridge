@@ -121,6 +121,7 @@ type Server struct {
 	PublicByDirect  map[string]string
 	directGrants    *directGrantStore
 	Uploads         *uploads.Manager
+	CodexMediaDir   string
 	ACP             *acpruntime.Manager
 	ACPAgents       map[string]*acpruntime.Manager
 	NotificationDir string

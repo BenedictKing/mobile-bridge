@@ -269,6 +269,15 @@ func CleanTitle(title string) string {
 	return title
 }
 
+// PlaceholderTitle reports whether a client has yet to give the chat a title.
+func PlaceholderTitle(title string) bool {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "", "新聊天", "new chat", "未命名聊天", "untitled chat":
+		return true
+	}
+	return false
+}
+
 // TitleFromText turns conversation content into a compact display title.
 func TitleFromText(text string) string {
 	title := strings.Join(strings.Fields(titleBody(text)), " ")

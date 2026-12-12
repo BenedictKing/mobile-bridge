@@ -267,6 +267,22 @@ test('confirmations and the re-login box name a renamed account by remark and or
   assert.equal(find(panel.root,node=>node.tag==='h3'&&node.className==='')[0].textContent,'重新登录 · 备用号（账号-21451766）');
 });
 
+test('ZCode switch asks to finish desktop tasks before force-quitting the app',async()=>{
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new FakeNode(tag)};
+  const prompts=[];
+  globalThis.window={confirm:message=>{prompts.push(message);return true;}};
+  const {panel,calls}=fixture('zcode');
+  await panel.switchTo({id:'z-target',name:'备用账号'});
+  assert.ok(prompts[0].startsWith('确认已结束 ZCode 桌面端所有任务（包括未在网关打开的会话）？'));
+  assert.ok(prompts[0].includes('切换会强制退出并重启桌面端'));
+  assert.deepEqual(calls,[{action:'switch',payload:{id:'z-target',confirmed:true}}]);
+  const {panel:kimi}=fixture('kimi');
+  prompts.length=0;
+  kimi.switchTo({id:'k-target',name:'Kimi账号'});
+  assert.ok(prompts[0].startsWith('确认切换账号？有回合进行中时无法切换'));
+});
+
 test('the ⋯ menu opens an inline remark editor and saving posts the remark action',async()=>{
   const {panel,root,calls}=remarkFixture();
   const notices=[];

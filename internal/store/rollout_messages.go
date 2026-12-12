@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/model"
 )
 
 type rolloutMessage struct {
@@ -34,28 +35,6 @@ func sameRolloutImage(a, b rolloutImage) bool {
 	return true
 }
 
-// Codex wraps the model's image part in separate text parts. Remove only
-// a complete wrapper adjacent to an actual image when computing the match.
-func rolloutImageEnvelope(parts []any) (path string, ok bool) {
-	if len(parts) < 3 {
-		return "", false
-	}
-	open, image, close := obj(parts[0]), obj(parts[1]), obj(parts[2])
-	if open == nil || image == nil || close == nil || open.MustGet("type") != "input_text" ||
-		image.MustGet("type") != "input_image" || close.MustGet("type") != "input_text" || close.MustGet("text") != "</image>" {
-		return "", false
-	}
-	tag, _ := open.MustGet("text").(string)
-	if tag == "<image>" {
-		return "", true
-	}
-	if !strings.HasPrefix(tag, "<image name=") || !strings.HasSuffix(tag, ">") {
-		return "", false
-	}
-	_, path, _ = strings.Cut(tag, ` path="`)
-	return strings.TrimSuffix(path, `">`), true
-}
-
 func rolloutMessageContent(role string, payload *jsoncompat.Object) (string, []rolloutImage) {
 	var texts []string
 	var images []rolloutImage
@@ -67,7 +46,7 @@ func rolloutMessageContent(role string, payload *jsoncompat.Object) (string, []r
 		}
 		if role == "user" {
 			path := ""
-			if wrappedPath, ok := rolloutImageEnvelope(parts[i:]); ok {
+			if wrappedPath, ok := model.CodexImageEnvelope(parts[i:]); ok {
 				path, part = wrappedPath, obj(parts[i+1])
 				i += 2
 			}

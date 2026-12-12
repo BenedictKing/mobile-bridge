@@ -106,7 +106,10 @@ class PoolPanel {
   }
   async switchTo(row){
     const t=BridgeI18n.t;
-    if(!window.confirm(t('确认切换账号？有回合进行中时无法切换；可写会话将以新账号重连，只读历史保持可读。')+'\n'+this.accountRef(row)))return;
+    const confirmation=this.kind==='zcode'
+      ?'确认已结束 ZCode 桌面端所有任务（包括未在网关打开的会话）？切换会强制退出并重启桌面端；网关检测到运行回合或待答请求时会拒绝切换。'
+      :'确认切换账号？有回合进行中时无法切换；可写会话将以新账号重连，只读历史保持可读。';
+    if(!window.confirm(t(confirmation)+'\n'+this.accountRef(row)))return;
     await this.perform('switch',{id:row.id,confirmed:true});
   }
   removeAccount(row){

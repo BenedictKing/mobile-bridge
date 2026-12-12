@@ -215,10 +215,7 @@ func groupIdentity(projects *localProjects, sessionID, cwd string, byAssignment 
 // codexListTitle uses the saved display name before the first-message title,
 // matching Codex history and desktop thread snapshots.
 func codexListTitle(row *jsoncompat.Object) string {
-	if name := strings.TrimSpace(stringField(row, "name")); name != "" {
-		return name
-	}
-	return stringField(row, "title")
+	return store.DisplayTitle(row)
 }
 
 // decorateCodexRow mirrors AppHosts.decorate for the local codex host:
@@ -227,6 +224,7 @@ func codexListTitle(row *jsoncompat.Object) string {
 // 分组与其他 Agent 合并到同一组。
 func decorateCodexRow(projects *localProjects, row *jsoncompat.Object) {
 	row.Set("title", codexListTitle(row))
+	row.Delete("first_user_message")
 	cwd, _ := row.MustGet("cwd").(string)
 	id, _ := row.MustGet("id").(string)
 	key, name, groupCwd := groupIdentity(projects, id, cwd, true)

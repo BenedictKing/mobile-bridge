@@ -635,7 +635,8 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 			return
 		}
 		current, _ := rows[index].MustGet("title").(string)
-		if textutil.CleanTitle(current) == current {
+		if textutil.CleanTitle(current) == current &&
+			(!textutil.PlaceholderTitle(current) || textutil.PlaceholderTitle(title)) {
 			return
 		}
 		replacement, _ := jsoncompat.Clone(rows[index]).(*jsoncompat.Object)
@@ -650,6 +651,11 @@ func (m *Manager) MergePending(rows []*jsoncompat.Object) []*jsoncompat.Object {
 		}
 		session.mu.Lock()
 		title, creating := session.Title, session.creating
+		if session.View != nil && textutil.PlaceholderTitle(title) {
+			if candidate := session.View.DisplayTitle(); candidate != "" {
+				title = candidate
+			}
+		}
 		session.mu.Unlock()
 		if creating {
 			continue

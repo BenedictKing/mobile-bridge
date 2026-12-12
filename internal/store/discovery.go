@@ -180,7 +180,7 @@ func listPlan(columns map[string]bool, query string, limit, offset int, archived
 	if limit < 0 || offset < 0 {
 		return nil, "", nil, errors.New("分页参数无效")
 	}
-	available := []string{"id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "archived", "is_pinned"}
+	available := []string{"id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "archived", "is_pinned", "first_user_message"}
 	fields := []string{}
 	for _, field := range available {
 		if columns[field] {
@@ -215,7 +215,7 @@ func listPlan(columns map[string]bool, query string, limit, offset int, archived
 	}
 	if query != "" {
 		search := []string{}
-		for _, field := range []string{"name", "title", "cwd"} {
+		for _, field := range []string{"name", "title", "cwd", "first_user_message"} {
 			if columns[field] {
 				search = append(search, field+" LIKE ?")
 				args = append(args, "%"+query+"%")

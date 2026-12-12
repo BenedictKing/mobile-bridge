@@ -268,7 +268,7 @@ const subagentSummary=text=>subagentMarkdown(text)
 const rowLabel=(row,text=row.text)=>{
   const notice=taskNotice(row,text),shell=shellResult(row,text);
   if(notice)return timelineText(notice.scheduled?'定时触发':'后台任务通知')+(notice.title?' · '+notice.title:'');
-  if(row.backgroundTask)return timelineText('后台任务')+' · '+timelineText(({inProgress:'进行中',completed:'已完成',failed:'失败',outcome_unknown:'结果待确认'})[row.status]||'状态待同步');
+  if(row.backgroundTask)return timelineText('后台任务')+' · '+timelineText(({inProgress:'进行中',completed:'已完成',failed:'失败',cancelled:'已取消',outcome_unknown:'结果待确认'})[row.status]||'状态待同步');
   if(shell)return timelineText('执行命令')+' · ! '+toolLabel(shell.command);
   if(row.role!=='activity')return row.role==='user'?timelineText('你'):timelineText('执行错误');
   if(maintenanceRow(row))return row.text;

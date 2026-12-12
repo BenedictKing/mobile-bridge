@@ -4,7 +4,9 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/model"
 	"github.com/BenedictKing/mobile-bridge/internal/store"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 func cliArray(value any) *jsoncompat.Array { list, _ := value.(*jsoncompat.Array); return list }
@@ -37,11 +39,14 @@ func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected 
 	for _, key := range []string{"id", "cwd", "modelProvider"} {
 		state.Set(key, thread.MustGet(key))
 	}
-	title := thread.MustGet("name")
-	if title == nil || title == "" {
-		title = thread.MustGet("preview")
+	title, _ := thread.MustGet("name").(string)
+	if textutil.PlaceholderTitle(title) {
+		preview, _ := thread.MustGet("preview").(string)
+		if fallback := model.PromptTitle(preview); fallback != "" {
+			title = fallback
+		}
 	}
-	if title != nil && title != "" {
+	if title != "" {
 		state.Set("title", title)
 	}
 	state.Set("threadRuntimeStatus", thread.MustGet("status"))

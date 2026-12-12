@@ -143,6 +143,9 @@ func valueEqual(a, b any) bool {
 func conversationTitle(turns []*jsoncompat.Object) string {
 	for _, turn := range turns {
 		list, _ := turn.MustGet("messages").(*jsoncompat.Array)
+		if list == nil {
+			continue
+		}
 		for _, item := range list.Items {
 			message, _ := item.(*jsoncompat.Object)
 			if message == nil || message.MustGet("role") != "user" {
@@ -159,11 +162,8 @@ func conversationTitle(turns []*jsoncompat.Object) string {
 
 // Snapshot mirrors AcpSessionView.snapshot.
 func (v *View) Snapshot() *jsoncompat.Object {
-	title := v.Title
-	if !jsoncompat.Truthy(title) {
-		title = conversationTitle(v.Turns)
-	}
-	if !jsoncompat.Truthy(title) {
+	title := v.DisplayTitle()
+	if title == "" {
 		title = "未命名聊天"
 	}
 	turns := &jsoncompat.Array{}
@@ -193,6 +193,17 @@ func (v *View) Snapshot() *jsoncompat.Object {
 		snapshot.Set("usage", jsoncompat.Clone(v.Usage))
 	}
 	return snapshot
+}
+
+func (v *View) DisplayTitle() string {
+	title, _ := v.Title.(string)
+	title = strings.TrimSpace(textutil.CleanTitle(title))
+	if textutil.PlaceholderTitle(title) {
+		if fallback := conversationTitle(v.Turns); fallback != "" {
+			return fallback
+		}
+	}
+	return title
 }
 
 // BeginTurn mirrors begin_turn.

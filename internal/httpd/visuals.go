@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/BenedictKing/mobile-bridge/internal/agentmedia"
 	"github.com/BenedictKing/mobile-bridge/internal/artifacts"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/model"
@@ -284,12 +285,12 @@ func (s *Server) bestEffortView(threadID string) *jsoncompat.Object {
 	}
 	if s.Codex != nil {
 		if state, _, _, _ := s.Codex.Snapshot(threadID); state != nil {
-			return model.NormalizeState(state, true)
+			return normalizeCodexView(state, true, s.CodexMediaDir)
 		}
 	}
 	if s.Store != nil {
 		if history, err := s.Store.HistoryFor(threadID, nil); err == nil {
-			return buildHistoryView(history)
+			return buildHistoryView(history, s.CodexMediaDir)
 		}
 	}
 	return nil
@@ -297,7 +298,7 @@ func (s *Server) bestEffortView(threadID string) *jsoncompat.Object {
 
 // buildHistoryView shapes saved codex history into the normalized view the
 // timeline and artifact collectors consume.
-func buildHistoryView(history *jsoncompat.Object) *jsoncompat.Object {
+func buildHistoryView(history *jsoncompat.Object, mediaDirs ...string) *jsoncompat.Object {
 	state := jsoncompat.NewObject()
 	for _, key := range []string{"id", "title", "cwd", "latestModel", "modelProvider", "turns", "latestTokenUsageInfo"} {
 		if value, ok := history.Get(key); ok {
@@ -312,7 +313,7 @@ func buildHistoryView(history *jsoncompat.Object) *jsoncompat.Object {
 		sequence = value
 	}
 	state.Set("sequence", sequence)
-	view := model.NormalizeState(state, false)
+	view := normalizeCodexView(state, false, mediaDirs...)
 	if codexThreadActive(state) {
 		view.Set("recordedTurnOpen", true)
 	}
@@ -322,6 +323,19 @@ func buildHistoryView(history *jsoncompat.Object) *jsoncompat.Object {
 	// structured rows.
 	annotateViewChanges(view, model.OrderedTurns(state))
 	view.Set("sequence", sequence)
+	return view
+}
+
+func normalizeCodexView(state *jsoncompat.Object, connected bool, mediaDirs ...string) *jsoncompat.Object {
+	var mediaDir string
+	if len(mediaDirs) > 0 {
+		mediaDir = mediaDirs[0]
+	}
+	persist := func(image *jsoncompat.Object, sessionID string) {
+		agentmedia.PersistImages(image, mediaDir, sessionID)
+	}
+	view := model.NormalizeStateWithImagePersister(state, connected, persist)
+	model.ApplyConversationTitle(view)
 	return view
 }
 

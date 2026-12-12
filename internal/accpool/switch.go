@@ -355,11 +355,17 @@ func (m *Manager) switchZcode(ctx context.Context, targetID, trigger string, ses
 		}
 	}
 
-	// The desktop app holds and rewrites the slot files; switching underneath
-	// it is unreliable (zcode-switcher forces the same stop).
+	// Automatic failover has no user confirmation for interrupting desktop-only
+	// work. Manual switching confirms that work first and may force-quit the GUI
+	// to avoid blocking on its own quit-confirmation dialog.
 	desktopWasRunning := zcodeDesktopRunning()
-	if desktopWasRunning && !zcodeDesktopStop(8*time.Second) {
-		return fail(errors.New("关闭 ZCode 桌面端超时，已取消切换（避免登录态损坏）"))
+	if desktopWasRunning {
+		if trigger != "manual" {
+			return fail(errors.New("ZCode 桌面端仍在运行，自动切换已暂停以避免中断桌面会话；请结束桌面任务后手动切换"))
+		}
+		if !zcodeDesktopStop(8*time.Second, true) {
+			return fail(errors.New("关闭 ZCode 桌面端失败，已取消切换"))
+		}
 	}
 
 	// Re-read after shutdown so the outgoing snapshot includes the final write.

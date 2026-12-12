@@ -161,11 +161,18 @@ func (b *NativeBuilder) BackgroundTask(id, status, summary string) {
 	b.view.OnUpdate(update)
 }
 
+// BeginBackgroundTask adds a task launched by the native client outside a tool call.
+func (b *NativeBuilder) BeginBackgroundTask(id, summary string) {
+	row := b.Activity("backgroundTask", "后台任务", "inProgress", summary)
+	b.view.toolIndex[id] = row
+	b.BackgroundTask(id, "in_progress", summary)
+}
+
 // Activity appends a settled, non-tool activity row (context compaction, local
 // command output) to the current turn without changing whether a reply is due.
-func (b *NativeBuilder) Activity(kind, title, status, text string) {
+func (b *NativeBuilder) Activity(kind, title, status, text string) *jsoncompat.Object {
 	if text == "" {
-		return
+		return nil
 	}
 	turn := b.view.currentTurn()
 	if turn == nil {
@@ -180,6 +187,7 @@ func (b *NativeBuilder) Activity(kind, title, status, text string) {
 	message.Set("text", text)
 	messages(turn).Items = append(messages(turn).Items, message)
 	b.hasTurn = true
+	return message
 }
 
 func (b *NativeBuilder) SetModel(model string) {

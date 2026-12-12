@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|message-action|rename|migrate|delete|input|read))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|input|read))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -737,6 +737,18 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		if strings.HasSuffix(path, "/preview") || strings.HasSuffix(path, "/thumb") {
 			// Preview/thumb routes are handled below by their fixed path parser.
 		}
+	}
+	if action == "desktop-images" {
+		if write {
+			h.fail(http.StatusMethodNotAllowed, errorBody("桌面图片只允许读取"))
+			return true
+		}
+		if match := desktopImageRoute.FindStringSubmatch(path); match == nil || match[1] != threadID {
+			h.fail(http.StatusNotFound, errorBody("桌面图片不存在或已不可用"))
+			return true
+		}
+		h.serveDesktopImage(threadID, desktopImageRoute.FindStringSubmatch(path)[2])
+		return true
 	}
 	if !write && action == "" {
 		view, _ := h.server.View(threadID).(*jsoncompat.Object)
@@ -1495,7 +1507,7 @@ func (h *handler) historicalTimeline(threadID, action string, query map[string][
 	if err != nil {
 		return nil, err
 	}
-	view := buildHistoryView(history)
+	view := buildHistoryView(history, h.server.CodexMediaDir)
 	h.server.applyGoalOverlay(threadID, view)
 	view.Set("host", "local")
 	view.Set("hostLabel", "此电脑")

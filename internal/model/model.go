@@ -145,6 +145,21 @@ func UserDisplayText(text string) string {
 	return request
 }
 
+// PromptTitle derives a title from the user's request with display envelopes removed.
+func PromptTitle(text string) string {
+	text = UserDisplayText(text)
+	if len(fileReferencePaths(text)) != 0 || strings.HasPrefix(strings.TrimSpace(text), filesMarker) {
+		return ""
+	}
+	for _, tag := range []string{"codex_internal_context", "turn_aborted"} {
+		clean := strings.TrimSpace(text)
+		if strings.HasPrefix(clean, "<"+tag+">") && strings.HasSuffix(clean, "</"+tag+">") {
+			return ""
+		}
+	}
+	return textutil.TitleFromText(text)
+}
+
 // fileReferencePaths recognizes the standalone input part the gateway's
 // desktop-queue path prepends (codex addAppServerFileReferences): the marker
 // line followed only by "- <path>" lines. Anything else returns nil so real
@@ -412,7 +427,7 @@ func pyBaseName(path string) string {
 
 // NormalizeItem mirrors normalize_item: one desktop item to one row.
 func NormalizeItem(item *jsoncompat.Object) *jsoncompat.Object {
-	return normalizeTurnItem(item, "")
+	return normalizeTurnItem(item, "", "", nil)
 }
 
 func toolOutputText(item *jsoncompat.Object) string {
@@ -423,7 +438,7 @@ func toolOutputText(item *jsoncompat.Object) string {
 	return string(jsoncompat.EncodePythonDefault(value))
 }
 
-func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.Object {
+func normalizeTurnItem(item *jsoncompat.Object, turnStatus, sessionID string, persist ImagePersister) *jsoncompat.Object {
 	kindValue := any("unknown")
 	if value, ok := item.Get("type"); ok {
 		kindValue = value
@@ -434,6 +449,7 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 	row.Set("kind", kindValue)
 	row.Set("status", item.MustGet("status"))
 	var fileReferences []any
+	attachmentContent := item.MustGet("content")
 	switch kind {
 	case "userMessage", "steeringUserMessage":
 		if kind == "steeringUserMessage" {
@@ -448,6 +464,8 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 		row.Set("requestId", jsoncompat.PyStr(RequestID(item)))
 		var content any
 		content, fileReferences = splitFileReferences(getDefault(item, "content", &jsoncompat.Array{}))
+		content = normalizeUserImages(content, sessionID, persist)
+		attachmentContent = content
 		text := UserDisplayText(TextContent(content))
 		if replies := QuestionReplies(text); len(replies) > 0 {
 			parts := []string{}
@@ -627,7 +645,7 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus string) *jsoncompat.O
 	}
 	// Preserve non-text attachment descriptors from content (after steering merge).
 	attachments := &jsoncompat.Array{}
-	if contentList := arr(item.MustGet("content")); contentList != nil {
+	if contentList := arr(attachmentContent); contentList != nil {
 		for _, partValue := range contentList.Items {
 			part := obj(partValue)
 			if part == nil {

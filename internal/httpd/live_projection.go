@@ -189,7 +189,7 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 			return nil, "", false
 		}
 		sequence = revision
-		view = model.NormalizeState(state, connected)
+		view = normalizeCodexView(state, connected, s.CodexMediaDir)
 		annotateViewChanges(view, model.OrderedTurns(state))
 		view.Set("connectionError", connectionError)
 	}

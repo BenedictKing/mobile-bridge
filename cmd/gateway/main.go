@@ -585,6 +585,7 @@ func runGateway(args []string) {
 		}
 	}
 	server.Uploads = uploads.New(dataDir)
+	server.CodexMediaDir = filepath.Join(dataDir, "agent-media")
 	server.NotificationDir = dataDir
 	server.Jev = jev.New(filepath.Join(dataDir, "jev.json"))
 	if goalStore, goalErr := acpgoal.Open(filepath.Join(dataDir, "acp-goals.json")); goalErr != nil {

@@ -177,6 +177,7 @@ func (a *appHosts) decorateRemoteRow(host remoteHost, row *jsoncompat.Object) {
 		name = "未归类"
 	}
 	row.Set("title", codexListTitle(row))
+	row.Delete("first_user_message")
 	row.Set("host", host.ID)
 	row.Set("hostLabel", host.Label)
 	row.Set("agent", "codex")
