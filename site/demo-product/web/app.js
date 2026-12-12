@@ -526,8 +526,11 @@ $('new-chat-remove').onclick=async()=>{
   }catch(error){toast(error.message);}
   finally{button.disabled=false;}
 };
-// New Codex chats default to the desktop App; the gateway CLI is an explicit choice.
-function updateNewChatDesc(){const kind=(newChatAgents.length>1?$('new-chat-agent').value:newChatAgents[0]?.kind)||'codex',runtimeRow=$('new-chat-execution-row');if(runtimeRow)runtimeRow.hidden=!newChatCLISupported||kind!=='codex';$('new-chat-desc').textContent=t(kind==='codex'?'选择项目创建空聊天，默认在 Codex App 中打开；也可选择网关 CLI。发送消息后开始任务。':'选择已保存项目或输入自定义目录来创建空聊天，之后可在手机发送消息。网关会直接启动该 Agent 的会话。');}
+function updateNewChatDesc(){
+  const kind=(newChatAgents.length>1?$('new-chat-agent').value:newChatAgents[0]?.kind)||'codex',runtimeRow=$('new-chat-execution-row');
+  if(runtimeRow)runtimeRow.hidden=!newChatCLISupported||kind!=='codex';
+  $('new-chat-desc').textContent=t(kind!=='codex'?'选择已保存项目或输入自定义目录来创建空聊天，之后可在手机发送消息。网关会直接启动该 Agent 的会话。':newChatCLISupported?'默认由网关 Codex CLI 执行；也可选择在桌面 Codex App 中打开。发送消息后开始任务。':'创建空聊天后会在桌面 Codex App 中打开。发送消息后开始任务。');
+}
 $('new-chat-title').value=t('新聊天');
 $('new-chat-title').oninput=()=>{$('new-chat-title').dataset.edited='true';};
 $('new-chat').onclick=()=>openNewChat();
@@ -546,7 +549,7 @@ async function openNewChat(preferred){
     const multi=newChatAgents.length>1;
     $('new-chat-agent-row').hidden=!multi;
     const executionRow=$('new-chat-execution-row');if(executionRow)executionRow.hidden=!newChatCLISupported||!(newChatAgents.length===0||newChatAgents.some(a=>a.kind==='codex'));
-    if($('new-chat-execution'))$('new-chat-execution').value='desktop';
+    if($('new-chat-execution'))$('new-chat-execution').value=newChatCLISupported?'cli':'desktop';
     const agentSelect=$('new-chat-agent');agentSelect.replaceChildren();
     if(multi)for(const agent of newChatAgents)agentSelect.append(new Option(agent.label,agent.kind));
     // 多 Agent 时项目按目录去重：同目录跨 Agent 只显示一条，Agent 由上级选择器表达。
@@ -632,7 +635,7 @@ $('new-chat-form').onsubmit=async event=>{
   let attempt;
   try{attempt=JSON.parse(sessionStorage.getItem('new-chat-attempt')||'null');}catch{}
   // 旧版请求没有执行方字段。重试默认选项时保留原请求，让网关返回已有的聊天。
-  const executionMatches=(attempt?.execution??null)===execution||(!attempt?.execution&&execution==='desktop');
+  const executionMatches=(attempt?.execution??null)===execution||(!attempt?.execution&&execution==='cli');
   if(!attempt||attempt.project!==project||(attempt.cwd||'')!==cwd||attempt.title!==title||(attempt.agent??null)!==agent||!executionMatches||JSON.stringify(attempt.worktree||null)!==JSON.stringify(worktree))attempt={id:uuid(),project,title,...(custom?{cwd}:{}),...(agent?{agent}:{}),...(execution?{execution}:{}),...(worktree?{worktree}:{})};
   sessionStorage.setItem('new-chat-attempt',JSON.stringify(attempt));
   creatingChat=true;setLanguageBusy();$('new-chat-error').textContent='';$('new-chat-submit').textContent=t('正在创建…');
@@ -2433,7 +2436,7 @@ function syncModelSave(){
 function renderEfforts(){
   const id=$('model-select').value,model=catalogData.models?.find(m=>m.id===id);
   const custom=id==='__custom__';$('custom-model-label').hidden=!custom;$('custom-model').required=custom;
-  const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','ultra','persistent']:['none','minimal','low','medium','high','xhigh','max','ultra'];
+  const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','max','ultra','persistent']:['none','minimal','low','medium','high','xhigh','max','ultra'];
   const effort=state?.effort||catalogResults.models?.currentEffort;
   $('effort-select').replaceChildren(...options.map(value=>new Option(value,value)));
   $('effort-select').value=[effort,model?.defaultEffort,'medium'].find(value=>options.includes(value))||options[0];

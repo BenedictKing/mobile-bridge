@@ -74,9 +74,23 @@ test('persistent is a Codex effort, respecting explicit model capabilities',asyn
   const {$,submit,requests}=loadPicker({catalog:{models:[{id:'limited',efforts:['high']},{id:'capable',efforts:['high','persistent']}]}});
   await $('model-button').onclick();
   const hasPersistent=()=>$('effort-select').choices.some(item=>item.value==='persistent');
+  const hasMax=()=>$('effort-select').choices.some(item=>item.value==='max');
   assert.equal(hasPersistent(),true);
+  assert.equal(hasMax(),true);
   $('model-select').value='limited';$('model-select').onchange();assert.equal(hasPersistent(),false);
+  assert.equal(hasMax(),false);
   $('model-select').value='capable';$('model-select').onchange();assert.equal(hasPersistent(),true);
+  assert.equal(hasMax(),false);
   $('effort-select').value='persistent';await submit();
   assert.deepEqual(requests[0].body,{model:'capable',effort:'persistent'});
+});
+
+test('gpt-6.3-astra submits and reopens the max effort without catalog metadata',async()=>{
+  const view={agent:'codex',executionTarget:'cli',model:'gpt-6.3-astra',effort:'xhigh'};
+  const {$,submit,requests}=loadPicker({catalog:{models:[]},view});
+  await $('model-button').onclick();
+  $('effort-select').value='max';await submit();
+  assert.deepEqual(requests[0].body,{model:'gpt-6.3-astra',effort:'max'});
+  view.effort='max';await $('model-button').onclick();
+  assert.equal($('effort-select').value,'max');
 });

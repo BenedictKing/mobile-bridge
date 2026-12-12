@@ -14,11 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/ipc"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/store"
+	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 	"golang.org/x/net/websocket"
 )
 
@@ -48,6 +50,7 @@ type ordinaryCLIFixture struct {
 	busyDescendant atomic.Bool
 	nativePending  atomic.Bool
 	steers         atomic.Int32
+	steerInput     atomic.Value
 	unsubscribes   atomic.Int32
 	holdNewTurn    atomic.Bool
 	interrupted    atomic.Value
@@ -193,6 +196,7 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 					}
 					result.Set("data", rows)
 				case "turn/steer":
+					f.steerInput.Store(string(jsoncompat.EncodeCompact(params.MustGet("input"))))
 					f.steers.Add(1)
 					if f.unknown {
 						return
@@ -434,6 +438,79 @@ func TestOrdinaryCodexCLIDoesNotTakeOverBrokenDesktopHandshake(t *testing.T) {
 	response := f.env.request("POST", "/api/sessions/"+f.env.threadID+"/reconnect", `{"activate":true}`)
 	if response.Code != http.StatusConflict || f.env.bridge.IsCLI(f.env.threadID) || f.resumes.Load() != 0 {
 		t.Fatalf("desktop protocol failure incorrectly selected CLI: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestDesktopIPCQueuedAttachmentSteersThroughLoadedDaemon(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, false)
+	b, s, id := f.env.bridge, f.env.server, f.env.threadID
+	path := filepath.Join(filepath.Dir(b.CLIPath), "desktop.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	b.IPC.Path = path
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			raw, err := ipc.DecodeFrame(conn)
+			if err != nil {
+				return
+			}
+			msg := raw.(*jsoncompat.Object)
+			switch msg.MustGet("method") {
+			case "initialize", "thread-owner-discovery":
+				response := jsoncompat.NewObject()
+				response.Set("type", "response")
+				response.Set("requestId", msg.MustGet("requestId"))
+				response.Set("resultType", "success")
+				result := jsoncompat.NewObject()
+				result.Set("clientId", "gateway")
+				response.Set("result", result)
+				response.Set("handledByClientId", "publish")
+				frame, _ := ipc.EncodeFrame(response)
+				if _, err := conn.Write(frame); err != nil {
+					return
+				}
+			case "thread-stream-following-changed":
+				state := codexState(id, "", "", false)
+				turn := state.MustGet("turns").(*jsoncompat.Array).Items[1].(*jsoncompat.Object)
+				turn.Set("turnId", "old-turn")
+				turn.Set("status", "inProgress")
+				b.Publish(id, state)
+			}
+		}
+	}()
+	if _, err := b.Watch(id, time.Second); err != nil || b.ExecutionOwner(id) != "desktop" || b.UsesAppServer(id) {
+		t.Fatalf("IPC follower did not connect: %v", err)
+	}
+	f.loaded.Store(true)
+	socket := filepath.Join(b.Home, "app-server-control", "app-server-control.sock")
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b.CLIPath, socket); err != nil {
+		t.Fatal(err)
+	}
+	s.Uploads = uploads.New(t.TempDir())
+	const file = "11111111-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	if _, err := s.Uploads.Put(id, file, "note.txt", []byte("test attachment")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		response := f.env.request("POST", "/api/sessions/"+id+"/send", `{"text":"extra","mode":"queue","id":"aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee","attachments":[{"id":"`+file+`"}]}`)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), `"turnId": "old-turn"`) || !strings.Contains(response.Body.String(), `"steered": true`) {
+			t.Fatalf("did not steer the desktop turn: %s", response.Body.String())
+		}
+	}
+	input, _ := f.steerInput.Load().(string)
+	if f.steers.Load() != 1 || f.sends.Load() != 0 || !strings.Contains(input, file+"/internal/original.txt") || b.IsCLI(id) {
+		t.Fatalf("incorrect native delivery: %s", input)
 	}
 }
 

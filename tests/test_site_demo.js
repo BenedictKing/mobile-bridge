@@ -29,7 +29,7 @@ test('offline Codex creation preserves its project and execution target when reo
   for (const [project, execution] of [[projects[1], 'cli'], [projects[0], 'desktop'], [projects[0], undefined]]) {
     const payload = {project:project.key, title:project.name, execution};
     const result = await create(payload);
-    assert.equal(result.executionTarget, execution || 'desktop');
+    assert.equal(result.executionTarget, execution || 'cli');
     created.push({id:result.id, project, execution:result.executionTarget});
   }
   const cwd = '/projects/new-dir';

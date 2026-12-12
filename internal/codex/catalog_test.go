@@ -55,7 +55,8 @@ func TestCatalogModelsAndFastMode(t *testing.T) {
 		t.Fatalf("hidden model leaked: %s", body)
 	}
 	for _, needle := range []string{`"fastTier": "fast"`, `"allowed": true`, `"defaultServiceTier": "priority"`,
-		`"currentModel": "gpt-5.3"`, `"currentEffort": "high"`, `"efforts": ["low", "high"]`} {
+		`"currentModel": "gpt-5.3"`, `"currentEffort": "high"`, `"efforts": ["low", "high"]`,
+		`"efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]`} {
 		if !strings.Contains(body, needle) {
 			t.Fatalf("models body missing %s: %s", needle, body)
 		}

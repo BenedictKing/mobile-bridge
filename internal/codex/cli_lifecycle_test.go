@@ -75,8 +75,8 @@ func TestCLISettingsApplyCustomModelAfterHistoryOnlyOpen(t *testing.T) {
 	if _, _, connected, _ := b.Snapshot("cli-thread"); connected || len(f.operations("thread/resume")) != 0 {
 		t.Fatal("opening history acquired a writer")
 	}
-	const custom = "gpt-6.2-astra"
-	if _, err := b.UpdateSettings("cli-thread", custom, "xhigh", nil); err != nil {
+	const custom = "gpt-6.3-astra"
+	if _, err := b.UpdateSettings("cli-thread", custom, "max", nil); err != nil {
 		t.Fatal(err)
 	}
 	updates := f.operations("thread/settings/update")
@@ -84,14 +84,14 @@ func TestCLISettingsApplyCustomModelAfterHistoryOnlyOpen(t *testing.T) {
 		t.Fatal("applying settings should resume the same thread once without starting a turn")
 	}
 	params := updates[0].MustGet("params").(*jsoncompat.Object)
-	if params.MustGet("threadId") != "cli-thread" || params.MustGet("model") != custom || params.MustGet("effort") != "xhigh" {
+	if params.MustGet("threadId") != "cli-thread" || params.MustGet("model") != custom || params.MustGet("effort") != "max" {
 		t.Fatalf("runtime did not receive the selected settings: %s", jsoncompat.EncodeCompact(params))
 	}
 	if _, ok := params.Get("serviceTier"); ok {
 		t.Fatal("changing model and effort unexpectedly changed service tier")
 	}
 	state, _, connected, _ := b.Snapshot("cli-thread")
-	if view := model.NormalizeState(state, connected); view.MustGet("model") != custom || view.MustGet("effort") != "xhigh" {
+	if view := model.NormalizeState(state, connected); view.MustGet("model") != custom || view.MustGet("effort") != "max" {
 		t.Fatalf("custom settings did not reach the view: %s", jsoncompat.EncodeCompact(view))
 	}
 }

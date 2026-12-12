@@ -1004,7 +1004,7 @@ func (h *handler) handleMigrate(threadID string) {
 	if target == nil {
 		execution = stringField(body, "execution")
 		if execution == "" {
-			execution = defaultCodexMigrationExecution()
+			execution = defaultCodexExecution()
 		}
 		if execution != "cli" && execution != "desktop" || execution == "cli" && !codex.CLISupported() {
 			h.fail(http.StatusBadRequest, errorBody("当前平台不支持所选 Codex 执行方"))

@@ -190,6 +190,9 @@ main{background:var(--page);overflow:hidden}
 .notice .plain{min-height:0;padding:2px 4px;margin-left:4px;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px}
 .timeline-row{margin-bottom:var(--message-gap)}
 .timeline-row.activity{margin:0 0 12px}
+/* 收起的命令与思考紧邻时以同样的节奏分隔，两者仍可独立展开。 */
+.activity.timeline-row[data-command]:not([open]):has(+.activity:is([data-kind=reasoning],[data-kind=agentThought]):not([hidden])),
+.activity.timeline-row:is([data-kind=reasoning],[data-kind=agentThought]):has(+.activity[data-command]:not([open],[hidden])){margin-bottom:8px}
 .message{font-size:var(--message-size);line-height:var(--message-leading);margin:var(--message-gap) 0}
 .message-body{min-width:0}
 .message.user{background:var(--user);padding:12px 16px;border-radius:18px 18px 4px 18px;margin-left:min(18%,96px)}

@@ -197,21 +197,21 @@ test('a saved creation request predating execution selection survives a default 
   await nodes['new-chat-form'].onsubmit({preventDefault(){}});
   const [retry]=calls.filter(call=>call.path==='/api/sessions');
   assert.deepEqual({...retry.body},old);
-  nodes['new-chat-execution'].value='cli';
+  nodes['new-chat-execution'].value='desktop';
   await nodes['new-chat-form'].onsubmit({preventDefault(){}});
   const changed=calls.at(-1).body;
-  assert.notEqual(changed.id,old.id);assert.equal(changed.execution,'cli');
+  assert.notEqual(changed.id,old.id);assert.equal(changed.execution,'desktop');
 });
 
 test('Codex chat offers explicit App and CLI execution choices',async()=>{
   const {nodes,calls,open}=loadNewChat({...savedData,codexCLISupported:true});
   await open();
   assert.equal(nodes['new-chat-execution-row'].hidden,false);
-  assert.equal(nodes['new-chat-execution'].value,'desktop');
-  nodes['new-chat-execution'].value='cli';
+  assert.equal(nodes['new-chat-execution'].value,'cli');
+  nodes['new-chat-execution'].value='desktop';
   await nodes['new-chat-form'].onsubmit({preventDefault(){}});
   const created=calls.find(call=>call.path==='/api/sessions');
-  assert.equal(created.body.execution,'cli');
+  assert.equal(created.body.execution,'desktop');
 });
 
 test('remove project calls the gateway and clears its pin',async()=>{

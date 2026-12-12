@@ -69,10 +69,6 @@ func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object, roll
 }
 
 func defaultCodexExecution() string {
-	return "desktop"
-}
-
-func defaultCodexMigrationExecution() string {
 	if codex.CLISupported() {
 		return "cli"
 	}

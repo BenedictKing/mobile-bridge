@@ -13,7 +13,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 )
 
-func TestNewCodexChatDefaultsToDesktopAndOpensApp(t *testing.T) {
+func TestNewCodexChatExplicitlySelectsDesktopAndOpensApp(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	id := "9aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	f.env.bridge.Executable = codexMigrationAppServer(t, id)
@@ -23,7 +23,7 @@ func TestNewCodexChatDefaultsToDesktopAndOpensApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", openDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	body := `{"agent":"codex","cwd":` + jsonText(f.cwd) + `,"title":"空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
+	body := `{"agent":"codex","execution":"desktop","cwd":` + jsonText(f.cwd) + `,"title":"空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
 	for range 2 {
 		response := f.env.request("POST", "/api/sessions", body)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "desktop"`) || !strings.Contains(response.Body.String(), `"opened": true`) {
@@ -37,15 +37,15 @@ func TestNewCodexChatDefaultsToDesktopAndOpensApp(t *testing.T) {
 	if entry.Execution != "desktop" || entry.ProjectCwd != f.cwd || f.env.bridge.IsCLI(id) || f.resumes.Load() != 0 || f.sends.Load() != 0 {
 		t.Fatalf("creation acquired a writer or lost execution routing: %+v", entry)
 	}
-	conflict := strings.Replace(body, `"title":"空聊天"`, `"title":"空聊天","execution":"cli"`, 1)
+	conflict := strings.Replace(body, `"execution":"desktop"`, `"execution":"cli"`, 1)
 	if response := f.env.request("POST", "/api/sessions", conflict); response.Code != http.StatusBadRequest {
 		t.Fatalf("creation retry changed execution: %d %s", response.Code, response.Body.String())
 	}
 }
 
-func TestNewCodexChatCanExplicitlySelectCLI(t *testing.T) {
+func TestNewCodexChatDefaultsToGatewayCLI(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
-	body := `{"agent":"codex","execution":"cli","cwd":` + jsonText(f.cwd) + `,"title":"CLI 空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
+	body := `{"agent":"codex","cwd":` + jsonText(f.cwd) + `,"title":"CLI 空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
 	response := f.env.request("POST", "/api/sessions", body)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "cli"`) || !strings.Contains(response.Body.String(), `"opened": false`) {
 		t.Fatalf("explicit CLI chat failed: %d %s", response.Code, response.Body.String())

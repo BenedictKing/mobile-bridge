@@ -883,6 +883,26 @@ test('collapsed subagents show a one-line prompt and a two-line plain result sum
   timeline.dispose();
 });
 
+test('collapsed subagents omit a task already in the heading and show subsequent progress',()=>{
+  const{timeline}=setup({renderText(node,text){node.textContent=text;}});timeline.fillRecent=()=>{};
+  const task='只读检查当前工作区内的所有前端模板，不修改文件。';
+  const row={key:'child',role:'activity',kind:'subagent',subagentDescription:task,subagentPrompt:task,status:'open',text:task,version:'v1',order:0};
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
+  assert.equal(timeline.nodes.get('child').node.children[1].hidden,true);
+  timeline.applyDelta({epoch:'e',sequence:2,rows:[{key:'child',prevVersion:'v1',version:'v2',append:'\n\n我会先检查 Web。'}]});
+  const [heading,preview,body]=timeline.nodes.get('child').node.children;
+  assert.equal(heading.textContent,'子 Agent · '+task+' · 进行中');
+  assert.equal(preview.hidden,false);
+  assert.equal(preview.children[0].hidden,true);
+  assert.equal(preview.children[1].textContent,'我会先检查 Web。');
+  assert.equal(body.textContent,task+'\n\n我会先检查 Web。');
+  const legacy=timeline.renderRow({...row,subagentPrompt:undefined,text:'[用户]\n'+task+'\n\n[Agent]\n'+task},false);
+  assert.equal(legacy.children[1].children[1].textContent,task,'a quote in an actual result is preserved');
+  const partial=timeline.renderRow({...row,text:task.slice(0,16),truncated:true},false);
+  assert.equal(partial.children[1].hidden,true);
+  timeline.dispose();
+});
+
 test('collapsed subagents hide the async launch receipt but keep real results',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',

@@ -897,11 +897,24 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 		if s.Codex == nil || s.Codex.ExecutionOwner(threadID) == "" || s.Creations.teamCodexTarget(threadID) != nil {
 			return
 		}
+		view, _, _, _ = s.Codex.Snapshot(threadID)
 		native = s.Codex.UsesAppServer(threadID)
-		if !native && (len(first.Attachments) > 0 || s.Creations.terminalTarget(threadID)) {
+		if !native && s.Creations.terminalTarget(threadID) {
 			return
 		}
-		view, _, _, _ = s.Codex.Snapshot(threadID)
+		if !native && len(first.Attachments) > 0 {
+			// Desktop IPC can steer text, but attachment input needs turn/steer
+			// on the daemon already running this conversation.
+			turnID := activeViewTurn(view)
+			if _, err := s.followLoadedCodex(threadID, nil, errDesktopOffline); err != nil {
+				return
+			}
+			view, _, _, _ = s.Codex.Snapshot(threadID)
+			native = s.Codex.DesktopDaemonAttached(threadID)
+			if !native || turnID == "" || activeViewTurn(view) != turnID {
+				return
+			}
+		}
 		var err error
 		files, err = s.codexAttachments(threadID, first.Attachments)
 		if err != nil {

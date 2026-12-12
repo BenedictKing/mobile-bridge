@@ -250,7 +250,7 @@ const collabAgentToolLabel=row=>{
   else if(row.status&&row.status!=='completed')label+=' · '+timelineText('状态待同步');
   return label;
 };
-const subagentLabel=row=>{
+const subagentDescription=row=>{
   const title=String(row.title||'').trim();
   let description=String(row.subagentDescription||'').trim();
   if(!description&&!/^(?:子\s*Agent|工具调用)?$/i.test(title)){
@@ -259,6 +259,10 @@ const subagentLabel=row=>{
     if(parts[0]===row.subagentType||/^(?:subagent|agent)$/i.test(parts[0]))parts.shift();
     description=parts.join(' · ');
   }
+  return description;
+};
+const subagentLabel=row=>{
+  const description=subagentDescription(row);
   let label=timelineText('子 Agent')+(description?' · '+description:'');
   const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
   if(status)label+=' · '+timelineText(status);
@@ -269,17 +273,16 @@ const subagentLabel=row=>{
 // 后台通知说明），不是用户要读的结果。折叠预览跳过这些行；展开正文仍是原文。
 const SUBAGENT_INTERNAL_LINE=/^(?:Async agent launched successfully|agentId:|output_file:|The agent is working in the background|Do not duplicate this agent's work|Do NOT Read or tail this file)/;
 const subagentRest=text=>String(text||'').split('\n').filter(line=>!SUBAGENT_INTERNAL_LINE.test(line.trimStart())).join('\n').replace(/\n{3,}/g,'\n\n').trim();
-const subagentPreview=(row,text)=>{
-  const full=String(text||''),source=String(row.subagentPrompt||'');
-  let index=source?full.indexOf(source):-1,partial=false;
-  if(index<0&&source){
-    index=full.indexOf(source.slice(0,Math.min(32,source.length)));
-    partial=index>=0&&source.startsWith(full.slice(index));
-  }
-  if(index<0||!partial&&full.slice(index,index+source.length)!==source)return{prompt:'',rest:subagentRest(full)};
-  const before=full.slice(0,index).trimEnd(),after=partial?'':full.slice(index+source.length).trimStart();
-  const flattened=source.trim().replace(/\s+/g,' '),chars=[...flattened];
-  return{prompt:chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:subagentRest(before+(before&&after?'\n\n':'')+after)};
+const subagentPreview=(row,text,truncated)=>{
+  const full=String(text||'').trim(),description=subagentDescription(row),source=String(row.subagentPrompt||'').trim();
+  // 只匹配开头的任务，不从结果中删除碰巧引用了标题的文字。
+  const task=full.match(/^\[(?:任务|用户)\]\n/)?.[0]||'',content=full.slice(task.length);
+  const matches=prompt=>!!prompt&&(content===prompt||content.startsWith(prompt+'\n'));
+  const partial=prompt=>!!content&&truncated&&prompt.startsWith(content);
+  const prompt=matches(source)||partial(source)?source:matches(description)||partial(description)?description:'';
+  if(!prompt)return{prompt:'',rest:subagentRest(full)};
+  const flattened=prompt.replace(/\s+/g,' '),chars=[...flattened];
+  return{prompt:flattened===description.replace(/\s+/g,' ')?'':chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:subagentRest(content.slice(prompt.length))};
 };
 
 // 网关把子 Agent 转录拼成「[标题]\n内容」分段（subagents.Flatten）：转成加粗小标题的
@@ -797,9 +800,9 @@ class ChatTimeline {
           heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
           body.textContent=content.text;
         }else if(subagent){
-          const preview=subagentPreview(row,text),rest=subagentSummary(preview.rest),full=subagentMarkdown(text);
+          const preview=subagentPreview(row,text,detail?detail.next!==null:row.truncated),rest=subagentSummary(preview.rest),full=subagentMarkdown(text);
           promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
-          restPreview.textContent=rest;restPreview.hidden=!rest;
+          restPreview.textContent=rest;restPreview.hidden=!rest;collapsed.hidden=!preview.prompt&&!rest;
           this.renderText(body,full,[...this.files.values()],()=>full);
         }else if(slashCommand(row)){
           body.append(slashCommandNode(row.slashCommand));
