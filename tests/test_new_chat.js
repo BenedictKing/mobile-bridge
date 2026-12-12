@@ -21,10 +21,10 @@ class FakeNode{
   close(){this.open=false;}
 }
 
-function loadNewChat(data,create){
+function loadNewChat(data,create,failSettingsWrite=false){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('let newChatProjects='),end=source.indexOf('const messageActions=',start);
-  const nodes={},calls=[];
+  const nodes={},calls=[],toasts=[];
   for(const id of [
     'new-chat-error','new-chat-submit','new-chat-worktree-row','new-chat-worktree-base-row',
     'new-chat-project','new-chat-path','new-chat-dialog','new-chat-filter','new-chat-filter-row','new-chat-pin','new-chat-remove',
@@ -43,16 +43,21 @@ function loadNewChat(data,create){
     api:async(path,body)=>{
       calls.push({path,body});
       if(path==='/api/projects')return data;
+      // worktree 默认随网关保存；写回失败由用例指定。
+      if(path==='/api/user-settings'){
+        if(failSettingsWrite)throw Error('offline');
+        return{newChatWorktree:body?.newChatWorktree,saved:{newChatWorktree:true}};
+      }
       if(create)return create(body);
       return{id:'created-chat',host:'local',message:'created'};
     },
     teamRequest:async(path,options)=>{calls.push({path,options});return{status:'hidden'};},
-    uuid:()=>`request-${++nextId}`,setLanguageBusy(){},toast(){},openChat:async()=>{},loadList:async()=>{},renderList(){},
+    uuid:()=>`request-${++nextId}`,setLanguageBusy(){},toast:message=>toasts.push(message),openChat:async()=>{},loadList:async()=>{},renderList(){},
     chatProjectCwd:chat=>String(chat.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/',
   };
   const hideStart=source.indexOf('async function hideProject'),hideEnd=source.indexOf('async function removeProjectGroup',hideStart);
-  vm.runInNewContext(source.slice(hideStart,hideEnd)+'\n'+source.slice(start,end)+'\nthis.openNewChat=openNewChat;this.customKey=newChatCustomKey;',context);
-  return{nodes,calls,storage,open:()=>context.openNewChat(),customKey:context.customKey};
+  vm.runInNewContext(source.slice(hideStart,hideEnd)+'\n'+source.slice(start,end)+'\nthis.openNewChat=openNewChat;this.customKey=newChatCustomKey;this.remembered=value=>{worktreeDefault=value;};this.rememberedNow=()=>worktreeDefault;this.pendingWrites=()=>worktreeWrites;',context);
+  return{nodes,calls,storage,toasts,open:()=>context.openNewChat(),customKey:context.customKey,remembered:context.remembered,rememberedNow:context.rememberedNow,pendingWrites:context.pendingWrites};
 }
 
 const savedData={
@@ -242,4 +247,68 @@ test('CLI agents use gateway connection wording instead of desktop wording',asyn
   assert.equal(context.usesDesktopRuntime({agent:'kimi'}),false);
   assert.equal(context.usesDesktopRuntime({agent:'codex',executionOwner:'cli'}),false);
   assert.equal(context.usesDesktopRuntime({agent:'codex',executionOwner:'desktop'}),true);
+});
+
+// worktree 默认随网关保存（docs/specs/connections-clients-notifications.md §4.1）：
+// 打开对话框时按它预选，改动即写回，不再存浏览器本地。
+const settingsWrites=calls=>calls.filter(call=>call.path==='/api/user-settings').map(call=>JSON.stringify(call.body));
+
+test('the worktree choice is preselected from the gateway and written back on change',async()=>{
+  const {nodes,calls,open,remembered,rememberedNow,pendingWrites}=loadNewChat(savedData);
+  remembered({enabled:true,base:'head'});
+  await open();
+  assert.equal(nodes['new-chat-worktree'].checked,true);
+  assert.equal(nodes['new-chat-worktree-base'].value,'head');
+  assert.equal(nodes['new-chat-worktree-base-row'].hidden,false);
+  assert.deepEqual(settingsWrites(calls),[]);
+
+  // 写回的值取自对话框里的实际选择，按改动顺序逐次提交。
+  nodes['new-chat-worktree-base'].value='fresh';nodes['new-chat-worktree-base'].onchange();
+  nodes['new-chat-worktree'].checked=false;nodes['new-chat-worktree'].onchange();
+  await pendingWrites();
+  assert.deepEqual(settingsWrites(calls),[
+    JSON.stringify({newChatWorktree:{enabled:true,base:'fresh'}}),
+    JSON.stringify({newChatWorktree:{enabled:false,base:'fresh'}}),
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rememberedNow())),{enabled:false,base:'fresh'});
+  assert.equal(nodes['new-chat-worktree-base-row'].hidden,true);
+
+  // 新建请求仍按对话框里的选择走。
+  nodes['new-chat-worktree'].checked=true;nodes['new-chat-worktree-base'].value='head';nodes['new-chat-worktree'].onchange();
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(call=>call.path==='/api/sessions').body.worktree)),{base:'head'});
+});
+
+test('without a remembered choice the worktree option stays unchecked and fresh',async()=>{
+  const {nodes,open}=loadNewChat(savedData);
+  await open();
+  assert.equal(nodes['new-chat-worktree'].checked,false);
+  assert.equal(nodes['new-chat-worktree-base'].value,'fresh');
+});
+
+test('an SSH project hides the worktree choice without rewriting the remembered one',async()=>{
+  const remote={...savedData,projects:[{key:'codex:remote',cwd:'/work',name:'work',host:'server',agent:'codex'},{...savedData.projects[0],key:'codex:abc'}]};
+  const {nodes,calls,open,remembered,rememberedNow,pendingWrites}=loadNewChat(remote);
+  remembered({enabled:true,base:'head'});
+  await open();
+  nodes['new-chat-project'].value='codex:remote';nodes['new-chat-project'].onchange();
+  assert.equal(nodes['new-chat-worktree-row'].hidden,true);
+  assert.equal(nodes['new-chat-worktree'].checked,false);
+  await pendingWrites();
+  assert.deepEqual(settingsWrites(calls),[]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rememberedNow())),{enabled:true,base:'head'});
+});
+
+test('a failed write-back is reported and does not block the dialog',async()=>{
+  const {nodes,calls,toasts,open,remembered,rememberedNow,pendingWrites}=loadNewChat(savedData,undefined,true);
+  remembered({enabled:false,base:'fresh'});
+  await open();
+  nodes['new-chat-worktree-base'].value='head';nodes['new-chat-worktree'].checked=true;nodes['new-chat-worktree'].onchange();
+  await pendingWrites();
+  assert.deepEqual(settingsWrites(calls),[JSON.stringify({newChatWorktree:{enabled:true,base:'head'}})]);
+  assert.deepEqual(toasts,['worktree 默认未能保存：offline']);
+  // 这一次创建仍按对话框里的选择走。
+  assert.deepEqual(JSON.parse(JSON.stringify(rememberedNow())),{enabled:true,base:'head'});
+  assert.equal(nodes['new-chat-worktree'].checked,true);
+  assert.equal(nodes['new-chat-worktree-base-row'].hidden,false);
 });

@@ -571,12 +571,22 @@ async function openNewChat(preferred){
     const selected=ref?.projectKey;
     if(visibleOptions.some(p=>p.key===selected))$('new-chat-project').value=selected;
     else if(ref?.cwd){const hit=visibleOptions.find(p=>p.cwd===ref.cwd&&p.host===ref.host)||visibleOptions.find(p=>p.cwd===ref.cwd);if(hit)$('new-chat-project').value=hit.key;}
-    $('new-chat-worktree').checked=localStorage.getItem('new-chat-worktree')==='1';
-    $('new-chat-worktree-base').value=localStorage.getItem('new-chat-worktree-base')||'fresh';
+    $('new-chat-worktree').checked=worktreeDefault.enabled;
+    $('new-chat-worktree-base').value=worktreeDefault.base;
     $('new-chat-project').onchange();updateNewChatDesc();
     $('new-chat-submit').disabled=false;
   }catch(e){$('new-chat-error').textContent=t(e.message);$('new-chat-path').textContent='';}
 };
+// 新建聊天里的 worktree 选择是「记住上次的选择」：随网关保存，下次打开（任何设备）按它预选。
+let worktreeDefault={enabled:false,base:'fresh'};
+// 改动即写回网关。写回逐次排队，后改的不会被先改的覆盖。
+let worktreeWrites=Promise.resolve();
+function rememberWorktree(){
+  // 取当下这一次的选择：排队中的写回各发各的值，不受后一次改动影响。
+  const choice={enabled:$('new-chat-worktree').checked,base:$('new-chat-worktree-base').value};
+  worktreeDefault=choice;
+  worktreeWrites=worktreeWrites.then(()=>api('/api/user-settings',{newChatWorktree:choice})).catch(error=>toast(t('worktree 默认未能保存：')+t(error.message)));
+}
 function updateWorktreeRow(){
   const project=newChatProjects.find(p=>p.key===$('new-chat-project').value);
   const local=newChatCustomSelected()||!!project&&project.host==='local';
@@ -593,8 +603,8 @@ $('new-chat-project').onchange=()=>{
   $('new-chat-path').textContent=custom?'':(newChatProjects.find(p=>p.key===$('new-chat-project').value)?.cwd||'');
   updateWorktreeRow();updateNewChatPin();
 };
-$('new-chat-worktree').onchange=()=>{localStorage.setItem('new-chat-worktree',$('new-chat-worktree').checked?'1':'0');updateWorktreeRow();};
-$('new-chat-worktree-base').onchange=()=>localStorage.setItem('new-chat-worktree-base',$('new-chat-worktree-base').value);
+$('new-chat-worktree').onchange=()=>{rememberWorktree();updateWorktreeRow();};
+$('new-chat-worktree-base').onchange=rememberWorktree;
 $('new-chat-agent').onchange=updateNewChatDesc;
 $('new-chat-dialog').addEventListener('cancel',event=>{if(creatingChat)event.preventDefault();});
 $('new-chat-form').onsubmit=async event=>{
@@ -1080,24 +1090,40 @@ async function saveConventions(){
   catch(error){await window.loadConventions();$('conventions-error').textContent=t(error.message);return false;}
 }
 $('conventions-artifact-paths').onchange=()=>{conventionsDirty=true;};
-// 默认压缩档是跟着用户走的习惯：随网关保存，各设备一致。'' 表示本页还没读到网关的值。
+// 默认压缩档与新建聊天的 worktree 默认是跟着用户走的习惯：随网关保存，各设备一致。
+// compactDefault 为 '' 表示本页还没读到网关的值。
 let compactDefault='',userSettingsRequest=0,compactDirty=false;
 window.loadUserSettings=async()=>{
   const request=++userSettingsRequest;
   $('appearance-compact').disabled=true;$('compact-default-error').textContent='';
   try{
     let result=await api('/api/user-settings');if(request!==userSettingsRequest)return;
-    // 旧版把默认档存在本机外观设置里。网关从没保存过时沿用本机的旧档并上传，之后以网关为准。
-    if(!result.configured){
-      let legacy='';
-      try{legacy=JSON.parse(localStorage.getItem('bridge-appearance')||'null')?.defaultCompact;}catch{}
-      if(COMPACT_PREF_LABELS[legacy]&&legacy!=='main')result=await api('/api/user-settings',{defaultCompact:legacy});
-      if(request!==userSettingsRequest)return;
-    }
+    // 旧版把这两项存在浏览器里。网关从没保存过某一项时沿用本机的旧值并上传，之后以网关为准。
+    const legacy=legacyUserSettings(result.saved||{});
+    if(Object.keys(legacy).length)result=await api('/api/user-settings',legacy);
+    if(request!==userSettingsRequest)return;
     compactDefault=result.defaultCompact||'';
+    worktreeDefault=worktreeChoice(result.newChatWorktree);
     $('appearance-compact').value=defaultCompactPreference();$('appearance-compact').disabled=false;compactDirty=false;
   }catch(error){if(request===userSettingsRequest)$('compact-default-error').textContent=t(error.message);}
 };
+// 旧版存在浏览器里的值：默认压缩档在外观设置里，worktree 选择是新建聊天的记住项。只取非缺省的。
+function legacyUserSettings(saved){
+  const legacy={};
+  if(!saved.defaultCompact){
+    let level='';
+    try{level=JSON.parse(localStorage.getItem('bridge-appearance')||'null')?.defaultCompact;}catch{}
+    if(COMPACT_PREF_LABELS[level]&&level!=='main')legacy.defaultCompact=level;
+  }
+  if(!saved.newChatWorktree){
+    let enabled=false,base='';
+    try{enabled=localStorage.getItem('new-chat-worktree')==='1';base=localStorage.getItem('new-chat-worktree-base')||'';}catch{}
+    if(enabled||base==='head')legacy.newChatWorktree={enabled,base:base==='head'?'head':'fresh'};
+  }
+  return legacy;
+}
+// 网关的值只认已知的基线；缺省不勾选、基于 fresh。
+function worktreeChoice(value){return {enabled:value?.enabled===true,base:value?.base==='head'?'head':'fresh'};}
 // 与其余服务端设置一样先暂存，点「保存」才提交。
 async function saveCompactDefault(){
   if(!compactDirty)return true;

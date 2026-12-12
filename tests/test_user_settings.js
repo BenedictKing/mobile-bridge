@@ -4,84 +4,94 @@ const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
 
-// 从 app.js 抽出默认压缩档的读写段（与 test_new_chat.js 的抽取惯例一致）。
-// 默认压缩档随网关保存、各设备一致，不再属于按浏览器保存的外观设置。
-function load(gateway,legacy){
+// 从 app.js 抽出用户习惯的读写段（与 test_new_chat.js 的抽取惯例一致）。
+// 默认压缩档与新建聊天的 worktree 默认随网关保存、各设备一致，不再属于按浏览器保存的外观设置。
+// gateway 给出网关里已有的值（undefined = 用户从没保存过这一项）；stored 是旧版留在本机的原始键值。
+function load({compact,worktree,stored={},failRead=false,failSave=false}={}){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const line=marker=>source.slice(source.indexOf(marker),source.indexOf('\n',source.indexOf(marker)));
   const start=source.indexOf('let compactDefault='),end=source.indexOf('// The one save button for every server-persisted setting',start);
   assert.ok(start>=0&&end>start,'user settings block not found in app.js');
   const prefStart=source.indexOf('// compactDefault 来自网关'),prefEnd=source.indexOf('function resolveDefaultCompact',prefStart);
   assert.ok(prefStart>=0&&prefEnd>prefStart,'defaultCompactPreference not found in app.js');
-  const nodes={},calls=[],writes=[];
+  const nodes={},calls=[],writes=[],toasts=[];
   for(const id of ['appearance-compact','compact-default-error','app','appearance-dialog'])
     nodes[id]={value:'main',textContent:'',disabled:false,hidden:id==='app',open:false,onchange:null};
-  const storage=new Map();
-  if(legacy!==undefined)storage.set('bridge-appearance',typeof legacy==='string'?legacy:JSON.stringify(legacy));
-  let saved='';
+  const storage=new Map(Object.entries(stored));
+  const state={compact,worktree},flags={failRead,failSave};
+  const view=()=>({defaultCompact:state.compact??'main',newChatWorktree:state.worktree??{enabled:false,base:'fresh'},
+    saved:{defaultCompact:state.compact!==undefined,newChatWorktree:state.worktree!==undefined}});
   const context={
-    $:id=>nodes[id],t:value=>value,window:{},
+    $:id=>nodes[id],t:value=>value,window:{},toast:message=>toasts.push(message),
+    worktreeDefault:{enabled:false,base:'fresh'},
     localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>writes.push([key,value])},
     api:async(path,body)=>{
       calls.push({path,body});
       assert.equal(path,'/api/user-settings');
       if(body===undefined){
-        if(gateway.failRead)throw new Error('read failed');
-        return saved?{defaultCompact:saved,configured:true}:gateway;
+        if(flags.failRead)throw new Error('read failed');
+        return view();
       }
-      if(gateway.failSave)throw new Error('save failed');
-      saved=body.defaultCompact;
-      return{defaultCompact:saved,configured:true};
+      if(flags.failSave)throw new Error('save failed');
+      if(body.defaultCompact!==undefined)state.compact=body.defaultCompact;
+      if(body.newChatWorktree!==undefined)state.worktree=body.newChatWorktree;
+      return view();
     },
   };
   vm.runInNewContext(line('const COMPACT_PREF_LABELS=')+'\n'+source.slice(prefStart,prefEnd)+source.slice(start,end)
     +'\nthis.loadUserSettings=window.loadUserSettings;this.saveCompactDefault=saveCompactDefault;this.refreshUserSettings=refreshUserSettings;this.defaultCompactPreference=defaultCompactPreference;this.dirty=()=>compactDirty;',context);
-  return{nodes,calls,writes,context,select:nodes['appearance-compact'],error:nodes['compact-default-error']};
+  return{nodes,calls,writes,toasts,context,flags,select:nodes['appearance-compact'],error:nodes['compact-default-error'],worktree:()=>context.worktreeDefault};
 }
 // 请求体产生自另一个 vm 上下文，原型不同；统一转成字符串比较。
 const bodies=calls=>calls.map(call=>call.body===undefined?'read':JSON.stringify(call.body));
+const compactBody=level=>JSON.stringify({defaultCompact:level});
+const worktreeBody=choice=>JSON.stringify({newChatWorktree:choice});
+// 读回的对象产生自另一个 vm 上下文，原型不同；按 JSON 结构比较。
+const plain=value=>JSON.parse(JSON.stringify(value));
+const legacyAppearanceLatest={'bridge-appearance':JSON.stringify({theme:'dark',defaultCompact:'latest'})};
 
 test('the gateway value applies as is; a legacy browser value neither wins nor is rewritten',async()=>{
-  const {calls,writes,context,select}=load({defaultCompact:'gateway-full',configured:true},{theme:'dark',defaultCompact:'latest'});
+  const {calls,writes,context,select,worktree}=load({compact:'gateway-full',worktree:{enabled:true,base:'head'},stored:legacyAppearanceLatest});
   await context.loadUserSettings();
   assert.deepEqual(bodies(calls),['read']);
   assert.equal(select.value,'gateway-full');
   assert.equal(select.disabled,false);
   assert.equal(context.defaultCompactPreference(),'gateway-full');
   assert.deepEqual(writes,[]);
+  assert.deepEqual(plain(worktree()),{enabled:true,base:'head'});
 });
 
-test('an unsaved gateway adopts a non-default legacy browser value once',async()=>{
-  const {calls,context,select}=load({defaultCompact:'main',configured:false},{theme:'dark',defaultCompact:'latest'});
+test('an unsaved gateway adopts a non-default legacy compaction level once',async()=>{
+  const {calls,context,select}=load({stored:legacyAppearanceLatest});
   await context.loadUserSettings();
-  assert.deepEqual(bodies(calls),['read','{"defaultCompact":"latest"}']);
+  assert.deepEqual(bodies(calls),['read',compactBody('latest')]);
   assert.equal(select.value,'latest');
   assert.equal(select.disabled,false);
   assert.equal(context.defaultCompactPreference(),'latest');
 });
 
-test('an unsaved gateway stays unsaved without a usable legacy value',async()=>{
-  for(const legacy of [undefined,{theme:'dark'},{defaultCompact:'main'},{defaultCompact:'nope'},{defaultCompact:3},'{not json']){
-    const {calls,context,select}=load({defaultCompact:'main',configured:false},legacy);
+test('an unsaved gateway stays unsaved without a usable legacy compaction level',async()=>{
+  for(const stored of [{},{'bridge-appearance':JSON.stringify({theme:'dark'})},{'bridge-appearance':JSON.stringify({defaultCompact:'main'})},
+    {'bridge-appearance':JSON.stringify({defaultCompact:'nope'})},{'bridge-appearance':JSON.stringify({defaultCompact:3})},{'bridge-appearance':'{not json'}]){
+    const {calls,context,select}=load({stored});
     await context.loadUserSettings();
-    assert.deepEqual(bodies(calls),['read'],'legacy '+JSON.stringify(legacy));
-    assert.equal(select.value,'main','legacy '+JSON.stringify(legacy));
-    assert.equal(select.disabled,false,'legacy '+JSON.stringify(legacy));
+    assert.deepEqual(bodies(calls),['read'],'legacy '+JSON.stringify(stored));
+    assert.equal(select.value,'main','legacy '+JSON.stringify(stored));
+    assert.equal(select.disabled,false,'legacy '+JSON.stringify(stored));
     assert.equal(context.defaultCompactPreference(),'main');
   }
 });
 
 test('before the gateway answers, bare /compress falls back to main',()=>{
-  const {context}=load({defaultCompact:'latest',configured:true});
+  const {context}=load({compact:'latest'});
   assert.equal(context.defaultCompactPreference(),'main');
 });
 
 test('a failed read keeps the last value and shows the reason',async()=>{
-  const gateway={defaultCompact:'latest',configured:true};
-  const {context,select,error}=load(gateway);
+  const {context,select,error,flags}=load({compact:'latest'});
   await context.loadUserSettings();
   assert.equal(select.value,'latest');
-  gateway.failRead=true;
+  flags.failRead=true;
   await context.loadUserSettings();
   assert.equal(select.value,'latest');
   assert.equal(error.textContent,'read failed');
@@ -89,13 +99,13 @@ test('a failed read keeps the last value and shows the reason',async()=>{
 });
 
 test('changes stage locally and commit only on save',async()=>{
-  const {calls,context,select,error}=load({defaultCompact:'main',configured:true});
+  const {calls,context,select,error}=load({compact:'main'});
   await context.loadUserSettings();
   select.value='latest';select.onchange();
   assert.equal(context.dirty(),true);
   assert.deepEqual(bodies(calls),['read']);
   assert.equal(await context.saveCompactDefault(),true);
-  assert.deepEqual(bodies(calls),['read','{"defaultCompact":"latest"}']);
+  assert.deepEqual(bodies(calls),['read',compactBody('latest')]);
   assert.equal(context.dirty(),false);
   assert.equal(select.disabled,false);
   assert.equal(error.textContent,'');
@@ -103,15 +113,14 @@ test('changes stage locally and commit only on save',async()=>{
 });
 
 test('an untouched select is not submitted',async()=>{
-  const {calls,context}=load({defaultCompact:'main',configured:true});
+  const {calls,context}=load({compact:'main'});
   await context.loadUserSettings();
   assert.equal(await context.saveCompactDefault(),true);
   assert.equal(calls.length,1);
 });
 
 test('a failed save reports the reason and returns to the gateway value',async()=>{
-  const gateway={defaultCompact:'main',configured:true,failSave:true};
-  const {calls,context,select,error}=load(gateway);
+  const {calls,context,select,error}=load({compact:'main',failSave:true});
   await context.loadUserSettings();
   select.value='bare';select.onchange();
   assert.equal(await context.saveCompactDefault(),false);
@@ -120,26 +129,86 @@ test('a failed save reports the reason and returns to the gateway value',async()
   assert.equal(select.value,'main');
   assert.equal(select.disabled,false);
   assert.equal(context.dirty(),false);
-  assert.deepEqual(bodies(calls),['read','{"defaultCompact":"bare"}','read']);
+  assert.deepEqual(bodies(calls),['read',compactBody('bare'),'read']);
 });
 
 test('returning to the foreground rereads unless on the login page or in the settings dialog',async()=>{
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
-  const visible=load({defaultCompact:'main',configured:true});
+  const visible=load({compact:'main'});
   visible.nodes.app.hidden=false;
   visible.context.refreshUserSettings();
   await settle();
   assert.equal(visible.calls.length,1);
 
   // 设置弹窗开着时不重读，免得盖掉还没保存的选择。
-  const dialogOpen=load({defaultCompact:'main',configured:true});
+  const dialogOpen=load({compact:'main'});
   dialogOpen.nodes.app.hidden=false;dialogOpen.nodes['appearance-dialog'].open=true;
   dialogOpen.context.refreshUserSettings();
   await settle();
   assert.equal(dialogOpen.calls.length,0);
 
-  const loginPage=load({defaultCompact:'main',configured:true});
+  const loginPage=load({compact:'main'});
   loginPage.context.refreshUserSettings();
   await settle();
   assert.equal(loginPage.calls.length,0);
+});
+
+test('the gateway worktree default applies as is; legacy browser keys neither win nor are rewritten',async()=>{
+  const {calls,writes,context,worktree}=load({compact:'main',worktree:{enabled:false,base:'head'},stored:{'new-chat-worktree':'1','new-chat-worktree-base':'fresh'}});
+  await context.loadUserSettings();
+  assert.deepEqual(bodies(calls),['read']);
+  assert.deepEqual(plain(worktree()),{enabled:false,base:'head'});
+  assert.deepEqual(writes,[]);
+});
+
+test('an unsaved gateway adopts a non-default legacy worktree choice once',async()=>{
+  for(const [stored,body] of [
+    [{'new-chat-worktree':'1'},worktreeBody({enabled:true,base:'fresh'})],
+    [{'new-chat-worktree':'1','new-chat-worktree-base':'head'},worktreeBody({enabled:true,base:'head'})],
+    [{'new-chat-worktree':'0','new-chat-worktree-base':'head'},worktreeBody({enabled:false,base:'head'})],
+    [{'new-chat-worktree-base':'head'},worktreeBody({enabled:false,base:'head'})],
+  ]){
+    const {calls,context,worktree}=load({stored});
+    await context.loadUserSettings();
+    assert.deepEqual(bodies(calls),['read',body],'legacy '+JSON.stringify(stored));
+    assert.deepEqual(plain(worktree()),JSON.parse(body).newChatWorktree,'legacy '+JSON.stringify(stored));
+  }
+});
+
+test('an unsaved gateway stays unsaved without a non-default legacy worktree choice',async()=>{
+  for(const stored of [{},{'new-chat-worktree':'0'},{'new-chat-worktree':'0','new-chat-worktree-base':'fresh'},{'new-chat-worktree':'yes'},{'new-chat-worktree-base':'nope'}]){
+    const {calls,context,worktree}=load({stored});
+    await context.loadUserSettings();
+    assert.deepEqual(bodies(calls),['read'],'legacy '+JSON.stringify(stored));
+    assert.deepEqual(plain(worktree()),{enabled:false,base:'fresh'},'legacy '+JSON.stringify(stored));
+  }
+});
+
+test('legacy values are adopted item by item, never over a saved one',async()=>{
+  // 默认压缩档已保存、worktree 默认没保存：只上传 worktree。
+  const compactSaved=load({compact:'latest',stored:{...legacyAppearanceLatest,'new-chat-worktree':'1'}});
+  await compactSaved.context.loadUserSettings();
+  assert.deepEqual(bodies(compactSaved.calls),['read',worktreeBody({enabled:true,base:'fresh'})]);
+  assert.equal(compactSaved.context.defaultCompactPreference(),'latest');
+
+  // worktree 默认已保存、默认压缩档没保存：只上传默认压缩档。
+  const worktreeSaved=load({worktree:{enabled:true,base:'head'},stored:{...legacyAppearanceLatest,'new-chat-worktree':'1'}});
+  await worktreeSaved.context.loadUserSettings();
+  assert.deepEqual(bodies(worktreeSaved.calls),['read',compactBody('latest')]);
+  assert.deepEqual(plain(worktreeSaved.worktree()),{enabled:true,base:'head'});
+});
+
+test('both unsaved legacy values go up in one request',async()=>{
+  const {calls,context,worktree}=load({stored:{...legacyAppearanceLatest,'new-chat-worktree':'1','new-chat-worktree-base':'head'}});
+  await context.loadUserSettings();
+  assert.deepEqual(bodies(calls),['read',JSON.stringify({defaultCompact:'latest',newChatWorktree:{enabled:true,base:'head'}})]);
+  assert.equal(context.defaultCompactPreference(),'latest');
+  assert.deepEqual(plain(worktree()),{enabled:true,base:'head'});
+});
+
+test('unknown gateway worktree values fall back to the defaults',async()=>{
+  const {calls,context,worktree}=load({worktree:{enabled:'yes',base:'nope'}});
+  await context.loadUserSettings();
+  assert.deepEqual(bodies(calls),['read']);
+  assert.deepEqual(plain(worktree()),{enabled:false,base:'fresh'});
 });

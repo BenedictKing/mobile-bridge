@@ -76,7 +76,7 @@ const accountsData={accounts:[
   {id:'api',name:T('自建 API','Self-hosted API'),kind:'api',baseUrl:'https://api.example.com/v1',model:'gemini-2.5-pro'}
 ],current:{status:'ready',kind:'chatgpt',id:'official',name:T('工作账号','Work account')},activeId:'official',switch:{phase:'idle'},canSwitch:true,codexHome:'/Users/demo/.codex'};
 let notificationPolicyDefaults={requests:true,completion:false};
-let userSettings={defaultCompact:'main',configured:true};
+let userSettings={defaultCompact:'main',newChatWorktree:{enabled:false,base:'fresh'}};
 
 // 账号池夹具（模块作用域，各请求共用）：详情按 kind 现算。面板上的备注、切换、删除、设置改的就是它，
 // 刷新与读详情返回同一份，点完按钮池不会变空。
@@ -159,8 +159,8 @@ window.fetch=async(input,options={})=>{
  if(p==='/api/jev/trial')return response({ok:true,riskLabel:body.preset==='fileChange'?'low':'elevated',confidence:0.74,reversible:0.9,reason:'',summary:T('只读命令可自动放行；写操作与推送仍会等待确认。','Read-only commands pass automatically; writes and pushes still wait for approval.')});
  if(p==='/api/conventions')return response({artifactPaths:true});
  if(p==='/api/user-settings'){
-  if(options.method==='POST')userSettings.defaultCompact=body?.defaultCompact||userSettings.defaultCompact;
-  return response(userSettings);
+  if(options.method==='POST')Object.assign(userSettings,body||{});
+  return response({...userSettings,saved:{defaultCompact:true,newChatWorktree:true}});
  }
  if(p==='/api/notifications/policy/defaults'){
   if(!options.method||options.method==='GET')return response(notificationPolicyDefaults);

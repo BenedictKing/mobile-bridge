@@ -1,8 +1,10 @@
 package httpd
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,10 +13,30 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/usersettings"
 )
 
-// TestUserSettingsAPI covers the cross-device default compaction level: the
-// auth gate, the unsaved default, persistence and validation.
+type userSettingsView struct {
+	DefaultCompact  string `json:"defaultCompact"`
+	NewChatWorktree struct {
+		Enabled bool   `json:"enabled"`
+		Base    string `json:"base"`
+	} `json:"newChatWorktree"`
+	Saved map[string]bool `json:"saved"`
+}
+
+func decodeUserSettings(t *testing.T, response *httptest.ResponseRecorder) userSettingsView {
+	t.Helper()
+	var view userSettingsView
+	if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
+		t.Fatalf("user settings not json (%q): %v", response.Body.String(), err)
+	}
+	return view
+}
+
+// TestUserSettingsAPI covers the cross-device user habits (the default
+// compaction level and the remembered new-chat worktree choice): the auth
+// gate, unsaved defaults, persistence and validation.
 func TestUserSettingsAPI(t *testing.T) {
 	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "user-settings.json")
 	authenticator := auth.NewAuth(auth.Config{Mode: "none"})
 	token, session, err := authenticator.NewSession("127.0.0.1", "", false)
 	if err != nil {
@@ -22,7 +44,7 @@ func TestUserSettingsAPI(t *testing.T) {
 	}
 	csrf, _ := session.MustGet("csrf").(string)
 	server := New(authenticator, fsys{}, 8793, "instance")
-	server.UserSettings = usersettings.New(filepath.Join(dataDir, "user-settings.json"))
+	server.UserSettings = usersettings.New(path)
 
 	request := func(method, target, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -48,37 +70,54 @@ func TestUserSettingsAPI(t *testing.T) {
 		t.Fatalf("unauthenticated status=%d", anonymousResponse.Code)
 	}
 
-	// Never saved: the default level, flagged as unconfigured so clients can
-	// adopt a value an older build left in the browser.
+	// Never saved: the defaults, with every item flagged unsaved so clients
+	// can adopt a value an older build left in the browser.
 	defaults := request(http.MethodGet, "/api/user-settings", "")
-	if defaults.Code != http.StatusOK ||
-		!strings.Contains(defaults.Body.String(), `"defaultCompact": "main"`) ||
-		!strings.Contains(defaults.Body.String(), `"configured": false`) {
+	view := decodeUserSettings(t, defaults)
+	if defaults.Code != http.StatusOK || view.DefaultCompact != "main" || view.NewChatWorktree.Enabled || view.NewChatWorktree.Base != "fresh" {
 		t.Fatalf("defaults status=%d body=%s", defaults.Code, defaults.Body.String())
 	}
+	if len(view.Saved) != 2 || view.Saved["defaultCompact"] || view.Saved["newChatWorktree"] {
+		t.Fatalf("fresh gateway must report both items unsaved: %s", defaults.Body.String())
+	}
 
-	// POST persists; a fresh instance sees the saved value.
+	// POST persists each item on its own; a fresh instance sees the saved values.
 	saved := request(http.MethodPost, "/api/user-settings", `{"defaultCompact":"latest"}`)
-	if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), `"defaultCompact": "latest"`) ||
-		!strings.Contains(saved.Body.String(), `"configured": true`) {
+	view = decodeUserSettings(t, saved)
+	if saved.Code != http.StatusOK || view.DefaultCompact != "latest" || !view.Saved["defaultCompact"] || view.Saved["newChatWorktree"] {
 		t.Fatalf("save status=%d body=%s", saved.Code, saved.Body.String())
 	}
-	if reloaded := usersettings.New(filepath.Join(dataDir, "user-settings.json")).Public(); reloaded.MustGet("defaultCompact") != "latest" {
-		t.Fatal("POST did not persist user-settings.json")
+	if reloaded := usersettings.New(path); reloaded.Public().MustGet("defaultCompact") != "latest" {
+		t.Fatalf("POST did not persist user-settings.json: %s", reloaded.Public())
 	}
-	if again := request(http.MethodGet, "/api/user-settings", ""); !strings.Contains(again.Body.String(), `"defaultCompact": "latest"`) {
+	saved = request(http.MethodPost, "/api/user-settings", `{"newChatWorktree":{"enabled":true,"base":"head"}}`)
+	view = decodeUserSettings(t, saved)
+	if saved.Code != http.StatusOK || !view.NewChatWorktree.Enabled || view.NewChatWorktree.Base != "head" || !view.Saved["newChatWorktree"] {
+		t.Fatalf("worktree save status=%d body=%s", saved.Code, saved.Body.String())
+	}
+	again := request(http.MethodGet, "/api/user-settings", "")
+	view = decodeUserSettings(t, again)
+	if view.DefaultCompact != "latest" || !view.NewChatWorktree.Enabled || view.NewChatWorktree.Base != "head" || !view.Saved["defaultCompact"] || !view.Saved["newChatWorktree"] {
 		t.Fatalf("reload status=%d body=%s", again.Code, again.Body.String())
 	}
+	if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), `"defaultCompact": "latest"`) || !strings.Contains(string(raw), `"base": "head"`) {
+		t.Fatalf("stored file=%q err=%v", raw, err)
+	}
 
-	// Invalid bodies are 400: an unknown level, a wrong type, or not an object.
-	for _, body := range []string{`{"defaultCompact":"nope"}`, `{"defaultCompact":1}`, `[1]`} {
+	// Invalid bodies are 400: unknown or wrongly typed values, or not an object.
+	for _, body := range []string{
+		`{"defaultCompact":"nope"}`, `{"defaultCompact":1}`,
+		`{"newChatWorktree":"yes"}`, `{"newChatWorktree":{"enabled":"true"}}`, `{"newChatWorktree":{"base":"main"}}`,
+		`[1]`,
+	} {
 		if bad := request(http.MethodPost, "/api/user-settings", body); bad.Code != http.StatusBadRequest {
 			t.Fatalf("invalid body %s status=%d body=%s", body, bad.Code, bad.Body.String())
 		}
 	}
-	// Rejected writes leave the stored value alone.
-	if still := request(http.MethodGet, "/api/user-settings", ""); !strings.Contains(still.Body.String(), `"defaultCompact": "latest"`) {
-		t.Fatalf("failed write corrupted state: %s", still.Body.String())
+	// Rejected writes leave the stored values alone.
+	still := decodeUserSettings(t, request(http.MethodGet, "/api/user-settings", ""))
+	if still.DefaultCompact != "latest" || !still.NewChatWorktree.Enabled || still.NewChatWorktree.Base != "head" {
+		t.Fatalf("failed write corrupted state: %+v", still)
 	}
 
 	// Writes need the CSRF token.
@@ -90,8 +129,11 @@ func TestUserSettingsAPI(t *testing.T) {
 	noCSRF.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 	noCSRFResponse := httptest.NewRecorder()
 	server.ServeHTTP(noCSRFResponse, noCSRF)
-	if noCSRFResponse.Code != http.StatusForbidden || server.UserSettings.Public().MustGet("configured") != false {
+	if noCSRFResponse.Code != http.StatusForbidden {
 		t.Fatalf("missing CSRF status=%d body=%s", noCSRFResponse.Code, noCSRFResponse.Body.String())
+	}
+	if fresh := decodeUserSettings(t, request(http.MethodGet, "/api/user-settings", "")); fresh.Saved["defaultCompact"] {
+		t.Fatalf("a write without CSRF reached the store: %+v", fresh)
 	}
 
 	// Without server wiring the route degrades to the standard conflict.
