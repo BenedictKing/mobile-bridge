@@ -1,5 +1,6 @@
 'use strict';
 const timelineText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
+const hasVisibleText=text=>/[^\s\p{Default_Ignorable_Code_Point}]/u.test(String(text??''));
 
 // 消息操作只用图标、不占独立行：文案走 aria-label/title，复制成功时切换到勾选图标。
 const ACTION_ICON_SVG=paths=>'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths+'</svg>';
@@ -380,6 +381,7 @@ class ChatTimeline {
     if(codexControlRow(row,this.meta?.agent))return false;
     if(this.hideInternalTeamMessages&&internalTeamProtocolRow(row))return false;
     if(row.backgroundTask)return true;
+    if(row.role==='assistant'&&!row.truncated&&!row.attachments?.length&&!hasVisibleText(row.text))return false;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
     if(reasoningRow(row))return this.showReasoning&&(row.truncated===true||!!row.text?.trim());
     // 浏览器操作记录归「执行过程」；但它已是所属回合最后一条助手文本时保留（tail，
@@ -393,7 +395,7 @@ class ChatTimeline {
   syncBrowserNotices(){
     if(!this.browserRows.size)return;
     const tails=new Map(),latest=this.meta?.latestUserTurnId;
-    for(const {row} of this.rows.values())if(row.role==='assistant'&&String(row.text||'').trim())tails.set(row.turnId,row.key);
+    for(const {row} of this.rows.values())if(row.role==='assistant'&&(row.truncated||hasVisibleText(row.text)))tails.set(row.turnId,row.key);
     for(const key of this.browserRows){
       const entry=this.rows.get(key);
       if(!entry)continue;
@@ -832,7 +834,7 @@ class ChatTimeline {
       const actions=document.createElement('div');actions.className='message-actions';
       // 没有可复制正文的消息（整条只有 Git 回执、浏览器操作记录这类标记）不给复制按钮；
       // 还要读取全文才能确定的照旧给。
-      const copyable=row.truncated||String(typeof window!=='undefined'&&window.markdownCopyText?window.markdownCopyText(row.text):row.text).trim();
+      const copyable=row.truncated||hasVisibleText(typeof window!=='undefined'&&window.markdownCopyText?window.markdownCopyText(row.text):row.text);
       if(copyable){
         const copy=document.createElement('button');copy.type='button';copy.className='plain icon-action message-copy';iconAction(copy,'copy',timelineText('复制'));copy.onclick=()=>window.BridgeClipboard?.copy(async()=>{const text=await this.fullText(row);return window.markdownCopyText?window.markdownCopyText(text):text;},copy);actions.append(copy);
       }

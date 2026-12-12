@@ -33,6 +33,33 @@ function tagged(node,tag,out=[]){if(node.tag===tag)out.push(node);node.children.
 const without=(node,...classes)=>classes.reduce((visible,cls)=>find(node,cls).reduce((left,item)=>left.replace(text(item),''),visible),text(node));
 const CLICKS=[];
 const envelope='<team-actions>\n{"actions":[{"type":"delegate","member":"m1","task":"go"}]}\n</team-actions>';
+const memoryBlock='<oai-mem-citation>\n<citation_entries>\nMEMORY.md:3881-3881|note=[定位网页精炼本地回放及已有验证入口]\n</citation_entries>\n<rollout_ids>\n01a1dfad-fbbc-70b1-ae07-90c23ec83ee2\n</rollout_ids>\n</oai-mem-citation>';
+
+test('memory citations are a collapsed, read-only supplement, never copied as reply text',()=>{
+  const source='正文\n\n'+memoryBlock;
+  const node=render(source),[card]=find(node,'memory-citations');
+  assert.equal(card.tag,'details');assert.ok(!card.open);
+  assert.equal(text(tagged(card,'summary')[0]),'记忆引用 · 1');
+  assert.deepEqual(tagged(card,'code').map(text),['MEMORY.md:3881','01a1dfad-fbbc-70b1-ae07-90c23ec83ee2']);
+  assert.match(text(card),/定位网页精炼本地回放及已有验证入口/);
+  assert.equal(tagged(card,'a').length,0);
+  assert.doesNotMatch(text(node),/<oai-mem-citation>|citation_entries|rollout_ids/);
+  assert.equal(window.markdownCopyText(source).trimEnd(),'正文');
+  assert.equal(window.markdownCopyText(memoryBlock),'');
+  const multiple=memoryBlock.replace('</citation_entries>','rollout_summaries/example.md:12-14|note=[<em>原样显示</em>]\n</citation_entries>')
+    .replace(/<rollout_ids>[\s\S]*?<\/rollout_ids>\n/,'').replace(/\n/g,'\r\n');
+  const multi=render(multiple);
+  assert.deepEqual(tagged(multi,'code').map(text),['MEMORY.md:3881','rollout_summaries/example.md:12-14']);
+  assert.equal(tagged(multi,'em').length,0);
+  assert.match(text(multi),/<em>原样显示<\/em>/);
+});
+
+test('memory citation examples and incomplete blocks remain literal',()=>{
+  for(const source of ['```xml\n'+memoryBlock+'\n```','前文 '+memoryBlock,memoryBlock.replace('</oai-mem-citation>','')]){
+    assert.equal(find(render(source),'memory-citations').length,0);
+    assert.equal(window.markdownCopyText(source),source);
+  }
+});
 
 test('code copy buttons stay aligned after an envelope becomes a card',async()=>{
   const source='计划\n\n'+envelope+'\n\n```js\nconsole.log(1)\n```\n\n```sh\necho 2\n```\n';

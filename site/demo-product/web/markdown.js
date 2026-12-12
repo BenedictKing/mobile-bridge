@@ -171,8 +171,28 @@
   // 独占一行或夹在行内的协议标记（代码块内的除外）单独切成卡片：Codex 可视化
   // （\uE200visualize\uE202{json}\uE201 与 ::codex-inline-vis{file=…}）、ZCode/Codex
   // 代码评审评论（::code-comment{…}，相邻多条合成一张卡）、Git 回执、浏览器操作记录与语音标记。
-  const LINE_MARKER = /visualize|code-comment\{|codex-inline-vis\{|::git-|codex-realtime-inline\{\}|browser-complete\{/;
+  const LINE_MARKER = /visualize|code-comment\{|codex-inline-vis\{|::git-|codex-realtime-inline\{\}|browser-complete\{|<oai-mem-citation>/;
   const sourceLines = source => source.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const MEMORY_ENTRY = /^([^\r\n]+?):([0-9]+)(?:-([0-9]+))?\|note=\[([^\r\n]*)\][ \t]*\r?\n?$/;
+  const ROLLOUT_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+  function memoryCitationAt(lines, index) {
+    if (!/^<oai-mem-citation>[ \t]*\r?\n$/.test(lines[index])) return null;
+    const line = at => (lines[at] || '').replace(/[ \t\r\n]+$/, '');
+    if (line(++index) !== '<citation_entries>') return null;
+    const entries = [];
+    let entry;
+    while ((entry = MEMORY_ENTRY.exec(lines[++index] || ''))) {
+      const [, file, start, end, note] = entry;
+      entries.push({location: file + ':' + start + (end && end !== start ? '-' + end : ''), note});
+    }
+    if (!entries.length || line(index) !== '</citation_entries>') return null;
+    const rollouts = [];
+    if (line(++index) === '<rollout_ids>') {
+      while (ROLLOUT_ID.test(line(++index))) rollouts.push(line(index));
+      if (line(index++) !== '</rollout_ids>') return null;
+    }
+    return line(index) === '</oai-mem-citation>' ? {end: index, entries, rollouts} : null;
+  }
   const lineCardSegments = text => {
     const source=String(text||'');
     if(!LINE_MARKER.test(source)&&!BROWSER_TAIL.test(source))return [{type:'text',text:source}];
@@ -183,9 +203,11 @@
     const cut=()=>{plain=plain.replace(/\s+$/,'');flush();};
     // 相邻的同类标记合成一张卡，标记之间的空行不打断。
     const gather=(type,item)=>{cut();const last=parts.at(-1);if(last?.type===type)last.items.push(item);else parts.push({type,items:[item]});};
-    for(const [index,original] of lines.entries()){
-      let line=original;
+    for(let index=0;index<lines.length;index++){
+      let line=lines[index];
       if(excluded.has(index)){plain+=heldTag;heldTag='';plain+=line;continue;}
+      const memory=memoryCitationAt(lines,index);
+      if(memory){cut();parts.push({type:'memory',...memory});index=memory.end;continue;}
       const browser=BROWSER_NOTICE.exec(line);
       if(browser){gather('browser',(directiveAttrs(browser[1]).title||'').trim());continue;}
       // 没写完的标记只可能是流式中的最后一行；夹在中间的是残缺写法，照原样保留。
@@ -278,13 +300,16 @@
     return result + line.slice(at);
   };
   // 复制正文时与 Codex 一致：后续操作只留标签（不外泄提示词），Git 回执、浏览器
-  // 操作记录和语音标记不进剪贴板；其余指令保持原文。
+  // 操作记录、记忆引用和语音标记不进剪贴板；其余指令保持原文。
   window.markdownCopyText = text => {
     const source=String(text||'');
     if(!LINE_MARKER.test(source))return source;
     const excluded=codeLines(source),lines=sourceLines(source),out=[];
-    for(const [index,line] of lines.entries()){
+    for(let index=0;index<lines.length;index++){
+      const line=lines[index];
       if(excluded.has(index)){out.push(line);continue;}
+      const memory=memoryCitationAt(lines,index);
+      if(memory){index=memory.end;continue;}
       if(BROWSER_NOTICE.test(line))continue;
       if(REALTIME_MARKER.test(line)&&index<lines.length-1){
         if(index===1&&TAG_LINE.test(lines[0]))out[out.length-1]='';
@@ -411,6 +436,25 @@
         box.append(node);
       }
       return box;
+    }
+    function memoryCitationCard({entries,rollouts}) {
+      const card=document.createElement('details'),summary=document.createElement('summary');
+      card.className='memory-citations';
+      summary.textContent=t('记忆引用')+' · '+entries.length;
+      const list=document.createElement('ul');
+      for(const {location,note} of entries){
+        const item=document.createElement('li'),source=document.createElement('code');
+        source.textContent=location;item.append(source);
+        if(note){const description=document.createElement('span');description.textContent=note;item.append(description);}
+        list.append(item);
+      }
+      card.append(summary,list);
+      if(rollouts.length){
+        const ids=document.createElement('div');ids.className='memory-rollouts';ids.append(t('历史会话 ID'));
+        for(const id of rollouts){const code=document.createElement('code');code.textContent=id;ids.append(code);}
+        card.append(ids);
+      }
+      return card;
     }
     // 行内指令的展示：文件引用 → 文件名标签（带 :行[-行] 定位后缀时一并显示），
     // 网址引用 → 网址本身；后续操作 → 把提示词填进输入框的按钮。
@@ -607,6 +651,7 @@
       else if(part.type==='comments')body.append(codeCommentsCard(part.items));
       else if(part.type==='git')body.append(gitReceiptsCard(part.items));
       else if(part.type==='browser')body.append(browserNoticesCard(part.items));
+      else if(part.type==='memory')body.append(memoryCitationCard(part));
       else appendTokens(markdown.parse(part.text, {}), body);
     }
     node.append(body);

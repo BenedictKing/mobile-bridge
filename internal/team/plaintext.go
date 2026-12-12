@@ -24,7 +24,7 @@ var (
 // 表格分隔行与代码围栏行整行去掉。保留换行，由调用方决定是否压成一行。
 // 完整结果应在界面上按 Markdown 渲染，这里只服务于定高的预览与摘要。
 // Codex、ZCode 的回复指令先压成读者看到的样子（textutil.PlainAssistantDirectives）：
-// 文件引用只留文件名，后续操作只留标签，评审评论读成一行，Git 回执不出现。
+// 文件引用只留文件名，后续操作只留标签，评审评论读成一行，Git 回执和记忆引用不出现。
 func MarkdownPlainText(text string) string {
 	lines := strings.Split(textutil.PlainAssistantDirectives(text), "\n")
 	out := lines[:0]

@@ -2669,6 +2669,8 @@ const en={
   "后端/算法": "Backend/algorithms",
   "代码审查": "Code review",
   "浏览器操作": "Browser automation",
+  "记忆引用": "Memory citations",
+  "历史会话 ID": "Previous session IDs",
   "方案顾问": "Solution advisor",
   "文案顾问": "Copywriting advisor",
   "要添加的 Agent": "Agent to add",

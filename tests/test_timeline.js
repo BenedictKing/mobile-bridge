@@ -1412,7 +1412,7 @@ test('a browser marker that is the last reply text of a finished turn stays with
   const marker={key:'m',role:'assistant',phase:'final_answer',order:1,turnId:'t1',text:'::browser-complete{title="Found no browser session"}',version:'v1'};
   timeline.apply({epoch:'e',sequence:1,meta:{status:'active',latestUserTurnId:'t1'},rows:[{key:'u',role:'user',order:0,turnId:'t1',text:'open the site',version:'v1'},marker]});
   assert.equal(timeline.nodes.get('m').node.hidden,true,'hidden while the turn may still produce a reply');
-  timeline.apply({epoch:'e',sequence:2,meta:{status:'idle',latestUserTurnId:'t1'},rows:[]});
+  timeline.apply({epoch:'e',sequence:2,meta:{status:'idle',latestUserTurnId:'t1'},rows:[{key:'blank',role:'assistant',order:2,turnId:'t1',text:'\u200b',version:'v1'}]});
   assert.equal(timeline.nodes.get('m').node.hidden,false,'the turn ended without any other reply text');
   timeline.setVisibility({showReasoning:true,showProcess:false});
   assert.equal(timeline.nodes.get('m').node.hidden,false);
@@ -1445,4 +1445,21 @@ test('a reply made only of browser markers has no copy button',()=>{
     const body={key:'a',role:'assistant',order:0,text:'::browser-complete{title="A"}\n\nAll set',version:'v1'};
     assert.equal(descendants(timeline.renderRow(body,false),'message-copy').length,1,'a reply with text keeps its copy button');
   }finally{delete global.window;timeline.dispose();}
+});
+
+test('blank assistant rows take no space until a live delta adds visible text',()=>{
+  const {timeline}=setup(),meta={status:'active',requests:[]};
+  const row=(key,text,extra={})=>({key,role:'assistant',text,turnId:'t1',order:0,version:'v1',...extra});
+  timeline.apply({epoch:'e',sequence:1,meta,rows:[row('blank',' \n\u200b\u200e'),row('file','\u200b',{attachments:[{type:'file',name:'output.txt'}]}),row('detail','\u200b',{truncated:true})]},true);
+  const node=key=>timeline.nodes.get(key).node;
+  const copies=key=>node(key).children.find(child=>child.className==='message-actions').children.length;
+  assert.equal(node('blank').hidden,true);
+  assert.equal(copies('blank'),0);
+  assert.equal(node('file').hidden,false);
+  assert.equal(copies('file'),0);
+  assert.equal(node('detail').hidden,false);
+  timeline.applyDelta({epoch:'e',sequence:2,rows:[{key:'blank',prevVersion:'v1',version:'v2',append:'正文'}]});
+  assert.equal(node('blank').hidden,false);
+  assert.equal(copies('blank'),1);
+  timeline.dispose();
 });

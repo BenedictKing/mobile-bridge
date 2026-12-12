@@ -461,11 +461,50 @@ func plainInline(line string) string {
 	return out.String()
 }
 
+var memoryCitationEntry = regexp.MustCompile(`^[^\r\n]+:[0-9]+(?:-[0-9]+)?\|note=\[[^\r\n]*\]$`)
+var memoryRolloutID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
+
+// memoryCitationLength consumes only a complete, standalone citation block.
+// See memoryCitationAt in web/markdown.js for the display parser.
+func memoryCitationLength(lines []string) int {
+	line := func(i int) string {
+		if i >= len(lines) {
+			return ""
+		}
+		return strings.TrimRight(lines[i], " \t\r\n")
+	}
+	if line(0) != "<oai-mem-citation>" || line(1) != "<citation_entries>" {
+		return 0
+	}
+	i := 2
+	for memoryCitationEntry.MatchString(line(i)) {
+		i++
+	}
+	if i == 2 || line(i) != "</citation_entries>" {
+		return 0
+	}
+	i++
+	if line(i) == "<rollout_ids>" {
+		i++
+		for memoryRolloutID.MatchString(line(i)) {
+			i++
+		}
+		if line(i) != "</rollout_ids>" {
+			return 0
+		}
+		i++
+	}
+	if line(i) == "</oai-mem-citation>" {
+		return i + 1
+	}
+	return 0
+}
+
 // PlainAssistantDirectives reduces the directives in a reply to what a reader
 // sees, for plain-text previews: file citations become file names, follow-ups
 // keep their label but never the prompt, review comments read as
 // "title — location body", and Git receipts, visualization references, the
-// voice marker and browser completion markers drop out. Fenced code, inline
+// voice marker, memory citations and browser completion markers drop out. Fenced code, inline
 // code and markers that do not parse stay as written; Markdown itself is left
 // to the caller.
 func PlainAssistantDirectives(text string) string {
@@ -474,7 +513,9 @@ func PlainAssistantDirectives(text string) string {
 	}
 	var out strings.Builder
 	fence, held := "", ""
-	for index, whole := range strings.SplitAfter(text, "\n") {
+	lines := strings.SplitAfter(text, "\n")
+	for index := 0; index < len(lines); index++ {
+		whole := lines[index]
 		if whole == "" {
 			continue
 		}
@@ -497,6 +538,12 @@ func PlainAssistantDirectives(text string) string {
 		}
 		out.WriteString(held)
 		held = ""
+		if strings.HasPrefix(line, "<oai-mem-citation>") {
+			if count := memoryCitationLength(lines[index:]); count != 0 {
+				index += count - 1
+				continue
+			}
+		}
 		if _, notice := browserNotice(line); notice {
 			continue
 		}

@@ -2,6 +2,7 @@ package textutil
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +124,24 @@ func TestPlainAssistantDirectives(t *testing.T) {
 	}
 	if got := PlainAssistantDirectives("普通回复"); got != "普通回复" {
 		t.Errorf("plain text must pass through: %q", got)
+	}
+}
+
+func TestPlainMemoryCitation(t *testing.T) {
+	block := "<oai-mem-citation>\n<citation_entries>\nMEMORY.md:3881-3881|note=[定位网页精炼本地回放及已有验证入口]\n</citation_entries>\n<rollout_ids>\n01a1dfad-fbbc-70b1-ae07-90c23ec83ee2\n</rollout_ids>\n</oai-mem-citation>"
+	for _, c := range []struct{ in, want string }{
+		{"正文\n\n" + block, "正文\n\n"},
+		{"正文\n" + block + "\n后续", "正文\n后续"},
+		{block, ""},
+	} {
+		if got := PlainAssistantDirectives(c.in); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
+	}
+	for _, input := range []string{"```xml\n" + block + "\n```", strings.TrimSuffix(block, "</oai-mem-citation>")} {
+		if got := PlainAssistantDirectives(input); got != input {
+			t.Errorf("changed literal example: %q", got)
+		}
 	}
 }
 
