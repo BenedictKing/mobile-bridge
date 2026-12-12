@@ -6,13 +6,14 @@ const vm=require('node:vm');
 const terminalRunStatuses=require('./helpers/team-terminal-statuses');
 
 // 从 app.js 抽出命令面板的纯函数段（与 test_queue.js 的抽取惯例一致）。
-// defaultCompact 模拟设置里的默认压缩档（BridgePresentation.defaultCompact）。
+// defaultCompact 模拟网关保存的默认压缩档：正式代码里是 app.js 上方的 compactDefault
+// 变量（由 loadUserSettings 写入），这里直接作为全局量注入。
 function extract({team=false,defaultCompact}={}){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('const COMPACT_PROMPTS=');
   const end=source.indexOf('function compactGateway',start);
   assert.ok(start>=0&&end>start,'composer command block not found in app.js');
-  const context={t:value=>value,currentId:'chat',compactChat:{busy:false},currentTeam:team,state:{id:'chat',agent:'kimi',agents:[{kind:'kimi'}]},window:{BridgePresentation:{defaultCompact:()=>defaultCompact}}};
+  const context={t:value=>value,currentId:'chat',compactChat:{busy:false},currentTeam:team,state:{id:'chat',agent:'kimi',agents:[{kind:'kimi'}]},compactDefault:defaultCompact||''};
   vm.runInNewContext(source.slice(start,end)+'\nthis.composerCommandRows=composerCommandRows;this.parseTeamCommand=parseTeamCommand;this.parseCompactCommand=parseCompactCommand;this.parsePlainCommand=parsePlainCommand;this.parseMigrateCommand=parseMigrateCommand;this.runMigrateCommand=runMigrateCommand;this.runGatewayCompact=runGatewayCompact;this.transcriptMaintenanceAvailable=transcriptMaintenanceAvailable;this.compactAvailable=compactAvailable;this.resolveDefaultCompact=resolveDefaultCompact;this.defaultCompactPreference=defaultCompactPreference;this.nativeCompactPrompt=nativeCompactPrompt;this.nativeCompactionDetails=nativeCompactionDetails;this.recoverNativeCompaction=recoverNativeCompaction;',context);
   return context;
 }

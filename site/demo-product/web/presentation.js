@@ -3,9 +3,8 @@
 const ChatAppearance=(()=>{
   // Graphite is the brand default. Settings saved before palette 2 still carry the old
   // default '#38450f' and are migrated once; olive picked afterwards is kept as a preset.
-  const defaults={palette:2,theme:'system',accent:'#1f2023',fontSize:16,codeSize:13,density:'standard',enterMode:'newline',defaultCompact:'main',showReasoning:true,showProcess:true,showAccounts:true};
+  const defaults={palette:2,theme:'system',accent:'#1f2023',fontSize:16,codeSize:13,density:'standard',enterMode:'newline',showReasoning:true,showProcess:true,showAccounts:true};
   const legacyAccent='#38450f';
-  const compactLevels=['bare','full','main','latest','gateway','gateway-full','gateway-latest'];
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
     const accent=/^#[0-9a-f]{6}$/i.test(value.accent)?value.accent.toLowerCase():defaults.accent;
@@ -15,7 +14,6 @@ const ChatAppearance=(()=>{
       codeSize:Number.isInteger(value.codeSize)&&value.codeSize>=11&&value.codeSize<=17?value.codeSize:defaults.codeSize,
       density:['compact','standard','relaxed'].includes(value.density)?value.density:defaults.density,
       enterMode:['newline','send'].includes(value.enterMode)?value.enterMode:defaults.enterMode,
-      defaultCompact:compactLevels.includes(value.defaultCompact)?value.defaultCompact:defaults.defaultCompact,
       showReasoning:typeof value.showReasoning==='boolean'?value.showReasoning:defaults.showReasoning,
       showProcess:typeof value.showProcess==='boolean'?value.showProcess:defaults.showProcess,
       showAccounts:typeof value.showAccounts==='boolean'?value.showAccounts:defaults.showAccounts};
@@ -90,7 +88,6 @@ if(typeof document!=='undefined')(()=>{
     get('appearance-font-value').textContent=settings.fontSize+' px';get('appearance-code-value').textContent=settings.codeSize+' px';
     get('appearance-reasoning').checked=settings.showReasoning;get('appearance-process').checked=settings.showProcess;
     get('appearance-enter-mode').value=settings.enterMode;updateSendHint();
-    if(get('appearance-compact'))get('appearance-compact').value=settings.defaultCompact;
     document.querySelectorAll('[data-accent]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accent===settings.accent.toLowerCase())));
   }
   function change(values){preserveReading(()=>{settings=ChatAppearance.normalize({...settings,...values});apply();save();});}
@@ -132,7 +129,7 @@ if(typeof document!=='undefined')(()=>{
   syncViewport();
   const pageState=new MutationObserver(()=>document.body.classList.toggle('chat-detail',!get('app').hidden&&get('app').classList.contains('chat-open')));
   pageState.observe(get('app'),{attributes:true,attributeFilter:['hidden','class']});
-  document.querySelectorAll('[data-open-appearance]').forEach(button=>button.onclick=()=>{get('appearance-dialog').showModal();window.loadNotificationDefaults?.();window.loadJevSettings?.();window.loadConventions?.();});
+  document.querySelectorAll('[data-open-appearance]').forEach(button=>button.onclick=()=>{get('appearance-dialog').showModal();window.loadNotificationDefaults?.();window.loadJevSettings?.();window.loadConventions?.();window.loadUserSettings?.();});
   // 团队主控会话不可删除：由 app.js 按当前会话决定是否显示删除入口。
   get('chat-details-button').onclick=()=>{get('details-title').textContent=get('chat-title').textContent;window.syncChatDetailsDelete?.();get('chat-details-dialog').showModal();};
   // This script is loaded after app.js, which binds the existing close controls.
@@ -143,7 +140,6 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-code').oninput=()=>change({codeSize:Number(get('appearance-code').value)});
   get('appearance-density').onchange=()=>change({density:get('appearance-density').value});
   get('appearance-enter-mode').onchange=()=>change({enterMode:get('appearance-enter-mode').value});
-  if(get('appearance-compact'))get('appearance-compact').onchange=()=>change({defaultCompact:get('appearance-compact').value});
   get('appearance-reasoning').onchange=()=>change({showReasoning:get('appearance-reasoning').checked});
   get('appearance-process').onchange=()=>change({showProcess:get('appearance-process').checked});
   document.querySelectorAll('[data-accent]').forEach(button=>button.onclick=()=>change({accent:button.dataset.accent}));
@@ -177,7 +173,7 @@ if(typeof document!=='undefined')(()=>{
   }else get('gateway-change').hidden=true;
   get('appearance-reset').onclick=()=>change(ChatAppearance.defaults);
   system.addEventListener('change',()=>{if(settings.theme==='system')preserveReading(apply);});
-  window.BridgePresentation={resizeMessage,relabel,openChat:()=>{setCollapsed(false);requestAnimationFrame(resizeMessage);},showError:()=>setCollapsed(false),defaultCompact:()=>settings.defaultCompact};
+  window.BridgePresentation={resizeMessage,relabel,openChat:()=>{setCollapsed(false);requestAnimationFrame(resizeMessage);},showError:()=>setCollapsed(false)};
   apply();relabel();resizeMessage();
   document.body.classList.toggle('chat-detail',!get('app').hidden&&get('app').classList.contains('chat-open'));
 })();

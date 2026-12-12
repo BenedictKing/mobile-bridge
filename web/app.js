@@ -206,6 +206,7 @@ function wakeForeground(){
   BridgeTransport.wake?.();
   chatTimeline?.refill?.();
   window.BridgeOutbox?.flush(outboxChat());
+  refreshUserSettings();
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)wakeForeground();});
 // Cellular/Wi-Fi handoffs recover without a visibility change; the SSE can
@@ -227,7 +228,7 @@ async function start(){
   if(!auth.authenticated){showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;BridgeConnection.authenticated(csrf);await enter();
 }
 async function enter(){
-  $('login').hidden=true;$('app').hidden=false;BridgeBootstrap?.ready();accountsPanel?.refresh();
+  $('login').hidden=true;$('app').hidden=false;BridgeBootstrap?.ready();accountsPanel?.refresh();refreshUserSettings();
   if(teamChat)try{const value=await teamRequest('/api/teams');teamChat.setTeams(value.teams||[]);renderTeamSidebarTeams(value.teams||[]);if(value.ledgerWarning)toast(value.ledgerWarning);}catch(error){toast(error.message);}
   try{const value=await api('/api/projects');projectDirectory=value.projects||[];hiddenProjectCwds=new Set(value.hiddenCwds||[]);}catch(error){toast(error.message);}
   const list=loadList(true).catch(e=>toast(e.message)),dashboardRoute=location.hash==='#teams',runRoute=typeof parseRunHash==='function'?parseRunHash():null,teamRoute=typeof parseTeamHash==='function'?parseTeamHash():null;
@@ -1078,6 +1079,39 @@ async function saveConventions(){
   catch(error){$('conventions-error').textContent=t(error.message);await window.loadConventions();return false;}
 }
 $('conventions-artifact-paths').onchange=()=>{conventionsDirty=true;};
+// 默认压缩档是跟着用户走的习惯：随网关保存，各设备一致。'' 表示本页还没读到网关的值。
+let compactDefault='',userSettingsRequest=0,compactDirty=false;
+window.loadUserSettings=async()=>{
+  const request=++userSettingsRequest;
+  $('appearance-compact').disabled=true;$('compact-default-error').textContent='';
+  try{
+    let result=await api('/api/user-settings');if(request!==userSettingsRequest)return;
+    // 旧版把默认档存在本机外观设置里。网关从没保存过时沿用本机的旧档并上传，之后以网关为准。
+    if(!result.configured){
+      let legacy='';
+      try{legacy=JSON.parse(localStorage.getItem('bridge-appearance')||'null')?.defaultCompact;}catch{}
+      if(COMPACT_PREF_LABELS[legacy]&&legacy!=='main')result=await api('/api/user-settings',{defaultCompact:legacy});
+      if(request!==userSettingsRequest)return;
+    }
+    compactDefault=result.defaultCompact||'';
+    $('appearance-compact').value=defaultCompactPreference();$('appearance-compact').disabled=false;compactDirty=false;
+  }catch(error){if(request===userSettingsRequest)$('compact-default-error').textContent=t(error.message);}
+};
+// 与其余服务端设置一样先暂存，点「保存」才提交。
+async function saveCompactDefault(){
+  if(!compactDirty)return true;
+  $('appearance-compact').disabled=true;
+  try{
+    await api('/api/user-settings',{defaultCompact:$('appearance-compact').value});
+    compactDefault=$('appearance-compact').value;$('appearance-compact').disabled=false;compactDirty=false;
+    return true;
+  }
+  // 先重读再写原因：重读会清掉旧的错误文字。
+  catch(error){await window.loadUserSettings();$('compact-default-error').textContent=t(error.message);return false;}
+}
+$('appearance-compact').onchange=()=>{compactDirty=true;};
+// 进入工作台和回到前台时重读，另一台设备改过的档位不继续沿用；设置弹窗开着时不重读，免得盖掉未保存的选择。
+function refreshUserSettings(){if(!$('app').hidden&&!$('appearance-dialog').open)window.loadUserSettings?.();}
 // The one save button for every server-persisted setting in this dialog;
 // appearance stays browser-local and immediate.
 $('settings-save').onclick=async()=>{
@@ -1088,6 +1122,7 @@ $('settings-save').onclick=async()=>{
   if(notificationDirty&&!await saveNotificationDefaults())ok=false;
   if(await saveConventions()){await window.loadConventions();}
   else ok=false;
+  if(!await saveCompactDefault())ok=false;
   button.disabled=false;
   if(ok)$('appearance-dialog').close();
   else{
@@ -1193,9 +1228,9 @@ async function newTeamLeadContext(team,expectedSessionId){
 }
 // 命令面板只服务普通会话；团队输入始终交给 Lead 路由。
 const COMPACT_PREF_LABELS={bare:'原生 · 纯净',full:'原生 · 完整',main:'原生 · 主要',latest:'原生 · 最新',gateway:'网关 · 主要','gateway-full':'网关 · 完整','gateway-latest':'网关 · 最新'};
+// compactDefault 来自网关（见 loadUserSettings）；本页还没读到或值未知时按 main。
 function defaultCompactPreference(){
-  const value=typeof window!=='undefined'&&window.BridgePresentation?.defaultCompact?window.BridgePresentation.defaultCompact():'';
-  return COMPACT_PREF_LABELS[value]?value:'main';
+  return COMPACT_PREF_LABELS[compactDefault]?compactDefault:'main';
 }
 function resolveDefaultCompact(){
   const pref=defaultCompactPreference();

@@ -66,6 +66,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 	"github.com/BenedictKing/mobile-bridge/internal/tunnel"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
+	"github.com/BenedictKing/mobile-bridge/internal/usersettings"
 	"github.com/BenedictKing/mobile-bridge/internal/zcode"
 )
 
@@ -597,6 +598,7 @@ func runGateway(args []string) {
 		server.Plans = planStore
 	}
 	server.Conventions = conventions.New(filepath.Join(dataDir, "conventions.json"))
+	server.UserSettings = usersettings.New(filepath.Join(dataDir, "user-settings.json"))
 	var quickTunnel *tunnel.Quick
 	sshForwards := []*tunnel.SSHForward{}
 	fixedBase := registerGatewayOrigins(server, trustedOrigins(dataDir, preferences))

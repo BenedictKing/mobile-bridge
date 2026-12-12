@@ -95,7 +95,8 @@ test('segmented mode control keeps selection and exposes gateway Goal on remote 
 function goalCommandSuggestions(view){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('const COMPACT_PREF_LABELS='),end=source.indexOf('// parseCompactCommand',start);
-  const context={window:{},currentTeam:null,state:view,t:value=>value};
+  // compactDefault 是网关保存的默认压缩档（app.js 上方由 loadUserSettings 写入），这里按「还没读到」注入。
+  const context={window:{},currentTeam:null,state:view,t:value=>value,compactDefault:''};
   vm.runInNewContext(source.slice(start,end),context);
   return context.composerCommandRows('goal');
 }

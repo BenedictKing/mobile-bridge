@@ -44,6 +44,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/team"
 	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
+	"github.com/BenedictKing/mobile-bridge/internal/usersettings"
 	"github.com/google/uuid"
 )
 
@@ -125,6 +126,7 @@ type Server struct {
 	NotificationDir string
 	Jev             *jev.Settings
 	Conventions     *conventions.Settings
+	UserSettings    *usersettings.Settings
 	Account         *account.Manager
 	Pool            *accpool.Manager
 	Goal            *goal.Manager
@@ -1299,6 +1301,31 @@ func (h *handler) handleMethod(write bool) {
 			return
 		}
 		h.output(http.StatusOK, h.server.Conventions.Public(), contentTypeJSON, "")
+	case path == "/api/user-settings":
+		// Cross-device user habits (the default compaction level). The gateway
+		// only stores them; clients read the value to act on it.
+		if h.session(write) == nil {
+			return
+		}
+		if h.server.UserSettings == nil {
+			h.fail(http.StatusConflict, errorBody("当前网关未启用用户设置"))
+			return
+		}
+		if write {
+			value, err := h.readJSON()
+			if err != nil {
+				h.fail(http.StatusBadRequest, errorBody(err.Error()))
+				return
+			}
+			result, updateErr := h.server.UserSettings.Update(value.(*jsoncompat.Object))
+			if updateErr != nil {
+				h.fail(http.StatusBadRequest, errorBody(updateErr.Error()))
+				return
+			}
+			h.output(http.StatusOK, result, contentTypeJSON, "")
+			return
+		}
+		h.output(http.StatusOK, h.server.UserSettings.Public(), contentTypeJSON, "")
 	default:
 		// The auth gate runs before every unmatched path (Python's
 		// authorized() precedes all remaining routing).
