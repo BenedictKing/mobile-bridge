@@ -16,7 +16,7 @@ function iconAction(button,icon,label){
 
 // 工具调用行不止一种 kind：ACP 管线的 toolCall、桌面回放的 storedToolEvent、
 // MCP 的 mcpToolCall/dynamicToolCall。折叠行为按「是否工具行」统一判定。
-const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall|collabAgentToolCall)$/;
+const TOOL_ROW_KINDS=/^(toolCall|tool_call|storedToolEvent|mcpToolCall|dynamicToolCall|collabAgentToolCall|webSearch)$/;
 // userIndex contains only user rows and omits role, so recognize its protocol entries by prefix too.
 const internalTeamProtocolRow=row=>(row?.role==='user'||row?.role==null)&&/^\s*\[(?:Team delegation|Team context|Team review|Team historical issue routing|Team issue routing|Team account quotas|Team background tasks)\]/i.test(String(row.text||''));
 // Codex 的目标续跑与中断提醒是模型输入，不是用户发言；闭合标签后另有正文时不作隐藏。
@@ -141,6 +141,35 @@ const approvedReview=(row,text)=>{
   try{const value=JSON.parse(text);return /^(approved|allow)$/.test(value?.decision||value?.review?.decision||value?.status);}catch{return false;}
 };
 const compactionRow=row=>row.role==='activity'&&(row.kind==='contextCompaction'||row.title==='contextCompaction');
+const webAddress=text=>{
+  if(!/^https?:\/\/\S+$/i.test(text))return null;
+  try{return new URL(text);}catch{return null;}
+};
+// 旧网关把整个事件放进正文，180 字预览可能还没到 query。等详情加载再解析。
+const webSearchContent=(row,text)=>{
+  let title=row.title,body=String(text||'');
+  if(!['网页搜索','打开网页','页内查找'].includes(title)){
+    title='网页搜索';
+    if(/^\s*\{/.test(body)){
+      let value;try{value=JSON.parse(body);}catch{}
+      const action=value?.action,fields=[];
+      if(['openPage','open_page'].includes(action?.type)){
+        title='打开网页';fields.push(action.url);
+      }else if(['findInPage','find_in_page'].includes(action?.type)){
+        title='页内查找';fields.push(action.pattern,action.url);
+      }else{
+        fields.push(action?.query);
+        if(Array.isArray(action?.queries))fields.push(...action.queries);
+      }
+      const lines=fields.filter(item=>typeof item==='string'&&item.trim()).map(item=>item.trim());
+      body=lines.length?[...new Set(lines)].join('\n'):typeof value?.query==='string'?value.query:'';
+    }
+  }
+  const first=body.split('\n',1)[0],summary=webAddress(first)?.hostname||first;
+  const chars=Array.from(summary),short=chars.length>44?chars.slice(0,44).join('')+'…':summary;
+  const status={inProgress:'进行中',failed:'失败',interrupted:'已中断',cancelled:'已取消'}[row.status];
+  return {label:[timelineText(title),short,status&&timelineText(status)].filter(Boolean).join(' · '),body};
+};
 const compactionStatusText=status=>timelineText({inProgress:'压缩中',completed:'已完成',interrupted:'已中断'}[status]||'状态待同步');
 const compactionContent=(row,text)=>{
   let status=row.status,source,value;
@@ -278,6 +307,7 @@ const rowLabel=(row,text=row.text)=>{
   if(row.role!=='activity')return row.role==='user'?timelineText('你'):timelineText('执行错误');
   if(maintenanceRow(row))return row.text;
   if(steeredRow(row))return timelineText('已向进行中的对话补充指示');
+  if(row.kind==='webSearch')return webSearchContent(row,text).label;
   if(approvalReviewRow(row))return timelineText('自动审批审查')+(row.status?' · '+approvalReviewStatus(row.status):'');
   if(compactionRow(row))return timelineText('上下文压缩')+' · '+compactionStatusText(compactionContent(row,text).status);
   if(subagentRow(row))return subagentLabel(row);
@@ -741,6 +771,16 @@ class ChatTimeline {
           body.textContent=taskNotice(row,text)?.text??text;
         }else if(sleepRow(row)){
           body.textContent=sleepContent(row,text);
+        }else if(row.kind==='webSearch'){
+          const search=webSearchContent(row,text),complete=detail?detail.next===null:!row.truncated;
+          heading.textContent=search.label;
+          for(const line of search.body.split('\n')){
+            if(body.firstChild)body.append('\n');
+            const url=complete&&webAddress(line);
+            if(!url){body.append(line);continue;}
+            const link=document.createElement('a');link.href=url.href;link.textContent=line;
+            link.target='_blank';link.rel='noopener noreferrer';body.append(link);
+          }
         }else if(approvalReviewRow(row)){
           node.dataset.approvalStatus=approvedReview(row,text)?'approved':'';
           body.textContent=approvalReviewText(text,row);

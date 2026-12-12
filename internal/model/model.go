@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -438,6 +439,41 @@ func toolOutputText(item *jsoncompat.Object) string {
 	return string(jsoncompat.EncodePythonDefault(value))
 }
 
+// Extract the action before the timeline takes its bounded activity preview.
+func webSearchContent(item *jsoncompat.Object) (string, string) {
+	query, _ := item.MustGet("query").(string)
+	action := obj(item.MustGet("action"))
+	if action == nil {
+		return "网页搜索", strings.TrimSpace(query)
+	}
+	var lines []string
+	add := func(value any) {
+		text, _ := value.(string)
+		if text = strings.TrimSpace(text); text != "" && !slices.Contains(lines, text) {
+			lines = append(lines, text)
+		}
+	}
+	title := "网页搜索"
+	switch action.MustGet("type") {
+	case "openPage", "open_page":
+		title = "打开网页"
+		add(action.MustGet("url"))
+	case "findInPage", "find_in_page":
+		title = "页内查找"
+		add(action.MustGet("pattern"))
+		add(action.MustGet("url"))
+	default:
+		add(action.MustGet("query"))
+		for _, value := range orEmptyArray(action.MustGet("queries")).Items {
+			add(value)
+		}
+	}
+	if len(lines) == 0 {
+		add(query)
+	}
+	return title, strings.Join(lines, "\n")
+}
+
 func normalizeTurnItem(item *jsoncompat.Object, turnStatus, sessionID string, persist ImagePersister) *jsoncompat.Object {
 	kindValue := any("unknown")
 	if value, ok := item.Get("type"); ok {
@@ -524,6 +560,12 @@ func normalizeTurnItem(item *jsoncompat.Object, turnStatus, sessionID string, pe
 		row.Set("role", "activity")
 		row.Set("title", "上下文压缩")
 		row.Set("status", status)
+		row.Set("text", text)
+	case "webSearch", "WebSearch", "web_search_call":
+		title, text := webSearchContent(item)
+		row.Set("kind", "webSearch")
+		row.Set("role", "activity")
+		row.Set("title", title)
 		row.Set("text", text)
 	case "automaticApprovalReview":
 		row.Set("role", "activity")

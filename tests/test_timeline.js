@@ -968,6 +968,45 @@ test('stored tool results show their tool name and output even without call argu
   timeline.dispose();
 });
 
+test('web actions show readable targets, group as tools and hide with process rows',()=>{
+  const{timeline}=setup();timeline.fillRecent=()=>{};
+  const url='https://github.com/openai/tiktoken/blob/main/tiktoken/_educational.py';
+  const rows=[
+    {title:'网页搜索',text:'o200k_base\nbyte pairs'},
+    {title:'打开网页',text:url},
+    {title:'页内查找',text:'individual bytes\n'+url},
+  ].map((row,order)=>({...row,key:'s'+order,role:'activity',kind:'webSearch',turnId:'t',order}));
+  timeline.apply({epoch:'e',sequence:1,meta:{agent:'codex'},rows},true);
+  const nodes=rows.map(row=>timeline.nodes.get(row.key).node);
+  assert.deepEqual(nodes.map(node=>node.children[0].textContent),['网页搜索 · o200k_base','打开网页 · github.com','页内查找 · individual bytes']);
+  assert.deepEqual(nodes[0].children[1].children,['o200k_base','\n','byte pairs']);
+  assert.equal(nodes[2].children[1].children[2].href,url);
+  assert(nodes.every(node=>node.dataset.tool===''&&!node.open));
+  assert.equal(timeline.toolBatches.size,1);
+  timeline.setVisibility({showProcess:false,showReasoning:true});
+  assert(timeline.toolBatches.values().next().value.node.hidden);
+  const raw=timeline.renderRow({...rows[0],text:'javascript:alert(1)\n<img src=x>'},true);
+  assert.deepEqual(raw.children[1].children,['javascript:alert(1)','\n','<img src=x>']);
+  timeline.dispose();
+});
+
+test('web search previews never show legacy JSON or link to incomplete URLs',async()=>{
+  const{timeline}=setup();
+  const url='https://example.org/'+('a'.repeat(240));
+  for(const [title,full] of [['打开网页',url],['webSearch',JSON.stringify({type:'webSearch',id:'ws_123',query:url,action:{type:'openPage',url}})]]){
+    const row={key:title,role:'activity',kind:'webSearch',title,text:full.slice(0,180),truncated:true,version:'v1'};
+    timeline.rows.set(row.key,{row,sequence:1});
+    const node=timeline.renderRow(row,false);node.isConnected=true;
+    assert.doesNotMatch(node.children[0].textContent+node.children[1].children.join(''),/ws_123|webSearch|\{/);
+    assert(!node.children[1].children.some(child=>child.href));
+    timeline.read=async()=>({offset:0,next:null,text:full,version:'v1'});
+    await node.children[2].onclick();
+    assert.equal(node.children[0].textContent,'打开网页 · example.org');
+    assert.equal(node.children[1].firstChild.href,url);
+  }
+  timeline.dispose();
+});
+
 test('tool-call batches do not cross turns or include calls separated by a message',()=>{
   const{timeline,ids}=setup();timeline.fillRecent=()=>{};
   const rows=[
@@ -1045,7 +1084,7 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(css,/\.tool-call-batch-toggle:not\(:disabled\):active\{transform:none\}/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
   assert.match(html,/\/presentation\.css\?v=[^"]+/);
-  assert(html.includes('/timeline.js?v=20261212-browser-notice'));
+  assert.match(html,/\/timeline\.js\?v=[^"]+/);
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
   assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
   assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');

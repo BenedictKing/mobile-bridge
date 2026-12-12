@@ -163,7 +163,7 @@ const migrationImageMarker = "[image attachment omitted / 图片附件未迁移]
 // transcript (scope "main" only).
 func isMigrationNoise(message *jsoncompat.Object) bool {
 	switch strings.ToLower(strings.TrimSpace(stringField(message, "kind"))) {
-	case "toolcall", "tool_call", "mcptoolcall", "dynamictoolcall", "function_call", "custom_tool_call":
+	case "toolcall", "tool_call", "mcptoolcall", "dynamictoolcall", "function_call", "custom_tool_call", "websearch":
 		return true
 	}
 	title := ""

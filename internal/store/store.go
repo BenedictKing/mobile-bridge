@@ -122,6 +122,7 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 	var current *jsoncompat.Object
 	var items *jsoncompat.Array
 	var messages rolloutMessages
+	searches := make(map[string]*jsoncompat.Object)
 	historyTurn := func() {
 		current = jsoncompat.NewObject()
 		current.Set("turnId", "history")
@@ -167,9 +168,44 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			messages.add(items, role, dialogue, native)
 			continue
 		}
+		// The same search is recorded as both a completed item and a response
+		// item. Keep its first position, taking the query and status from either.
+		var search *jsoncompat.Object
+		if native {
+			if item := obj(payload.MustGet("item")); item != nil && (item.MustGet("type") == "WebSearch" || item.MustGet("type") == "webSearch") {
+				search = item
+			}
+		} else if recordType == "response_item" && payloadType == "web_search_call" {
+			search = payload
+		}
+		if search != nil {
+			if current == nil {
+				historyTurn()
+			}
+			id, _ := search.MustGet("id").(string)
+			row := searches[id]
+			if row == nil {
+				row = jsoncompat.NewObject()
+				if id != "" {
+					searches[id] = row
+				} else {
+					id = strconv.Itoa(len(items.Items))
+				}
+				row.Set("id", id)
+				row.Set("type", "webSearch")
+				items.Items = append(items.Items, row)
+			}
+			for _, key := range []string{"query", "action", "status"} {
+				if value := search.MustGet(key); value != nil {
+					row.Set(key, value)
+				}
+			}
+			continue
+		}
 		switch {
 		case recordType == "event_msg" && payloadType == "task_started":
 			messages = rolloutMessages{}
+			clear(searches)
 			current = jsoncompat.NewObject()
 			current.Set("turnId", payload.MustGet("turn_id"))
 			current.Set("status", "inProgress")

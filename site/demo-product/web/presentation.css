@@ -204,6 +204,9 @@ main{background:var(--page);overflow:hidden}
 .message pre,.activity pre{background:var(--code);border-color:var(--line);font-size:var(--code-size);border-radius:var(--r-sm)}
 .activity{margin:0;font-size:13px}
 .activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
+.activity[data-kind=webSearch] summary{overflow-wrap:anywhere}
+.activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
+.activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
 .activity.status-event{padding:5px 0;color:var(--muted)}
 .activity.timeline-row:has(summary:first-child){border-left-color:var(--control)}
 .tool-call-batch{display:block;margin:0 0 12px;padding-left:12px;border-left:2px solid var(--control);font-size:13px}
