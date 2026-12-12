@@ -1076,7 +1076,8 @@ async function saveConventions(){
     conventionsDirty=false;
     return true;
   }
-  catch(error){$('conventions-error').textContent=t(error.message);await window.loadConventions();return false;}
+  // 先重读再写原因：重读会清掉旧的错误文字。
+  catch(error){await window.loadConventions();$('conventions-error').textContent=t(error.message);return false;}
 }
 $('conventions-artifact-paths').onchange=()=>{conventionsDirty=true;};
 // 默认压缩档是跟着用户走的习惯：随网关保存，各设备一致。'' 表示本页还没读到网关的值。
