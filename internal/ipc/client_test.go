@@ -52,6 +52,15 @@ func TestDesktopRequestRoundTripAndTimeoutCleanup(t *testing.T) {
 		response.Set("result", jsoncompat.NewObject())
 		frame, _ := EncodeFrame(response)
 		_, _ = agentConn.Write(frame)
+		for _, kind := range []string{"error", "unexpected"} {
+			if _, err := DecodeFrame(agentConn); err != nil {
+				return
+			}
+			response.Set("resultType", kind)
+			response.Set("error", "not accepted")
+			frame, _ := EncodeFrame(response)
+			_, _ = agentConn.Write(frame)
+		}
 		// Keep consuming the next request so the client can reach its timeout
 		// path without blocking on the pipe write.
 		_, _ = DecodeFrame(agentConn)
@@ -60,6 +69,13 @@ func TestDesktopRequestRoundTripAndTimeoutCleanup(t *testing.T) {
 	result, err := desktop.Request("thread-owner-discovery", jsoncompat.NewObject(), "", "local", time.Second)
 	if err != nil || result == nil {
 		t.Fatalf("round trip failed: result=%v err=%v", result, err)
+	}
+	for _, rejected := range []bool{true, false} {
+		_, err := desktop.Request("thread-owner-discovery", jsoncompat.NewObject(), "", "local", time.Second)
+		var refusal *Rejection
+		if err == nil || errors.As(err, &refusal) != rejected {
+			t.Fatalf("expected rejection=%t, got %v", rejected, err)
+		}
 	}
 
 	_, err = desktop.Request("thread-owner-discovery", jsoncompat.NewObject(), "", "local", time.Millisecond)

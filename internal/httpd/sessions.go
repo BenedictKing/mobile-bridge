@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|input|read))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -289,24 +289,6 @@ func noPendingInput() *jsoncompat.Object {
 // Returns false when the path is not a session route.
 func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path string,
 	query map[string][]string) bool {
-	if write && h.server.Uploads != nil {
-		if match := threadRoute.FindStringSubmatch(path); match != nil && match[2] == "uploads" {
-			id := queryValue(query, "id", "")
-			name := queryValue(query, "name", "")
-			data, err := readBodyLimit(h.request, uploads.MaxFile)
-			if err != nil {
-				h.fail(http.StatusBadRequest, errorBody(err.Error()))
-				return true
-			}
-			result, putErr := h.server.Uploads.Put(match[1], id, name, data)
-			if putErr != nil {
-				h.fail(http.StatusBadRequest, errorBody(putErr.Error()))
-			} else {
-				h.output(http.StatusOK, result, contentTypeJSON, "")
-			}
-			return true
-		}
-	}
 	match := threadRoute.FindStringSubmatch(path)
 	if match == nil {
 		return false
@@ -323,6 +305,30 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			return true
 		}
 		defer unlock()
+	}
+	if write && action == "archive" {
+		h.handleCodexArchive(threadID)
+		return true
+	}
+	if write && action != "delete" && action != "read" && action != "notifications" && h.server.codexArchived(threadID) {
+		h.fail(http.StatusConflict, errorBody(archivedHint))
+		return true
+	}
+	if write && action == "uploads" && h.server.Uploads != nil {
+		id := queryValue(query, "id", "")
+		name := queryValue(query, "name", "")
+		data, err := readBodyLimit(h.request, uploads.MaxFile)
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return true
+		}
+		result, putErr := h.server.Uploads.Put(threadID, id, name, data)
+		if putErr != nil {
+			h.fail(http.StatusBadRequest, errorBody(putErr.Error()))
+		} else {
+			h.output(http.StatusOK, result, contentTypeJSON, "")
+		}
+		return true
 	}
 	if action == "notifications" && h.server.NotificationDir != "" {
 		var value *jsoncompat.Object
@@ -527,21 +533,12 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		return true
 	}
 	if write && h.server.Codex != nil {
-		if action == "uploads" && h.server.Uploads != nil {
-			id := queryValue(query, "id", "")
-			name := queryValue(query, "name", "")
-			data, err := readBodyLimit(h.request, uploads.MaxFile)
-			if err != nil {
-				h.fail(http.StatusBadRequest, errorBody(err.Error()))
+		switch action {
+		case "settings", "stop", "respond", "input", "message-action", "history":
+			if h.server.terminalAwaitingAttach(threadID) {
+				h.fail(http.StatusConflict, errorBody(errTerminalOffline.Error()))
 				return true
 			}
-			result, putErr := h.server.Uploads.Put(threadID, id, name, data)
-			if putErr != nil {
-				h.fail(http.StatusBadRequest, errorBody(putErr.Error()))
-			} else {
-				h.output(http.StatusOK, result, contentTypeJSON, "")
-			}
-			return true
 		}
 		body, err := h.readJSON()
 		if err != nil {
@@ -558,30 +555,31 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			}
 			return true
 		case "send":
-			text, _ := body.(*jsoncompat.Object).MustGet("text").(string)
-			if text == "" {
+			payload := readSubmissionPayload(body.(*jsoncompat.Object))
+			id, text, mode, workMode := payload.id, payload.text, payload.mode, payload.workMode
+			if raw, ok := body.(*jsoncompat.Object).MustGet("attachments").(*jsoncompat.Array); ok && len(raw.Items) != len(payload.attachments) {
+				h.fail(http.StatusBadRequest, errorBody("附件记录无效"))
+				return true
+			}
+			if strings.TrimSpace(text) == "" && (len(payload.attachments) == 0 || workMode == "goal") {
 				h.fail(http.StatusBadRequest, errorBody("消息内容不能为空"))
 				return true
 			}
-			id, _ := body.(*jsoncompat.Object).MustGet("id").(string)
-			mode, _ := body.(*jsoncompat.Object).MustGet("mode").(string)
-			workMode, _ := body.(*jsoncompat.Object).MustGet("workMode").(string)
 			if workMode == "goal" {
 				// Native goals: command ledger + transport write + activation
 				// turn, replacing a plain prompt entirely (the activation
 				// itself rides the queue ledger separately).
-				h.handleGoalCreate(h.server.goalTransportFor(threadID), threadID, readSubmissionPayload(body.(*jsoncompat.Object)))
+				h.handleGoalCreate(h.server.goalTransportFor(threadID), threadID, payload)
 				return true
 			}
-			// Queue semantics (Python send): mode "queue" joins the durable
-			// ledger and returns immediately; a direct send records first so
-			// a retried request is a duplicate, never a double turn.
+			// Mode "queue" joins the durable ledger before steering;
+			// direct sends record first too, so a retry cannot start a second turn.
 			if h.server.Queue != nil {
 				if mode == "queue" {
-					h.handleQueuedSend(threadID, body.(*jsoncompat.Object))
+					h.handleQueuedSend(threadID, payload, true)
 					return true
 				}
-				duplicate, prior, recordErr := h.recordDirectSend(threadID, readSubmissionPayload(body.(*jsoncompat.Object)))
+				duplicate, prior, recordErr := h.recordDirectSend(threadID, payload)
 				if recordErr != nil {
 					status := http.StatusBadRequest
 					if isQueueStoreError(recordErr) {
@@ -595,34 +593,19 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 					return true
 				}
 			}
-			var attachments []codex.AttachmentInput
 			nativeAttempted := false
 			defer func() {
 				if !nativeAttempted && h.server.Queue != nil {
 					_ = h.server.Queue.failEntry(threadID, id, "提交校验未通过，消息尚未发送")
 				}
 			}()
-			if raw, ok := body.(*jsoncompat.Object).MustGet("attachments").(*jsoncompat.Array); ok {
-				for _, value := range raw.Items {
-					entry, ok := value.(*jsoncompat.Object)
-					if !ok {
-						h.fail(http.StatusBadRequest, errorBody("附件记录无效"))
-						return true
-					}
-					attachmentID, _ := entry.MustGet("id").(string)
-					file, getErr := h.server.Uploads.Get(threadID, attachmentID)
-					if getErr != nil {
-						h.fail(http.StatusBadRequest, errorBody(getErr.Error()))
-						return true
-					}
-					path, _ := file.MustGet("localPath").(string)
-					name, _ := file.MustGet("name").(string)
-					image, _ := file.MustGet("image").(string)
-					attachments = append(attachments, codex.AttachmentInput{Name: name, Path: path, Image: image != ""})
-				}
+			attachments, getErr := h.server.codexAttachments(threadID, payload.attachments)
+			if getErr != nil {
+				h.fail(http.StatusBadRequest, errorBody(getErr.Error()))
+				return true
 			}
 			var skills []codex.SkillInput
-			if raw := bodyList(body, "skills"); len(raw) > 0 {
+			if raw := payload.skills; len(raw) > 0 {
 				resolved, skillErr := h.server.Codex.Catalog().ValidateSkills(h.server.codexCatalogCwd(threadID), raw, false)
 				if skillErr != nil {
 					h.fail(http.StatusBadRequest, errorBody(skillErr.Error()))
@@ -644,7 +627,7 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 				h.fail(http.StatusConflict, errorBody(connectErr.Error()))
 				return true
 			}
-			if h.queueBlockedDirect(threadID, readSubmissionPayload(body.(*jsoncompat.Object))) {
+			if h.queueBlockedDirect(threadID, payload) {
 				return true
 			}
 			result, callErr := h.server.sendCodexInput(desktopQueue, threadID, id, text, mode, workMode, skills, attachments)
@@ -971,7 +954,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 		claimedID := ""
 		if h.server.Queue != nil {
 			if mode == "queue" {
-				h.handleQueuedSend(threadID, object)
+				h.handleQueuedSend(threadID, readSubmissionPayload(object), false)
 				return true
 			}
 			duplicate, prior, recordErr := h.recordDirectSend(threadID, readSubmissionPayload(object))
@@ -1238,6 +1221,16 @@ func (h *handler) handleGoalHTTP(write bool, path string) bool {
 			return h.handleGatewayGoalControl(threadID, match[2], value.(*jsoncompat.Object))
 		}
 	}
+	unlock, err := h.server.lockThreadCommand(h.request.Context(), threadID)
+	if err != nil {
+		h.fail(http.StatusRequestTimeout, errorBody("命令等待已取消"))
+		return true
+	}
+	defer unlock()
+	if h.server.codexArchived(threadID) {
+		h.fail(http.StatusConflict, errorBody(archivedHint))
+		return true
+	}
 	if match[2] == "continue" || match[2] == "complete" || match[2] == "review" {
 		h.fail(http.StatusConflict, errorBody("当前目标 provider 不支持此操作"))
 		return true
@@ -1354,6 +1347,10 @@ func (h *handler) handleUploadHTTP(write bool, path string, query map[string][]s
 	}
 	threadID, id, action := match[1], match[2], match[3]
 	if action == "thumb" && write {
+		if h.server.codexArchived(threadID) {
+			h.fail(http.StatusConflict, errorBody(archivedHint))
+			return true
+		}
 		data, err := readBodyLimit(h.request, uploads.MaxThumb)
 		if err != nil {
 			h.fail(http.StatusBadRequest, errorBody(err.Error()))
@@ -1420,7 +1417,7 @@ func (h *handler) liveView(threadID string) (*jsoncompat.Object, string, bool) {
 		view.Set("activeTurnId", activeViewTurn(view))
 		return view, resolution.kind, true
 	}
-	if h.server.Codex == nil {
+	if h.server.Codex == nil || h.server.terminalAwaitingAttach(threadID) {
 		return nil, "", false
 	}
 	_, _ = h.server.Codex.Watch(threadID, 1500*time.Millisecond)

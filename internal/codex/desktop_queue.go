@@ -13,6 +13,33 @@ import (
 	"github.com/google/uuid"
 )
 
+// Accepted desktop submissions no longer appear in the gateway's own queue.
+func (c *cliRuntime) checkNativeQueue(id string) error {
+	page, err := c.lifecycleRequest("thread/queue/list", object(map[string]any{"threadId": id, "limit": 1}))
+	return checkNativeQueuePage(page, err)
+}
+
+// CheckSavedQueue checks for messages owned by another client without resuming it.
+func (b *Bridge) CheckSavedQueue(id string) error {
+	return b.runtimeOperation(b.Home, func(request func(string, any) (*jsoncompat.Object, error)) error {
+		return checkNativeQueuePage(request("thread/queue/list", map[string]any{"threadId": id, "limit": 1}))
+	})
+}
+
+func checkNativeQueuePage(page *jsoncompat.Object, err error) error {
+	if err != nil {
+		return err
+	}
+	rows := cliArray(page.MustGet("data"))
+	if rows == nil {
+		return errors.New("无法确认 Codex 原生队列状态")
+	}
+	if len(rows.Items) > 0 || cliText(page.MustGet("nextCursor")) != "" {
+		return errors.New("Codex 原生队列还有待发送消息，请先在原聊天中处理")
+	}
+	return nil
+}
+
 func addAppServerFileReferences(request, turnContext *jsoncompat.Object) {
 	if turnContext == nil {
 		return

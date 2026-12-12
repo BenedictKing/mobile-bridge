@@ -90,7 +90,16 @@ const poolRemarks={};
 const poolDetail=kind=>{const detail=JSON.parse(JSON.stringify(poolFixtures[kind]));for(const row of detail.accounts)row.remark=poolRemarks[row.id]||'';return detail;};
 const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const unsupported=()=>new Response(JSON.stringify({error:T('此操作未在演示中开放；不会修改真实数据。','This action is unavailable in the demo; no real data is changed.')}),{status:400});
-const view=id=>({...sessions.find(session=>session.id===id),...meta.get(id)});
+const view=id=>{
+ const chat={...sessions.find(session=>session.id===id),...meta.get(id)};
+ if(chat.agent==='codex'&&id!==team.leadSessionId){
+  chat.archived=!!chat.archived;chat.executionSwitchSupported=!chat.archived;
+  chat.executionOwner=chat.executionTarget==='terminal'?'':chat.executionTarget;chat.readOnly=chat.archived;
+  if(chat.archived||chat.executionTarget==='terminal')chat.connected=false;
+  if(chat.archived){chat.readOnlyHint='聊天已归档，恢复后可继续发送';chat.capabilities=[];}
+ }
+ return chat;
+};
 const page=id=>{const seq=sequence++;lastSequence.set(id,seq);return {epoch:'demo',sequence:seq,rows:(rows.get(id)||[]).map((row,index)=>({...row,order:index,version:String(index)})),hasMore:false,before:null,files:[],meta:view(id)};};
 // 团队画布：一条消息 → 一个事项 → 当前 Run，与真实网关的关联字段一致。
 const teamInputs=[{inputId:'input-1',teamId,sequence:1,revision:1,version:1,text:T('按评审意见把首页改版拆成任务，交给团队跑一轮。','Split the homepage revision into tasks and hand them to the team.'),acceptedAt:new Date(now-9*60000).toISOString(),associationStatus:'linked',runIds:[runId]}];
@@ -120,7 +129,7 @@ window.fetch=async(input,options={})=>{
   rows.set(id,[]);
   return response({...session,message:T('聊天已创建','Chat created')});
  }
- if(p==='/api/sessions')return response({sessions:sessions.filter(session=>session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
+ if(p==='/api/sessions')return response({sessions:sessions.filter(session=>!!session.archived===(url.searchParams.get('archived')==='true')&&session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
  if(p==='/api/activity'){
   if(body.visible)unread.delete(body.visible.replace(/^local\|/,''));
   const result={sessions:sessions.map(session=>({...session,status:'idle',connected:true,
@@ -197,7 +206,20 @@ window.fetch=async(input,options={})=>{
  if(p.endsWith('/respond')){m.requests=[];return response({ok:true});}
  if(p.endsWith('/rename')){m.title=body.title;const row=sessions.find(session=>session.id===id);if(row)row.title=body.title;return response({title:body.title});}
  if(p.endsWith('/read')){unread.delete(id);return response({ok:true});}
- if(p.endsWith('/delete'))return response({mode:'deleted'});
+ if(p.endsWith('/archive')){
+  const chat=sessions.find(row=>row.id===id);chat.archived=body.archived;
+  return response({id,archived:chat.archived});
+ }
+ if(p.endsWith('/execution')){
+  if(body.target)m.executionTarget=body.target;
+  return response(view(id));
+ }
+ if(p==='/api/sessions/'+id)return response(view(id));
+ if(p.endsWith('/delete')){
+  const index=sessions.findIndex(row=>row.id===id);
+  if(index>=0)sessions.splice(index,1);
+  unread.delete(id);return response({mode:'deleted'});
+ }
  if(p.endsWith('/notifications'))return response({available:true,watching:false,notifyOnCompletion:false});
  if(p.endsWith('/reconnect')||p.endsWith('/history'))return response({ok:true});
  if(p.endsWith('/migrate'))return response({id:crypto.randomUUID(),host:'local',sent:false,warning:T('演示不会真的迁移会话。','The demo never migrates a real session.')});

@@ -69,3 +69,14 @@ test('an unavailable catalog still allows a manual Codex ID without bypassing re
   await desktop.$('model-button').onclick();
   assert.equal(desktop.$('model-save').disabled,true);
 });
+
+test('persistent is a Codex effort, respecting explicit model capabilities',async()=>{
+  const {$,submit,requests}=loadPicker({catalog:{models:[{id:'limited',efforts:['high']},{id:'capable',efforts:['high','persistent']}]}});
+  await $('model-button').onclick();
+  const hasPersistent=()=>$('effort-select').choices.some(item=>item.value==='persistent');
+  assert.equal(hasPersistent(),true);
+  $('model-select').value='limited';$('model-select').onchange();assert.equal(hasPersistent(),false);
+  $('model-select').value='capable';$('model-select').onchange();assert.equal(hasPersistent(),true);
+  $('effort-select').value='persistent';await submit();
+  assert.deepEqual(requests[0].body,{model:'capable',effort:'persistent'});
+});

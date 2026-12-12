@@ -185,6 +185,26 @@ func TestCLIHistoryDoesNotResumeAndReportsTargetSeparately(t *testing.T) {
 	}
 }
 
+func TestHandoffWaitsForLastRecordedTurn(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	path := filepath.Join(f.env.bridge.Home, "sessions", "ordinary.jsonl")
+	started := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"busy"}}` + "\n"
+	if err := os.WriteFile(path, []byte(started), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, id := f.env.server, f.env.threadID
+	if err := s.switchCodexExecution(id, "cli"); err == nil || f.resumes.Load() != 0 {
+		t.Fatal("notLoaded history with an open turn allowed takeover")
+	}
+	finished := started + `{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"busy"}}` + "\n"
+	if err := os.WriteFile(path, []byte(finished), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.switchCodexExecution(id, "cli"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHandoffRejectsQueuedAndUnknownMessages(t *testing.T) {
 	for _, status := range []string{SubQueued, SubUnknown} {
 		t.Run(status, func(t *testing.T) {
@@ -266,5 +286,156 @@ func TestHandoffRejectsNativeBackgroundWork(t *testing.T) {
 				t.Fatalf("busy native work was released: error=%v persisted=%v", err, persisted)
 			}
 		})
+	}
+}
+
+func TestSharedDaemonTerminalEvidenceAndSteer(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, false)
+	id := f.env.threadID
+	db, err := sql.Open("sqlite", filepath.Join(f.env.bridge.Home, "state_1.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`ALTER TABLE threads ADD COLUMN thread_source TEXT;
+ UPDATE threads SET originator='mobile_bridge', source='vscode', thread_source='user'`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.env.server
+	before, err := s.Store.SavedRollout(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.TerminalCLI() {
+		t.Fatal("a gateway originator alone does not prove TUI ownership")
+	}
+	history := filepath.Join(f.env.bridge.Home, "history.jsonl")
+	if err := os.WriteFile(history, []byte(`{"session_id":"other","text":"`+id+`"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target := s.codexExecutionTarget(id, nil); target != "desktop" {
+		t.Fatal("matched message text")
+	}
+	if err := os.WriteFile(history, []byte(`{"session_id":"`+id+`","ts":1,"text":"example"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Store.SavedRollout(id)
+	if err != nil || after.Unchanged(before) || !after.TerminalCLI() {
+		t.Fatalf("TUI evidence ignored: %v", err)
+	}
+	base := "/api/sessions/" + id
+	if view := f.env.request("GET", base+"/timeline", ""); !strings.Contains(view.Body.String(), `"executionTarget": "terminal"`) || !strings.Contains(view.Body.String(), `"desktopQueueAvailable": false`) {
+		t.Fatalf("wrong controls: %s", view.Body.String())
+	}
+	f.loaded.Store(true)
+	socket := filepath.Join(f.env.bridge.Home, "app-server-control", "app-server-control.sock")
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.env.bridge.CLIPath, socket); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		resp := f.env.request("POST", base+"/send", `{"text":"extra","mode":"queue","id":"aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`)
+		if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"turnId": "old-turn"`) {
+			t.Fatalf("steering: %s", resp.Body.String())
+		}
+	}
+	if f.steers.Load() != 1 || f.sends.Load() != 0 || s.codexExecutionTarget(id, nil) != "terminal" {
+		t.Fatal("duplicate or wrong execution route")
+	}
+}
+
+func TestNativeQueueBlocksClaim(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	f.nativePending.Store(true)
+	if err := f.env.server.switchCodexExecution(f.env.threadID, "cli"); err == nil || !strings.Contains(err.Error(), "原生队列") || f.resumes.Load() != 0 {
+		t.Fatalf("native queue ignored: %v", err)
+	}
+}
+
+func TestTerminalHandoffReleasesOnlyGatewayAndPersists(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	s, id := f.env.server, f.env.threadID
+	base := "/api/sessions/" + id
+	if err := s.switchCodexExecution(id, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if resp := f.env.request("POST", base+"/execution", `{"target":"terminal"}`); resp.Code != 200 || !strings.Contains(resp.Body.String(), `"executionTarget": "terminal"`) {
+		t.Fatal(resp.Body.String())
+	}
+	s.Creations = mustLoadCreations(t, s.Creations.path)
+	s.RegisterCodexCLIThreads()
+	view := (&handler{server: s}).createResponse(id, "codex", "original", f.cwd)
+	if view.MustGet("executionTarget") != "terminal" || view.MustGet("desktopQueueAvailable") != false || view.MustGet("opened") != false {
+		t.Fatal("creation retry lost terminal selection")
+	}
+	if _, err := s.codexInputRoute(id); err != errTerminalOffline || s.Codex.IsCLI(id) || f.unsubscribes.Load() != 1 || f.sends.Load() != 0 {
+		t.Fatalf("terminal handoff did not release gateway or changed route: %v", err)
+	}
+}
+
+func TestLostCodexSteerReceiptBlocksLaterQueueEntries(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, true)
+	f.loaded.Store(true)
+	s, id := f.env.server, f.env.threadID
+	f.env.bridge.RegisterCLI(id, f.cwd)
+	if _, err := s.watchCodexForWrite(id); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []struct{ id, status string }{
+		{"aaaaaaaa-1111-4222-8333-444455556666", SubUnknown},
+		{"bbbbbbbb-1111-4222-8333-444455556666", SubQueued},
+	} {
+		body := `{"mode":"queue","text":"during tool","id":"` + message.id + `"}`
+		for range 2 {
+			resp := f.env.request("POST", "/api/sessions/"+id+"/send", body)
+			if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"status": "`+message.status+`"`) {
+				t.Fatal(resp.Body.String())
+			}
+		}
+	}
+	s.dispatchQueuedThread(id, "", nil)
+	if f.steers.Load() != 1 || f.sends.Load() != 0 || s.Queue.dispatchHead(id) != nil {
+		t.Fatal("ambiguous steer was replayed or bypassed")
+	}
+}
+
+func TestDirectSendSeeingNewlyActiveCodexTurnSteersImmediately(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, true, false)
+	f.loaded.Store(true)
+	id := f.env.threadID
+	f.env.bridge.RegisterCLI(id, f.cwd)
+	for range 2 {
+		resp := f.env.request("POST", "/api/sessions/"+id+"/send", `{"mode":"send","id":"aaaaaaaa-1111-4222-8333-444455556666","text":"follow-up"}`)
+		if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"turnId": "old-turn"`) {
+			t.Fatalf("did not supplement the running turn: %s", resp.Body.String())
+		}
+	}
+	if f.steers.Load() != 1 || f.sends.Load() != 0 {
+		t.Fatal("duplicate or new turn")
+	}
+}
+
+func TestSharedSubscriptionCanBeReleasedBeforeClaim(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	f.loaded.Store(true)
+	socket := filepath.Join(f.env.bridge.Home, "app-server-control", "app-server-control.sock")
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.env.bridge.CLIPath, socket); err != nil {
+		t.Fatal(err)
+	}
+	s, id := f.env.server, f.env.threadID
+	if _, err := s.watchCodexForWrite(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.switchCodexExecution(id, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if f.unsubscribes.Load() != 1 || f.sends.Load() != 0 || !s.Codex.IsCLI(id) || s.Codex.DesktopDaemonAttached(id) {
+		t.Fatal("shared subscription held during takeover")
 	}
 }

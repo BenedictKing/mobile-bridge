@@ -592,16 +592,7 @@ type AttachmentInput struct {
 func (b *Bridge) StartTurnWithOptions(id, submissionID, text, mode, workMode string, skills []SkillInput, attachments []AttachmentInput) (*jsoncompat.Object, error) {
 	request, context := b.turnStartPayload(id, submissionID, text, workMode, skills, attachments)
 	if mode == "steer" {
-		inputs, _ := request.MustGet("input").(*jsoncompat.Array)
-		params := jsoncompat.NewObject()
-		params.Set("input", inputs)
-		params.Set("clientUserMessageId", submissionID)
-		restore := jsoncompat.NewObject()
-		restore.Set("request", request)
-		restore.Set("context", context)
-		params.Set("restoreMessage", restore)
-		params.Set("attachments", &jsoncompat.Array{})
-		return b.Call(id, "thread-follower-steer-turn", params, 30*time.Second)
+		return b.steer(id, "", request, context)
 	}
 	turnStart := jsoncompat.NewObject()
 	turnStart.Set("request", request)
@@ -609,6 +600,27 @@ func (b *Bridge) StartTurnWithOptions(id, submissionID, text, mode, workMode str
 	params := jsoncompat.NewObject()
 	params.Set("turnStart", turnStart)
 	return b.Call(id, "thread-follower-start-turn", params, 90*time.Second)
+}
+
+// SteerQueued binds the supplement to the turn observed before ledger claim.
+func (b *Bridge) SteerQueued(id, turnID, submissionID, text string, files []AttachmentInput) (*jsoncompat.Object, error) {
+	request, context := b.turnStartPayload(id, submissionID, text, "", nil, files)
+	return b.steer(id, turnID, request, context)
+}
+
+func (b *Bridge) steer(id, expected string, request, context *jsoncompat.Object) (*jsoncompat.Object, error) {
+	params := object(map[string]any{"clientUserMessageId": request.MustGet("clientUserMessageId"), "input": request.MustGet("input")})
+	if b.UsesAppServer(id) {
+		addAppServerFileReferences(request, context)
+		params.Set("expectedTurnId", expected)
+		return b.callCLI(id, "thread-follower-steer-turn", params, 30*time.Second)
+	}
+	if expected != "" && (b.activeCLITurn(id) != expected || context.MustGet("fileAttachments") != nil) {
+		return nil, command.Rejected(errNativeRouteChanged)
+	}
+	params.Set("restoreMessage", object(map[string]any{"request": request, "context": context}))
+	params.Set("attachments", &jsoncompat.Array{})
+	return b.Call(id, "thread-follower-steer-turn", params, 30*time.Second)
 }
 
 // turnStartPayload builds the follower turn-start request and its context

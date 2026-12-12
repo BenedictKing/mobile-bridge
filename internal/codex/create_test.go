@@ -13,6 +13,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/store"
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
 
@@ -26,6 +27,38 @@ func codexIntegrationExecutable(t *testing.T) string {
 		t.Skip(err)
 	}
 	return executable
+}
+
+func TestDesktopProjectWithOfficialRuntime(t *testing.T) {
+	executable := codexIntegrationExecutable(t)
+	home, root := t.TempDir(), t.TempDir()
+	cwd := filepath.Join(root, "subdir")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	b := New(home, "")
+	defer b.Close()
+	b.Executable = executable
+	var projectID string
+	err := b.runtimeOperation(root, func(request func(string, any) (*jsoncompat.Object, error)) error {
+		result, err := request("project/create", map[string]any{"name": "fixture", "roots": []map[string]string{{"path": root}}, "idempotencyKey": uuid.NewString()})
+		if err != nil {
+			return err
+		}
+		projectID = cliText(result.MustGet("project").(*jsoncompat.Object).MustGet("id"))
+		return nil
+	})
+	if err != nil || projectID == "" {
+		t.Fatalf("native project creation: %v", err)
+	}
+	id, err := b.CreateDesktopConversation(cwd, "项目子目录", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, assignments, ok := store.NewSessionStore(home).LocalProjects()
+	if !ok || assignments[id] != projectID {
+		t.Fatal("empty desktop conversation did not retain the selected native project")
+	}
 }
 
 func TestCreateConversationDirectRolloutResumesWithOfficialRuntime(t *testing.T) {

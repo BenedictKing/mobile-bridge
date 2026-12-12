@@ -332,7 +332,8 @@ function renderList(){
   const grouped=listMode==='project';
   $('sessions').replaceChildren();
   const groups=new Map(), totals=new Map(), shown=new Map();
-  const teamEntries=grouped?projectTeamEntries():new Map();
+  const archived=$('archived').checked;
+  const teamEntries=grouped&&!archived?projectTeamEntries():new Map();
   const now=Date.now();
   for(const chat of listRows){
     const team=chat.host==='local'?teamChat?.teamForSession(chat.id):null;
@@ -352,7 +353,7 @@ function renderList(){
         // 组头“＋”以组内最近会话预选项目打开新建聊天，省去在对话框里重新挑项目。
         const summary=el('summary');
         summary.append(el('span','group-name',groupName+' · '+(chat.host==='local'?t('此电脑'):chat.hostLabel)));
-        if(removable){
+        if(removable&&!archived){
           const remove=el('button','group-action group-remove');
           remove.type='button';remove.title=t('从列表移除项目');remove.setAttribute('aria-label',t('从列表移除项目'));
           remove.append(BridgeIcons.close());
@@ -363,7 +364,7 @@ function renderList(){
         add.type='button';add.title=t('在此项目新建聊天');add.setAttribute('aria-label',t('在此项目新建聊天'));
         add.append(BridgeIcons.plus());
         add.onclick=event=>{event.preventDefault();event.stopPropagation();openNewChat(chat);};
-        summary.append(add);
+        if(!archived)summary.append(add);
         details.append(summary);
         details.ontoggle=()=>localStorage.setItem('group:'+groupKey,details.open?'open':'closed');
         if(entry)details.append(renderDefaultTeam(entry.project,entry.team));
@@ -426,6 +427,8 @@ function renderList(){
       const clear=el('button','plain',t('清除搜索'));clear.type='button';
       clear.onclick=()=>{$('search').value='';loadList(true).catch(e=>toast(e.message));};
       empty.append(clear);
+    }else if(archived){
+      empty.append(el('strong','',t('还没有已归档的聊天')),el('p','',t('在本机 Codex 的聊天详情中可以归档聊天。')));
     }else{
       empty.append(el('strong','',t('还没有聊天')),el('p','',t('在电脑上的 Agent 里开始一条聊天，或点右上角「＋ 新建」。')));
       const fresh=el('button','plain',t('＋ 新建聊天'));fresh.type='button';
@@ -549,18 +552,16 @@ async function openNewChat(preferred){
     // 多 Agent 时项目按目录去重：同目录跨 Agent 只显示一条，Agent 由上级选择器表达。
     const options=[],seen=new Set();
     for(const project of newChatProjects){
-      if(multi){const cwd=project.cwd||'';if(seen.has(cwd))continue;seen.add(cwd);}
+      if(multi){const key=project.host+'|'+projectCwdKey(project);if(seen.has(key))continue;seen.add(key);}
       options.push(project);
     }
     const ref=preferred||listRows.find(row=>row.id===currentId&&row.host===currentHost);
-    // 置顶项目和当前聊天项目即使掉出最近列表也保留入口
-    const pins=newChatPins();
-    for(let i=pins.length-1;i>=0;i--){
-      const pin=pins[i];
-      if(pin?.cwd&&!options.some(p=>p.cwd===pin.cwd&&p.host===pin.host))options.unshift(pin);
+    // projectKey 是列表分组标识。只有 /api/projects 返回的 key 能用于新建。
+    // 过期的本机置顶目录也走路径校验，不能把 SSH 路径当作本机路径。
+    for(const pin of newChatPins().reverse()){
+      if(pin?.cwd&&pin.host==='local'&&!options.some(p=>p.cwd===pin.cwd&&p.host===pin.host))
+        options.unshift({...pin,key:'path:'+pin.cwd,byPath:true});
     }
-    if(ref?.projectKey&&ref?.cwd&&!options.some(p=>p.key===ref.projectKey||p.cwd===ref.cwd))
-      options.unshift({key:ref.projectKey,cwd:ref.cwd,name:ref.projectName||(ref.cwd.replace(/\\/g,'/').replace(/\/+$/,'').split('/').pop()||''),host:ref.host,hostLabel:ref.hostLabel,agent:ref.agent});
     const visibleOptions=options.filter(project=>!hiddenProjectCwds.has(projectCwdKey(project)));
     newChatProjects=visibleOptions;
     $('new-chat-filter').value='';renderNewChatProjects();
@@ -568,9 +569,16 @@ async function openNewChat(preferred){
       if(newChatAgents.some(a=>a.kind===ref?.agent))agentSelect.value=ref.agent;
       else if(newChatAgents.some(a=>a.kind==='codex'))agentSelect.value='codex';
     }
-    const selected=ref?.projectKey;
-    if(visibleOptions.some(p=>p.key===selected))$('new-chat-project').value=selected;
-    else if(ref?.cwd){const hit=visibleOptions.find(p=>p.cwd===ref.cwd&&p.host===ref.host)||visibleOptions.find(p=>p.cwd===ref.cwd);if(hit)$('new-chat-project').value=hit.key;}
+    const cwd=ref?.groupCwd||ref?.cwd,host=ref?.host||'local';
+    const selected=cwd&&visibleOptions.find(p=>p.host===host&&projectCwdKey(p)===projectCwdKey({cwd}));
+    if(selected)$('new-chat-project').value=selected.key;
+    else if(cwd&&host==='local'&&!hiddenProjectCwds.has(projectCwdKey({cwd}))){
+      $('new-chat-project').value=newChatCustomKey;
+      $('new-chat-custom-path').value=cwd;
+    }else if(cwd&&host!=='local'){
+      $('new-chat-project').value='';
+      $('new-chat-error').textContent=t('SSH 项目暂不支持新建聊天，请选择本机项目');
+    }
     $('new-chat-worktree').checked=worktreeDefault.enabled;
     $('new-chat-worktree-base').value=worktreeDefault.base;
     $('new-chat-project').onchange();updateNewChatDesc();
@@ -615,7 +623,8 @@ $('new-chat-agent').onchange=updateNewChatDesc;
 $('new-chat-dialog').addEventListener('cancel',event=>{if(creatingChat)event.preventDefault();});
 $('new-chat-form').onsubmit=async event=>{
   event.preventDefault();if(creatingChat)return;
-  const custom=newChatCustomSelected(),cwd=custom?$('new-chat-custom-path').value.trim():'';
+  const selected=newChatProjects.find(p=>p.key===$('new-chat-project').value);
+  const custom=newChatCustomSelected()||selected?.byPath,cwd=selected?.byPath?selected.cwd:custom?$('new-chat-custom-path').value.trim():'';
   const project=custom?cwd:$('new-chat-project').value,title=$('new-chat-title').value.trim(),agent=newChatAgents.length>1?$('new-chat-agent').value:null,execution=$('new-chat-execution-row')&&!$('new-chat-execution-row').hidden?$('new-chat-execution').value:null;
   const worktree=$('new-chat-worktree').checked&&!$('new-chat-worktree-row').hidden?{base:$('new-chat-worktree-base').value}:null;
   if(!project||!title){$('new-chat-error').textContent=t(custom?'请输入项目目录和聊天名称。':'请选择项目并填写聊天名称。');return;}
@@ -633,7 +642,7 @@ $('new-chat-form').onsubmit=async event=>{
     const result=await api('/api/sessions',attempt);
     sessionStorage.removeItem('new-chat-attempt');$('new-chat-dialog').close();
     $('search').value='';$('archived').checked=false;
-    loadList(true).catch(e=>toast(e.message));toast(result.message);
+    loadList(true).catch(e=>toast(e.message));toast(t(result.message));
     await openChat(result.id,result.host);
   }catch(e){
     // 网关已告知结果不确定：丢弃该请求标识，用户核对列表后再次提交即为新请求，
@@ -710,7 +719,11 @@ async function openRunConversation(sessionId,source){
 function composerFields(){
   return {text:$('message').value,selectionStart:$('message').selectionStart,selectionEnd:$('message').selectionEnd,workMode:$('work-mode').value,skills:[...selectedSkills].sort()};
 }
-function saveDraft(){return currentId?composerDrafts.save(currentId,currentHost,composerFields()):null;}
+function saveDraft(){
+  // 归档视图没有工作模式和 Skill 控件，离开时不能用它的空值覆盖原草稿。
+  if(!currentId||state?.archived)return null;
+  return composerDrafts.save(currentId,currentHost,composerFields());
+}
 function loadComposerDraft(id,host){
   const key=chatKey(id,host),legacy=sessionStorage.getItem('draft:'+key);
   let draft=composerDrafts.load(id,host);
@@ -733,6 +746,7 @@ function setChatStatus(text,offline=false){
   if(node.textContent!==value)node.textContent=value;
 }
 function syncChatStatus(view){
+  if(view?.archived){setChatStatus('已归档');return;}
   const text=!view?'':view.loadingHistory?'读取历史中':view.activating?'恢复会话中':view.connecting?'连接中':view.requests?.length?'等待回应':view.status==='active'?'运行中':view.connected?'已连接':view.recordedTurnOpen?'最近回合尚无结束记录':'未连接';
   setChatStatus(text,!!view&&!view.connected&&!view.loadingHistory);
 }
@@ -1449,9 +1463,11 @@ $('open-desktop-chat').hidden=!desktopQueue;
 $('reconnect').querySelector('span').textContent=t(desktopQueue||terminal?'接入实时控制':'重新连接');
 // 团队视图复用主控会话：空闲回收后历史照常可读、发送会自动重连，不再提示“暂未连接”。
 const idleTeamLead=!!currentTeam&&!view.connected&&!view.activating&&!view.connecting&&!view.connectionError&&!desktopQueue&&!terminal&&!readOnly;
-const migrationText=migrationNotice(view.migration);$('notice').hidden=(view.connected||idleTeamLead)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
-  // 运行中统一排队；需要立即执行时在排队消息中操作。
+const migrationText=migrationNotice(view.migration);$('notice').hidden=!!view.archived||(view.connected||idleTeamLead)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   renderExecutionState(view);
+  $('composer').classList.toggle('archived',view.archived===true);
+  $('archive-notice').hidden=view.archived!==true;
+  $('restore-chat').hidden=view.archived!==true;
   const sendMode=view.status==='active'?'queue':'send';$('send-mode').value=sendMode;syncTeamQueueMode($('send-mode').value);
   // Skill 能力常在接入后才出现（历史视图首次发送），此时重新拉取打开聊天时缓存的空目录。
   syncSendButton();const skillsHidden=!caps.has('skills')||readOnly;if(!skillsHidden&&$('skills-button').hidden&&!catalogData.skills?.length&&!catalogTasks.skills){resetSkillCatalog();loadSkills().catch(()=>{});}$('skills-button').hidden=skillsHidden;renderPermissionState();syncSendButton();$('rename-chat').hidden=!!currentTeam||!caps.has('rename');if(!caps.has('skills')&&selectedSkills.size){selectedSkills.clear();renderSkillPills();}workModes.render(view,sendMode,sending);$('message').readOnly=readOnly;$('readonly-hint').hidden=!readOnly;$('readonly-text').textContent=readOnly?t(view.readOnlyHint||'此会话正在桌面 App 中运行，手机端只读；可对消息点「从这里分支」在手机继续；「尝试接入」前请先关闭桌面端该会话'):'';$('readonly-upgrade').hidden=!!view.readOnlyHint;$('work-mode-button').hidden=readOnly;$('attach-button').hidden=readOnly;$('model-button').hidden=readOnly;$('readonly-upgrade').disabled=readOnly&&view.status==='active';$('readonly-upgrade').title=readOnly&&view.status==='active'?t('桌面端正在运行回合；结束后再试'):'';$('composer').classList.toggle('read-only',readOnly);migrateControl?.render(view);renderCompactState();renderApprovals(view.requests);renderQueue(view.submissions||[]);updateSkillSuggestions();syncTeamComposer();syncDocumentTitle();recoverNativeCompaction(view);}
@@ -1810,7 +1826,7 @@ function renderQueue(rows){
     }
     const reply=row.text.startsWith('<send_user_message_question_reply>');
     const failed=row.status==='failed';
-    const title=el('strong','',failed?t('发送失败：')+(row.error||row.lastQueueError||t('Agent 拒绝了这条消息')):row.status==='queued'?t('等待当前任务完成'):row.status==='outbox'?t('连上后自动发送'):row.expired?t('断开太久，未自动发送，请检查聊天记录后重试'):t('发送结果待确认'));
+    const title=el('strong','',failed?t('发送失败：')+(row.error||row.lastQueueError||t('Agent 拒绝了这条消息')):row.status==='queued'?t(row.waitForCompletion?'等待当前任务完成':'等待派发'):row.status==='outbox'?t('连上后自动发送'):row.expired?t('断开太久，未自动发送，请检查聊天记录后重试'):t('发送结果待确认'));
     if(row.status==='queued'){
       card.dataset.queueId=row.id;
       const handle=el('button','queue-drag-handle','↕');handle.type='button';handle.title=t('拖拽排序（也可用上下方向键）');handle.setAttribute('aria-label',t('拖拽排序'));
@@ -1989,7 +2005,7 @@ async function retryLocalSubmission(row,target,host,{auto=false}={}){
       const view=await api(sessionUrl(target,'',host));
       if(currentId===target&&currentHost===host)renderState(view);
     }
-    toast(result.desktopQueueId?'已进入桌面队列，等待执行':result.status==='queued'?'已加入待发送队列':auto?'已自动发送待发消息':'已重试发送');
+    toast(result.steered?t('已补充到当前任务'):result.desktopQueueId?'已进入桌面队列，等待执行':result.status==='queued'?'已加入待发送队列':auto?'已自动发送待发消息':'已重试发送');
     return true;
   }catch(error){
     if(window.BridgeOutbox?.keep(outboxChat(target,host),payload,error)){
@@ -2143,10 +2159,10 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
     attachments.clear(chatKey(target,targetHost),attachmentIds);
     if(record)clearAcceptedComposer(target,targetHost,record);
     if(result.status==='queued'&&currentId===target&&currentHost===targetHost&&state){
-      state.submissions=[...(state.submissions||[]).filter(item=>item.id!==pending.id),{id:pending.id,text,mode:'queue',status:'queued'}];
+      state.submissions=[...(state.submissions||[]).filter(item=>item.id!==pending.id),{id:pending.id,text,mode:'queue',status:'queued',waitForCompletion:result.waitForCompletion}];
       renderQueue(state.submissions);
     }
-    toast(result.desktopQueueId?t('已进入桌面队列，等待执行'):result.runId?t('团队已受理'):workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('已发送到会话'));
+    toast(result.steered?t('已补充到当前任务'):result.desktopQueueId?t('已进入桌面队列，等待执行'):result.runId?t('团队已受理'):workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('已发送到会话'));
   }catch(error){
     const kept=window.BridgeOutbox?.keep({id:target,host:targetHost,key},pending,error);
     if(currentId!==target||currentHost!==targetHost)return;
@@ -2191,9 +2207,10 @@ $('compact-confirm').onclick=()=>{if(!compactScope)return;if(compactMethod==='na
 $('history').onclick=async()=>{$('history').disabled=true;try{await api('/api/sessions/'+currentId+'/history',{});toast(t('已请求加载完整历史'));}catch(e){toast(e.message);}finally{$('history').disabled=false;}};
 let switchingExecution=false;
 function renderExecutionState(view){
+  if($('chat-details-dialog').open)syncChatDetailsDelete();
   const codex=view.agent==='codex',target=view.executionTarget||view.executionOwner||'desktop';
   const label=t(target==='terminal'?'终端 Codex CLI':target==='cli'?'网关 Codex CLI':'桌面 Codex App');
-  if(codex){
+  if(codex&&!view.loadingHistory){
     $('chat-context').textContent=chatProjectLabel(view)+' · '+label;
     const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':'未连接';
     $('execution-status').textContent=t('执行方：')+label+' · '+t(connection);
@@ -2201,19 +2218,34 @@ function renderExecutionState(view){
   $('execution-control').hidden=!codex||view.host!=='local'||view.readOnly||!view.executionSwitchSupported;
   const button=$('execution-switch');
   button.textContent=t(target==='cli'?'交给桌面执行':'交给网关执行');
-  button.disabled=switchingExecution||sending||view.status==='active'||(view.requests||[]).length>0||(view.submissions||[]).some(row=>row.status==='queued'||row.status==='unknown');
+  button.disabled=switchingExecution||sending||chatTransferBlocked(view);
+  $('execution-desktop').hidden=target!=='terminal';
+  $('execution-desktop').disabled=button.disabled;
+  $('execution-terminal').hidden=target==='terminal';
+  $('execution-terminal').disabled=button.disabled;
+  $('terminal-resume').hidden=target!=='terminal';
+  $('terminal-command').textContent=target==='terminal'?'codex resume '+currentId:'';
 }
-$('execution-switch').onclick=async()=>{
-  if(switchingExecution||!currentId)return;
-  const id=currentId,host=currentHost,target=(state.executionTarget||state.executionOwner)==='cli'?'desktop':'cli';
+function chatTransferBlocked(view){
+  return view.status==='active'||(view.requests||[]).length>0||(view.submissions||[]).some(row=>row.status==='queued'||row.status==='unknown');
+}
+$('execution-switch').onclick=()=>switchExecution((state.executionTarget||state.executionOwner)==='cli'?'desktop':'cli');
+$('execution-desktop').onclick=()=>switchExecution('desktop');
+$('execution-terminal').onclick=()=>switchExecution('terminal');
+$('copy-terminal-command').onclick=()=>window.BridgeClipboard.copy(()=>$('terminal-command').textContent,$('copy-terminal-command'));
+async function switchExecution(target){
+  if(switchingExecution||!currentId||!state||chatTransferBlocked(state))return;
+  const id=currentId,host=currentHost;
   switchingExecution=true;renderExecutionState(state);$('execution-error').textContent='';
   try{
-    await api(sessionUrl(id,'execution',host),{target});
-    if(currentId===id&&currentHost===host){
-      const view=await api(sessionUrl(id,'',host));
-      if(currentId===id&&currentHost===host)renderState(view);
-    }
-    toast(t(target==='cli'?'已交给网关执行，失败消息可另行重试':'已交给桌面，请在 App 中继续'));
+    const result=await api(sessionUrl(id,'execution',host),{target});
+    if(currentId!==id||currentHost!==host)return;
+    const view=await api(sessionUrl(id,'',host));
+    if(currentId!==id||currentHost!==host)return;
+    renderState(view);
+    if(target==='terminal')toast(t('请在电脑终端执行聊天详情中的命令'));
+    else if(view.executionOwner===target)toast(t(target==='cli'?'已交给网关执行，失败消息可另行重试':'已交给桌面，请在 App 中继续'));
+    else toast(t(result.executionTarget==='desktop'?'已请求桌面打开，等待接入实时控制':'执行方已更新，尚未连接'));
   }catch(error){
     if(currentId===id&&currentHost===host){
       $('execution-error').textContent=t(error.message);
@@ -2332,7 +2364,7 @@ function syncModelSave(){
 function renderEfforts(){
   const id=$('model-select').value,model=catalogData.models?.find(m=>m.id===id);
   const custom=id==='__custom__';$('custom-model-label').hidden=!custom;$('custom-model').required=custom;
-  const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','ultra']:['none','minimal','low','medium','high','xhigh','max','ultra'];
+  const options=model?.efforts?.length?model.efforts:state?.agent==='codex'?['low','medium','high','xhigh','ultra','persistent']:['none','minimal','low','medium','high','xhigh','max','ultra'];
   const effort=state?.effort||catalogResults.models?.currentEffort;
   $('effort-select').replaceChildren(...options.map(value=>new Option(value,value)));
   $('effort-select').value=[effort,model?.defaultEffort,'medium'].find(value=>options.includes(value))||options[0];
@@ -2590,28 +2622,60 @@ function deleteChatMessage(result,native){
 function chatDetailsDeleteBlocked(){return currentHost==='local'&&!!teamChat?.teamForSession(currentId);}
 function syncChatDetailsDelete(){
   const blocked=chatDetailsDeleteBlocked();
+  const archive=$('archive-chat');
+  archive.hidden=blocked||currentHost!=='local'||state?.agent!=='codex'||typeof state.archived!=='boolean';
+  archive.textContent=t(state?.archived?'恢复聊天':'归档聊天');
+  archive.disabled=deleteChatBusy||sending||switchingExecution||!!state&&!state.archived&&chatTransferBlocked(state);
   $('delete-chat').hidden=blocked;
   $('delete-chat-hint').hidden=!blocked;
   if(blocked)$('delete-chat-hint').textContent=t('团队主控会话不能删除：要更换请在团队设置中「重置主控会话」，要结束请删除团队');
 }
 let deleteChatBusy=false;
-$('delete-chat').onclick=async()=>{
+function leaveRemovedChat(target,deleted){
+  const key=chatKey(target.id,target.host);
+  recentInteractions.delete(key);chatReadPositions.delete(key);
+  if(deleted)clearComposerDraft(target.id,target.host);
+  if(currentId!==target.id||currentHost!==target.host)return;
+  if(!deleted)saveDraft();
+  invalidatePendingChatOpen();chatOpenPending=null;
+  chatTimeline?.dispose();chatTimeline=null;
+  selectionQuote?.close();closeSkillSuggestions();
+  currentId=null;currentHost='local';currentTeam=null;state=null;
+  $('message').value='';$('chat-title').textContent='';$('send-error').textContent='';
+  for(const id of ['messages','approvals','queued'])$(id).replaceChildren();
+  $('chat').hidden=true;$('welcome').hidden=false;
+  $('app').classList.remove('chat-open');
+  const fromList=detailPushed&&!history.state?.chatRunOrigin;
+  detailPushed=false;
+  window.BridgeModalBack.closeAndReplace($('chat-details-dialog'),location.pathname+location.search,fromList);
+  syncDocumentTitle();syncSendButton();
+}
+async function changeChatVisibility(action){
   if(!currentId||deleteChatBusy)return;
   if(chatDetailsDeleteBlocked()){toast(t('团队主控会话不能删除：要更换请在团队设置中「重置主控会话」，要结束请删除团队'));return;}
-  const target={id:currentId,host:currentHost};
+  const target={id:currentId,host:currentHost},deleted=action==='delete',restore=action==='restore';
   const native=target.host==='local'&&(state?.agent==='codex'||!state);
-  if(!window.confirm(deleteChatConfirmation(native)))return;
-  deleteChatBusy=true;$('delete-chat').disabled=true;
+  if(deleted&&!window.confirm(deleteChatConfirmation(native)))return;
+  const buttons=[$('delete-chat'),$('archive-chat'),$('restore-chat')];
+  deleteChatBusy=true;for(const button of buttons)button.disabled=true;
   try{
-    const result=await api(sessionUrl(target.id,'delete',target.host),{});
-    $('chat-details-dialog').close();
-    toast(deleteChatMessage(result,native));
-    listRevision=null;
-    if(currentId===target.id&&currentHost===target.host){$('back').onclick();}
-    else await loadList(true);
+    const result=await api(sessionUrl(target.id,deleted?'delete':'archive',target.host),deleted?{}:{archived:!restore});
+    listRows=listRows.filter(row=>row.id!==target.id||row.host!==target.host);listRevision=null;
+    const reopen=restore&&currentId===target.id&&currentHost===target.host;
+    if(reopen){$('archived').checked=false;$('search').value='';listRows=[];}
+    else if(!restore)leaveRemovedChat(target,deleted);
+    renderList();loadList(true).catch(error=>toast(error.message));
+    toast(deleted?deleteChatMessage(result,native):t(restore?'聊天已恢复':'聊天已归档'));
+    if(reopen)await openChat(target.id,target.host,'',true);
   }catch(error){toast(error.message);}
-  finally{deleteChatBusy=false;$('delete-chat').disabled=false;}
-};
+  finally{
+    deleteChatBusy=false;for(const button of buttons)button.disabled=false;
+    if($('chat-details-dialog').open)syncChatDetailsDelete();
+  }
+}
+$('delete-chat').onclick=()=>changeChatVisibility('delete');
+$('archive-chat').onclick=()=>changeChatVisibility(state?.archived?'restore':'archive');
+$('restore-chat').onclick=()=>changeChatVisibility('restore');
 
 function initializeAccounts(){
   accountPanel=new AccountPanel({root:$('account-content'),button:$('account-button'),read:refresh=>api('/api/account'+(refresh?'':'?cached=1')),consume:body=>api('/api/account/reset',body),onHidden:()=>{$('account-details').open=false;},visible:()=>!$('app').hidden&&!document.hidden&&$('accounts-dialog').open&&$('account-details').open});

@@ -7,6 +7,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/command"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/model"
 	"github.com/google/uuid"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) lockThreadCommand(ctx context.Context, threadID string) (func()
 
 func isThreadCommand(action string) bool {
 	switch action {
-	case "send", "stop", "respond", "input", "settings", "queue", "reconnect", "execution", "message-action", "rename", "permissions", "goal", "migrate", "delete":
+	case "send", "stop", "respond", "input", "settings", "queue", "reconnect", "execution", "message-action", "rename", "permissions", "goal", "migrate", "delete", "archive":
 		return true
 	}
 	return false
@@ -108,10 +109,7 @@ func (h *handler) queueBlockedDirect(threadID string, payload submissionPayload)
 		h.fail(http.StatusInternalServerError, errorBody(err.Error()))
 		return true
 	}
-	result := jsoncompat.NewObject()
-	result.Set("id", payload.id)
-	result.Set("status", SubQueued)
-	h.output(http.StatusOK, result, contentTypeJSON, "")
+	h.outputQueuedSend(h.server.Queue.get(threadID, payload.id), false, resolution.manager == nil)
 	return true
 }
 
@@ -158,10 +156,7 @@ func activeViewTurn(view *jsoncompat.Object) string {
 	if view == nil {
 		return ""
 	}
-	turns, _ := view.MustGet("turns").(*jsoncompat.Array)
-	if turns == nil {
-		return ""
-	}
+	turns := model.OrderedTurns(view)
 	for i := len(turns.Items) - 1; i >= 0; i-- {
 		turn, _ := turns.Items[i].(*jsoncompat.Object)
 		if turn != nil && turn.MustGet("status") == "inProgress" {

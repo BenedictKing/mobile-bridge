@@ -144,6 +144,9 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 		return nil, nil, ErrDesktopDaemonNotLoaded
 	}
 	if handoff {
+		if err := c.checkNativeQueue(id); err != nil {
+			return nil, nil, err
+		}
 		switch cliStatus(thread.MustGet("status")) {
 		case "notLoaded":
 		case "idle":

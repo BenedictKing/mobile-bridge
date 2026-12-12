@@ -87,3 +87,22 @@ func TestHistoryFindsRowInOlderIndex(t *testing.T) {
 		t.Fatalf("older index: %v %v", history, err)
 	}
 }
+
+func TestArchiveFilterWithoutArchiveColumn(t *testing.T) {
+	home := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(home, "state_1.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE threads(id TEXT, updated_at INTEGER); INSERT INTO threads VALUES ('active',1)`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, archived := range []bool{true, false} {
+		rows, err := NewSessionStore(home).List("", 20, 0, archived)
+		if err != nil || len(rows) != 1-boolInt(archived) {
+			t.Fatalf("archived=%v: %v %v", archived, rows, err)
+		}
+	}
+}

@@ -46,6 +46,8 @@ type ordinaryCLIFixture struct {
 	writerBusy     atomic.Bool
 	background     atomic.Bool
 	busyDescendant atomic.Bool
+	nativePending  atomic.Bool
+	steers         atomic.Int32
 	unsubscribes   atomic.Int32
 	holdNewTurn    atomic.Bool
 	interrupted    atomic.Value
@@ -173,8 +175,11 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 					f.unsubscribes.Add(1)
 					f.loaded.Store(false)
 					result.Set("status", "unsubscribed")
-				case "thread/backgroundTerminals/list", "thread/list":
+				case "thread/backgroundTerminals/list", "thread/list", "thread/queue/list":
 					rows := &jsoncompat.Array{}
+					if message.MustGet("method") == "thread/queue/list" && f.nativePending.Load() {
+						rows.Items = append(rows.Items, jsoncompat.NewObject())
+					}
 					if message.MustGet("method") == "thread/backgroundTerminals/list" && f.background.Load() {
 						rows.Items = append(rows.Items, jsoncompat.NewObject())
 					}
@@ -187,6 +192,12 @@ func (f *ordinaryCLIFixture) startRuntime(t *testing.T) {
 						rows.Items = append(rows.Items, child)
 					}
 					result.Set("data", rows)
+				case "turn/steer":
+					f.steers.Add(1)
+					if f.unknown {
+						return
+					}
+					result.Set("turnId", params.MustGet("expectedTurnId"))
 				case "turn/start":
 					count := f.sends.Add(1)
 					if f.unknown {

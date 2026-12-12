@@ -41,7 +41,7 @@ func (s *Server) liveProjectionSlot(threadID string) *projectionSlot {
 			return nil
 		}
 	} else {
-		if s.Codex != nil {
+		if s.Codex != nil && !s.terminalAwaitingAttach(threadID) {
 			s.Codex.EnsureWatching(threadID)
 			if _, _, ready := s.Codex.Revision(threadID); ready {
 				return s.projectionSlotFor(threadID)
@@ -98,7 +98,7 @@ func (s *Server) refreshProjectionLocked(threadID string, slot *projectionSlot, 
 		sequence, _ = resolution.session.Revision()
 	} else {
 		var ready, connected bool
-		if s.Codex != nil {
+		if s.Codex != nil && !s.terminalAwaitingAttach(threadID) {
 			s.Codex.EnsureWatching(threadID)
 			sequence, _, ready, connected = s.Codex.FollowerStatus(threadID)
 			source = s.Codex

@@ -31,15 +31,20 @@ test('delete result distinguishes native deletion and each hidden mode',()=>{
 // 说明去处，点击也被拦下（服务端同样拒绝）。
 function loadDeleteGuard({session,teamForSession}){
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
-  const start=source.indexOf('function chatDetailsDeleteBlocked'),end=source.indexOf('function initializeAccounts',start);
+  const start=source.indexOf('function deleteChatConfirmation'),end=source.indexOf('function initializeAccounts',start);
   assert.ok(start>0&&end>start,'delete guard slice exists');
   const nodes={},calls=[];
-  const context={t:value=>value,toasted:[],
-    $:id=>nodes[id]||(nodes[id]={hidden:false,disabled:false,textContent:''}),
+  const context={t:value=>value,toasted:[],sending:false,switchingExecution:false,chatTransferBlocked:()=>false,
+    listRows:[{id:session,host:'local'}],chatKey:id=>id,chatReadPositions:new Map(),recentInteractions:new Map(),
+    sessionUrl:(id,action)=>id+'/'+action,clearComposerDraft(){},saveDraft(){},invalidatePendingChatOpen(){},
+    selectionQuote:null,chatTimeline:{dispose(){context.disposed=true;}},chatOpenPending:{},currentTeam:null,
+    closeSkillSuggestions(){},syncDocumentTitle(){},syncSendButton(){},renderList(){},loadList:async()=>{},
+    detailPushed:false,history:{replaceState(_,__,url){context.route=url;},back(){context.back=true;}},location:{pathname:'/',search:''},
+    $:id=>nodes[id]||(nodes[id]={hidden:false,disabled:false,textContent:'',close(){},classList:{remove(){}},replaceChildren(){}}),
     currentHost:'local',currentId:session,state:{agent:'kimi'},listRevision:null,
     teamChat:teamForSession?{teamForSession}:null,
     toast:text=>context.toasted.push(text),
-    window:{confirm:()=>true},
+    window:{confirm:()=>true,BridgeModalBack:{closeAndReplace(dialog,url,back){dialog.close();context.route=url;context.back=back;}}},
     api:async(...args)=>{calls.push(args);return{mode:'hidden'};},
   };
   vm.runInNewContext(source.slice(start,end),context);
@@ -79,4 +84,45 @@ test('opening chat details syncs the delete entry with the current session',()=>
   assert.match(source,/chat-details-button'\)\.onclick=\(\)=>\{[^}]*?window\.syncChatDetailsDelete\?\.\(\);[^}]*?showModal\(\)/);
   const html=readFileSync(require.resolve('../web/index.html'),'utf8');
   assert.match(html,/id="delete-chat-hint"[^>]*hidden/);
+});
+
+test('deleting an open chat clears its timeline, selection and route before refresh',async()=>{
+  const {context,nodes}=loadDeleteGuard({session:'old'});
+  context.loadList=async()=>{throw Error('offline');};
+  await context.$('delete-chat').onclick();
+  assert.equal(context.currentId,null);assert.equal(context.state,null);
+  assert.equal(context.disposed,true);assert.equal(context.chatOpenPending,null);
+  assert.equal(nodes.chat.hidden,true);assert.equal(nodes.welcome.hidden,false);
+  assert.equal(context.route,'/');assert.equal(context.listRows.length,0);
+});
+
+test('a late archive response cannot clear another chat or its draft',async()=>{
+  const {context}=loadDeleteGuard({session:'old'});let done;
+  context.state={agent:'codex',archived:false};
+  context.api=()=>new Promise(resolve=>{done=resolve;});
+  const pending=context.$('archive-chat').onclick();
+  context.currentId='new';context.$('message').value='unsent';
+  done({archived:true});await pending;
+  assert.equal(context.currentId,'new');assert.equal(context.$('message').value,'unsent');
+  assert.equal(context.disposed,undefined);assert.equal(context.listRows.length,0);
+});
+
+test('leaving an archived view preserves the original draft mode and skills',()=>{
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function composerFields()'),end=source.indexOf('function loadComposerDraft(',start);
+  const {context}=loadDeleteGuard({session:'saved'});
+  let saved;
+  context.composerDrafts={save:(id,host,fields)=>{saved=fields;}};
+  context.selectedSkills=new Set(['review']);context.$('message').value='draft';context.$('work-mode').value='plan';
+  vm.runInNewContext(source.slice(start,end),context);
+  context.saveDraft();
+  context.state={agent:'codex',archived:true};context.selectedSkills.clear();context.$('work-mode').value='default';
+  context.saveDraft();
+  assert.equal(saved.text,'draft');assert.equal(saved.workMode,'plan');assert.deepEqual([...saved.skills],['review']);
+});
+
+test('removing a pushed mobile detail returns to the list without leaving a dead chat in forward history',async()=>{
+  const {context}=loadDeleteGuard({session:'old'});
+  context.detailPushed=true;await context.$('delete-chat').onclick();
+  assert.equal(context.route,'/');assert.equal(context.back,true);
 });

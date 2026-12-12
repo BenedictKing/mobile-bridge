@@ -30,7 +30,7 @@ import (
 
 const catalogTTL = 5 * time.Minute
 
-var codexEffortFallback = []string{"low", "medium", "high", "xhigh", "ultra"}
+var codexEffortFallback = []string{"low", "medium", "high", "xhigh", "ultra", "persistent"}
 
 var catalogModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,199}$`)
 

@@ -638,10 +638,18 @@ main{background:var(--page);overflow:hidden}
   .accent-options{gap:8px}
 }
 
+.chat-detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:4px 18px}
+#chat-details-dialog #delete-chat{margin-left:auto;color:var(--error)}
+#terminal-resume{padding:12px 14px 4px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm)}
+#terminal-command{display:block;margin-top:8px;overflow-wrap:anywhere;user-select:text}
+#composer.archived>:not(#archive-notice){display:none!important}
+body:has(#chat:not([hidden]) #composer.archived) .toast{bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+#archive-notice{display:flex;align-items:center;justify-content:space-between;gap:10px;line-height:1.5}
+#restore-chat{flex-shrink:0;min-height:44px}
+
 /* 360dp 手机：弹层内的文字按钮与图标按钮统一到 44px 触控区；保持行高不挤压 */
 @media(max-width:720px){
   #chat-details-dialog .plain{min-height:44px;padding:10px 2px}
-  #chat-details-dialog #delete-chat{color:var(--error)}
   #chat-details-dialog .migrate-scopes{width:100%;gap:6px}
   #chat-details-dialog .migrate-scopes button{width:100%;min-height:44px;text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:13px}
   .migrate-scopes button{min-height:44px}

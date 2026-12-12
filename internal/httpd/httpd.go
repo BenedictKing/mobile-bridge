@@ -828,7 +828,7 @@ func (h *handler) handleMethod(write bool) {
 				h.inheritSessionSettings(manager, inheritFrom, session)
 			}
 		} else {
-			id, createErr := h.server.Codex.CreateConversation(sessionCwd, title)
+			id, createErr := h.server.createCodexChat(sessionCwd, title, execution)
 			if createErr != nil {
 				h.failSessionCreate(requestID, creation, started, http.StatusConflict, createErr, false)
 				return
@@ -1539,8 +1539,17 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 	return result, nil
 }
 
-// createResponse builds the POST /api/sessions reply: Codex opens through the
-// desktop App's codex:// scheme, while CLI agents are started by the gateway.
+func (s *Server) createCodexChat(cwd, title, execution string) (string, error) {
+	if execution != "desktop" {
+		return s.Codex.CreateConversation(cwd, title)
+	}
+	var projectID string
+	if projects := readLocalProjects(s.CodexHome); projects.native {
+		projectID, _, _ = projects.rootFor(cwd)
+	}
+	return s.Codex.CreateDesktopConversation(cwd, title, projectID)
+}
+
 func (h *handler) createResponse(id, kind, title, cwd string) *jsoncompat.Object {
 	result := jsoncompat.NewObject()
 	result.Set("id", id)
@@ -1550,6 +1559,11 @@ func (h *handler) createResponse(id, kind, title, cwd string) *jsoncompat.Object
 	if kind == "" || kind == "codex" {
 		result.Set("agent", "codex")
 		h.server.annotateCodexExecution(id, result, nil)
+		if result.MustGet("executionTarget") == "terminal" {
+			result.Set("opened", false)
+			result.Set("message", "请在电脑终端执行聊天详情中的命令")
+			return result
+		}
 		if result.MustGet("executionTarget") == "cli" {
 			result.Set("opened", false)
 			result.Set("message", "聊天已创建，由网关 Codex CLI 执行；发送消息后开始任务")
@@ -1557,7 +1571,7 @@ func (h *handler) createResponse(id, kind, title, cwd string) *jsoncompat.Object
 		}
 		if codex.OpenInDesktop(id) == nil {
 			result.Set("opened", true)
-			result.Set("message", "已创建，正在连接桌面 App")
+			result.Set("message", "聊天已创建，已请求在桌面 App 打开")
 		} else {
 			result.Set("opened", false)
 			result.Set("message", "聊天已创建，请在电脑 App 打开后重新连接")

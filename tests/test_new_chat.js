@@ -57,7 +57,7 @@ function loadNewChat(data,create,failSettingsWrite=false){
   };
   const hideStart=source.indexOf('async function hideProject'),hideEnd=source.indexOf('async function removeProjectGroup',hideStart);
   vm.runInNewContext(source.slice(hideStart,hideEnd)+'\n'+source.slice(start,end)+'\nthis.openNewChat=openNewChat;this.customKey=newChatCustomKey;this.remembered=value=>{worktreeDefault=value;};this.rememberedNow=()=>worktreeDefault;this.pendingWrites=()=>worktreeWrites;',context);
-  return{nodes,calls,storage,toasts,open:()=>context.openNewChat(),customKey:context.customKey,remembered:context.remembered,rememberedNow:context.rememberedNow,pendingWrites:context.pendingWrites};
+  return{nodes,calls,storage,toasts,open:preferred=>context.openNewChat(preferred),customKey:context.customKey,remembered:context.remembered,rememberedNow:context.rememberedNow,pendingWrites:context.pendingWrites};
 }
 
 const savedData={
@@ -315,4 +315,20 @@ test('a failed write-back is reported and does not block the dialog',async()=>{
   assert.deepEqual(JSON.parse(JSON.stringify(rememberedNow())),{enabled:true,base:'head'});
   assert.equal(nodes['new-chat-worktree'].checked,true);
   assert.equal(nodes['new-chat-worktree-base-row'].hidden,false);
+});
+
+test('project group uses the local root creation key, never the list identity or an SSH twin',async()=>{
+  const data={...savedData,projects:[{...savedData.projects[0],host:'ssh',key:'ssh:abc'},...savedData.projects],agents:[...savedData.agents,{kind:'kimi',label:'Kimi'}]};
+  const {open,nodes,calls}=loadNewChat(data);
+  await open({agent:'codex',projectKey:'local|native',cwd:'/work/src',groupCwd:'/work',host:'local'});
+  assert.equal(nodes['new-chat-project'].value,'codex:abc');
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  assert.equal(calls.find(c=>c.path==='/api/sessions').body.project,'codex:abc');
+});
+
+test('an unlisted local project is submitted as a directory, not a fabricated key',async()=>{
+  const {open,nodes,calls}=loadNewChat(savedData);
+  await open({projectKey:'local|native',cwd:'/other/src',groupCwd:'/other',host:'local'});
+  await nodes['new-chat-form'].onsubmit({preventDefault(){}});
+  assert.equal(calls.find(c=>c.path==='/api/sessions').body.cwd,'/other');
 });

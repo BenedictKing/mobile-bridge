@@ -7,6 +7,7 @@ package codex
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -46,7 +47,9 @@ func (b *Bridge) runtimeOperation(dir string, operation func(request func(string
 	if dir == "" {
 		dir = b.Home
 	}
-	command := exec.Command(executable, "app-server", "--listen", "stdio://")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, executable, "app-server", "--listen", "stdio://")
 	command.Dir = dir
 	command.Env = append(os.Environ(), "CODEX_HOME="+b.Home)
 	stdin, err := command.StdinPipe()
@@ -64,7 +67,7 @@ func (b *Bridge) runtimeOperation(dir string, operation func(request func(string
 	defer func() {
 		_ = stdin.Close()
 		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
+		_ = command.Wait()
 	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
@@ -78,6 +81,29 @@ func (b *Bridge) runtimeOperation(dir string, operation func(request func(string
 		return err
 	}
 	return operation(request)
+}
+
+// SetArchived preserves the execution route. Only Codex moves the transcript.
+func (b *Bridge) SetArchived(id, cwd string, archived bool) error {
+	if c := b.nativeRuntime(id); archived && c != nil {
+		c.attachMu.Lock()
+		defer c.attachMu.Unlock()
+		if err := c.releaseIdleWriter(id, cwd); err != nil {
+			return err
+		}
+	}
+	return b.runtimeOperation(b.Home, func(request func(string, any) (*jsoncompat.Object, error)) error {
+		params := map[string]any{"threadId": id}
+		if archived {
+			if err := checkNativeQueuePage(request("thread/queue/list", map[string]any{"threadId": id, "limit": 1})); err != nil {
+				return err
+			}
+			_, err := request("thread/archive", params)
+			return err
+		}
+		_, err := request("thread/unarchive", params)
+		return err
+	})
 }
 
 // DeleteThread removes a saved thread through the short-lived app-server

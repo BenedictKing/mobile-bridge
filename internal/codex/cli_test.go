@@ -104,7 +104,7 @@ func newSocketFixture(t *testing.T, daemon bool) (*Bridge, *cliFixture) {
 					result.Set("thread", f.thread)
 					result.Set("model", "gpt-test")
 					result.Set("reasoningEffort", "high")
-				case "thread/list", "thread/backgroundTerminals/list":
+				case "thread/list", "thread/backgroundTerminals/list", "thread/queue/list":
 					result.Set("data", &jsoncompat.Array{})
 				case "thread/unsubscribe":
 					result.Set("status", "unsubscribed")

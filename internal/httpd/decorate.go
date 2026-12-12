@@ -17,6 +17,7 @@ import (
 // (<codexHome>/.codex-global-state.json) that AppHosts.decorate matches
 // against (bridge/remote.py): local-projects plus thread assignments.
 type localProjects struct {
+	native      bool                // IDs come from app-server, not the legacy UI's JSON.
 	names       map[string]string   // project id -> name
 	roots       map[string][]string // project id -> normalized root paths
 	assignments map[string]string   // session id -> assigned project id
@@ -97,6 +98,7 @@ func applyAppServerProjects(projects *localProjects, root *jsoncompat.Object, co
 		return
 	}
 	projects.names = map[string]string{}
+	projects.native = true
 	projects.roots = map[string][]string{}
 	for _, project := range rows {
 		projects.names[project.ID] = project.Name

@@ -15,6 +15,9 @@ import (
 
 var errDisconnected = errors.New("桌面连接已断开；请检查会话后再决定是否重发")
 
+// Rejection is an explicit negative response, not a lost acknowledgment.
+type Rejection struct{ error }
+
 // ErrUnavailable means no desktop listener exists, rather than a failed
 // initialization or a permission error on a running desktop connection.
 var ErrUnavailable = errors.New("Codex 桌面通信接口不可用；App 已打开时，当前版本可能不再提供此接口")
@@ -128,10 +131,14 @@ func (d *Desktop) Request(method string, params *jsoncompat.Object, target, host
 		if response == nil {
 			return nil, errDisconnected
 		}
-		if response.MustGet("resultType") != "success" {
-			return nil, errors.New(jsoncompat.PyStr(response.MustGet("error")))
+		switch response.MustGet("resultType") {
+		case "success":
+			return response, nil
+		case "error":
+			return nil, &Rejection{errors.New(jsoncompat.PyStr(response.MustGet("error")))}
+		default:
+			return nil, errors.New("无法确认桌面响应；请查看会话后再决定是否重发")
 		}
-		return response, nil
 	case <-time.After(timeout + time.Second):
 		d.discard(requestID)
 		return nil, errors.New("桌面响应超时；操作可能已提交，请查看会话后再决定是否重发")

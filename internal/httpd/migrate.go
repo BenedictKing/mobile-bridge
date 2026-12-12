@@ -1100,7 +1100,7 @@ func (h *handler) handleMigrate(threadID string) {
 			}
 			createdID = session.ID
 		} else {
-			id, createErr := h.server.Codex.CreateConversation(cwd, title)
+			id, createErr := h.server.createCodexChat(cwd, title, execution)
 			if createErr != nil {
 				h.fail(http.StatusConflict, errorBody(createErr.Error()))
 				return

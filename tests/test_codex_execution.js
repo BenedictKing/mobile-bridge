@@ -72,3 +72,24 @@ test('ACP and remote chats do not expose Codex handoff',()=>{
     assert.equal(nodes.get('execution-control').hidden,true);
   }
 });
+
+test('terminal can request desktop directly without sending or claiming a gateway writer',async()=>{
+  const {nodes,context,calls}=fixture();context.state.executionTarget='terminal';
+  context.renderExecutionState(context.state);
+  assert.equal(nodes.get('execution-desktop').hidden,false);
+  await nodes.get('execution-desktop').onclick();
+  assert.equal(calls[0].payload.target,'desktop');assert.equal(calls.length,2);
+  assert.equal(calls[1].payload,undefined);
+});
+
+test('desktop to terminal keeps the same ID and only prepares a resume command',async()=>{
+  const {nodes,context,calls}=fixture();
+  context.renderExecutionState(context.state);
+  assert.equal(nodes.get('execution-terminal').hidden,false);
+  context.state.executionTarget='terminal';
+  await nodes.get('execution-terminal').onclick();
+  assert.equal(calls[0].payload.target,'terminal');assert.equal(calls.length,2);
+  assert.equal(nodes.get('terminal-command').textContent,'codex resume original');
+  assert.equal(nodes.get('terminal-resume').hidden,false);
+  assert.equal(nodes.get('execution-terminal').hidden,true);
+});

@@ -2,7 +2,7 @@ package httpd
 
 // The submissions ledger and queue state machine (Python service.Bridge's
 // submissions + maintain loop): messages sent with mode "queue" persist here
-// and dispatch to the agent as soon as its turn settles. Outcome branches
+// and steer a compatible running turn or dispatch once it settles. Outcome branches
 // mirror internal/service/submissions_fixture_test.go (the conformance port): a dispatch
 // that provably never reached the agent requeues (bounded attempts), a
 // definitive rejection fails with the error text, and anything uncertain
@@ -27,7 +27,9 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/command"
+	"github.com/BenedictKing/mobile-bridge/internal/ipc"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/model"
 	"github.com/BenedictKing/mobile-bridge/internal/submission"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 	"github.com/google/uuid"
@@ -325,6 +327,9 @@ func (q *submissions) meta(threadID string) *jsoncompat.Array {
 		row.Set("text", entry.Text)
 		row.Set("status", entry.Status)
 		row.Set("editable", true)
+		if entry.Status == SubQueued && entry.waitForCompletion() {
+			row.Set("waitForCompletion", true)
+		}
 		if entry.InternalTask {
 			row.Set("internalTask", true)
 		}
@@ -567,13 +572,12 @@ func (q *submissions) forgetThread(threadID string) {
 	q.saveLocked()
 }
 
-// validateSubmissionInput mirrors Bridge.send's non-goal validation: the
-// submission id is a UUID, the text 1–100000 chars, the mode known.
-func validateSubmissionInput(submissionID, text, mode string) error {
+// An attachment is input in its own right. The byte limit still applies.
+func validateSubmissionInput(submissionID, text, mode string, attachments ...string) error {
 	if _, parseErr := uuid.Parse(submissionID); parseErr != nil {
 		return &queueMutationError{"消息标识无效"}
 	}
-	if strings.TrimSpace(text) == "" || len(text) > submission.MaxBytes {
+	if (len(attachments) == 0 && strings.TrimSpace(text) == "") || len(text) > submission.MaxBytes {
 		return &queueMutationError{"请输入 1–100000 字的消息"}
 	}
 	switch mode {
@@ -599,8 +603,8 @@ func codexThreadActive(state *jsoncompat.Object) bool {
 	if state == nil {
 		return false
 	}
-	turns, _ := state.MustGet("turns").(*jsoncompat.Array)
-	if turns == nil || len(turns.Items) == 0 {
+	turns := model.OrderedTurns(state)
+	if len(turns.Items) == 0 {
 		return false
 	}
 	turn, _ := turns.Items[len(turns.Items)-1].(*jsoncompat.Object)
@@ -737,16 +741,9 @@ func (s *Server) dispatchCodexSubmission(threadID string, entry *submissionEntry
 			skills = append(skills, codex.SkillInput{Name: item["name"], Path: item["path"]})
 		}
 	}
-	var attachments []codex.AttachmentInput
-	for _, id := range entry.Attachments {
-		file, getErr := s.Uploads.Get(threadID, id)
-		if getErr != nil {
-			return outcomeFailed, getErr.Error(), ""
-		}
-		path, _ := file.MustGet("localPath").(string)
-		name, _ := file.MustGet("name").(string)
-		image, _ := file.MustGet("image").(string)
-		attachments = append(attachments, codex.AttachmentInput{Name: name, Path: path, Image: image != ""})
+	attachments, err := s.codexAttachments(threadID, entry.Attachments)
+	if err != nil {
+		return outcomeFailed, err.Error(), ""
 	}
 	receipt, callErr := s.sendCodexInput(desktopQueue, threadID, entry.ID, entry.Text, "send", entry.WorkMode, skills, attachments)
 	if callErr != nil {
@@ -766,6 +763,24 @@ func (s *Server) dispatchCodexSubmission(threadID string, entry *submissionEntry
 		}
 	}
 	return outcomeAccepted, stringField(receipt, "desktopQueueId"), turnID
+}
+
+func (s *Server) codexAttachments(threadID string, ids []string) ([]codex.AttachmentInput, error) {
+	if len(ids) > 0 && s.Uploads == nil {
+		return nil, errors.New("当前网关未启用附件")
+	}
+	var attachments []codex.AttachmentInput
+	for _, id := range ids {
+		file, getErr := s.Uploads.Get(threadID, id)
+		if getErr != nil {
+			return nil, getErr
+		}
+		path, _ := file.MustGet("localPath").(string)
+		name, _ := file.MustGet("name").(string)
+		image, _ := file.MustGet("image").(string)
+		attachments = append(attachments, codex.AttachmentInput{Name: name, Path: path, Image: image != ""})
+	}
+	return attachments, nil
 }
 
 // resolveSubmissionThread locates the owning agent of one thread for queue
@@ -789,6 +804,20 @@ func (s *Server) threadConnected(threadID string, resolution acpResolution) bool
 	return err == nil
 }
 
+func (q *submissions) dispatchHead(threadID string) *submissionEntry {
+	var first *submissionEntry
+	for _, entry := range q.threadEntries(threadID) {
+		// An uncertain earlier write is not proof that the writer is idle.
+		if entry.Status == SubUnknown {
+			return nil
+		}
+		if first == nil && entry.Status == SubQueued {
+			first = entry
+		}
+	}
+	return first
+}
+
 // dispatchQueuedThread sends the thread's first queued entry when the agent
 // is connected and idle. settle names the ACP kind when invoked from the
 // turn-settle hook (its session handle is reused instead of reopening).
@@ -804,21 +833,12 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 	if s.hiddenSession(threadID) {
 		return
 	}
-	var first *submissionEntry
-	for _, entry := range s.Queue.threadEntries(threadID) {
-		// An uncertain earlier write is not proof that the writer is idle.
-		if entry.Status == SubUnknown {
-			return
-		}
-		if first == nil && entry.Status == SubQueued {
-			first = entry
-		}
-	}
+	first := s.Queue.dispatchHead(threadID)
 	if first == nil {
 		return
 	}
 	resolution := s.resolveSubmissionThread(threadID)
-	if resolution.err == acpruntime.ErrSessionHidden {
+	if resolution.err == acpruntime.ErrSessionHidden || (resolution.manager == nil && s.codexArchived(threadID)) {
 		return
 	}
 	if kind != "" && session != nil {
@@ -858,14 +878,38 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 	}
 }
 
-// autoSteerQueued hands the thread's first queued message to the running turn
-// through the agent's steering path, so it reaches the model with the next
-// tool result instead of waiting for the turn to end (Codex TUI 运行中回车的
-// 补充语义). Messages the steering path cannot carry unchanged — attachments,
-// skills, a work-mode switch, team tasks — keep waiting for the turn to settle,
-// as does a message whose steer the agent refused once.
+// The send handler and the maintenance pass both hold the thread command lock.
+// Bind a queued supplement to the observed turn, never interrupt it or start a new one.
 func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, first *submissionEntry) {
-	if !s.autoSteerable(threadID, resolution, first) {
+	if first.waitForCompletion() {
+		return
+	}
+	var view *jsoncompat.Object
+	var files []codex.AttachmentInput
+	native := false
+	if resolution.manager != nil {
+		session := resolution.session
+		if resolution.manager.SteerMethod == "" || session == nil || session.ReadOnly() || len(first.Attachments) > 0 {
+			return
+		}
+		view = session.Snapshot()
+	} else {
+		if s.Codex == nil || s.Codex.ExecutionOwner(threadID) == "" || s.Creations.teamCodexTarget(threadID) != nil {
+			return
+		}
+		native = s.Codex.UsesAppServer(threadID)
+		if !native && (len(first.Attachments) > 0 || s.Creations.terminalTarget(threadID)) {
+			return
+		}
+		view, _, _, _ = s.Codex.Snapshot(threadID)
+		var err error
+		files, err = s.codexAttachments(threadID, first.Attachments)
+		if err != nil {
+			return // Normal dispatch reports the attachment error.
+		}
+	}
+	turnID := activeViewTurn(view)
+	if (resolution.manager == nil && turnID == "") || s.Commands.HasTarget("stop:"+s.commandThreadKey(threadID)+":"+turnID) {
 		return
 	}
 	submissionID := first.ID
@@ -883,9 +927,12 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 		injected, steerErr = resolution.session.Steer(resolution.manager.SteerMethod, entry.Text)
 	} else {
 		var result *jsoncompat.Object
-		result, steerErr = s.sendCodexInput(false, threadID, entry.ID, entry.Text, "steer", "", nil, nil)
+		result, steerErr = s.Codex.SteerQueued(threadID, turnID, entry.ID, entry.Text, files)
 		if steerErr == nil {
-			receipt.turnID = stringField(result, "turnId")
+			receipt.turnID = turnID
+			if native && stringField(result, "turnId") != turnID {
+				steerErr = acpruntime.ErrSteerUnconfirmed
+			}
 		}
 	}
 	var record error
@@ -896,7 +943,7 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 		// promptRequired: the turn ended in the race window. The settle hook
 		// or the next pass sends the message as a normal prompt.
 		record = s.Queue.releaseSteer(threadID, entry.ID, false)
-	case steerRefused(steerErr):
+	case resolution.manager != nil && steerRefused(steerErr), codexSteerRefused(steerErr):
 		log.Printf("自动补充未被受理，改为当前任务完成后发送（thread=%s submission=%s）: %v", threadID, entry.ID, steerErr)
 		record = s.Queue.releaseSteer(threadID, entry.ID, true)
 	default:
@@ -908,40 +955,16 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 	}
 }
 
-// autoSteerable mirrors the phone's manual 补充 gate: a plain-text message,
-// a steer-capable live runtime and no stop request pending for the turn.
-func (s *Server) autoSteerable(threadID string, resolution acpResolution, entry *submissionEntry) bool {
-	if entry.NoAutoSteer || entry.InternalTask || len(entry.Attachments) > 0 || len(entry.Skills) > 0 {
-		return false
-	}
-	if entry.WorkMode != "" && entry.WorkMode != "default" {
-		return false
-	}
-	var view *jsoncompat.Object
-	if resolution.manager != nil {
-		session := resolution.session
-		if resolution.manager.SteerMethod == "" || session == nil || session.ReadOnly() {
-			return false
-		}
-		view = session.Snapshot()
-	} else {
-		// Only app-server routes (gateway CLI or shared daemon) take turn/steer
-		// with a definite refusal; the desktop follower keeps manual 补充.
-		if s.Codex == nil || !s.Codex.UsesAppServer(threadID) {
-			return false
-		}
-		if s.Creations != nil && s.Creations.teamCodexTarget(threadID) != nil {
-			return false
-		}
-		if desktopQueue, err := s.codexInputRoute(threadID); err != nil || desktopQueue {
-			return false
-		}
-		view, _, _, _ = s.Codex.Snapshot(threadID)
-	}
-	if s.Commands != nil && s.Commands.HasTarget("stop:"+s.commandThreadKey(threadID)+":"+activeViewTurn(view)) {
-		return false
-	}
-	return true
+func (entry *submissionEntry) waitForCompletion() bool {
+	return entry.NoAutoSteer || entry.InternalTask || len(entry.Skills) > 0 || (entry.WorkMode != "" && entry.WorkMode != "default")
+}
+
+// Only an explicit refusal is safe to replay. Malformed replies, lost
+// connections and timeouts may all follow a successful native write.
+func codexSteerRefused(err error) bool {
+	var refused *ipc.Rejection
+	var rpc *acp.Error
+	return errors.As(err, &refused) || command.IsRejected(err) || errors.As(err, &rpc) && steerRefused(err)
 }
 
 // steerRefused reports a steer that provably did not reach the turn: the agent
@@ -1195,7 +1218,7 @@ func (q *submissions) enqueueShell(threadID, submissionID, text, command string)
 // saved, by the same write that records it.
 func (q *submissions) enqueueMarked(threadID, submissionID, text, mode, workMode string,
 	skills, attachments, attachmentNames []string, mark func(*submissionEntry)) (*submissionEntry, bool, error) {
-	if err := validateSubmissionInput(submissionID, text, mode); err != nil {
+	if err := validateSubmissionInput(submissionID, text, mode, attachments...); err != nil {
 		return nil, false, err
 	}
 	q.mu.Lock()
@@ -1300,17 +1323,8 @@ func (h *handler) resolveAttachmentNames(threadID string, ids []string) []string
 }
 
 // handleQueuedSend serves the send route's mode=="queue" branch for both
-// runtimes: the entry joins the ledger and dispatches when the turn settles.
-func (h *handler) handleQueuedSend(threadID string, body *jsoncompat.Object) {
-	if h.server.Queue == nil {
-		h.fail(http.StatusConflict, errorBody("当前网关未启用排队发送"))
-		return
-	}
-	payload := readSubmissionPayload(body)
-	if payload.mode == "steer" && payload.workMode != "" {
-		h.fail(http.StatusBadRequest, errorBody("补充当前任务时不能切换工作模式"))
-		return
-	}
+// runtimes. Codex can already have a tool call in flight at enqueue time.
+func (h *handler) handleQueuedSend(threadID string, payload submissionPayload, isCodex bool) {
 	names := h.resolveAttachmentNames(threadID, payload.attachments)
 	entry, duplicate, err := h.server.Queue.enqueue(threadID, payload.id, payload.text,
 		payload.mode, payload.workMode, payload.skills, payload.attachments, names)
@@ -1324,16 +1338,44 @@ func (h *handler) handleQueuedSend(threadID string, body *jsoncompat.Object) {
 		h.fail(status, errorBody(err.Error()))
 		return
 	}
+	h.outputQueuedSend(entry, duplicate, isCodex)
+}
+
+// The browser can still see an idle view when a different client starts a
+// turn. A direct send queued by that race uses the same path as mode=queue.
+func (h *handler) outputQueuedSend(entry *submissionEntry, duplicate, isCodex bool) {
+	s, threadID := h.server, entry.ThreadID
+	if isCodex && !duplicate && !entry.waitForCompletion() && s.Codex != nil {
+		if head := s.Queue.dispatchHead(threadID); head != nil && head.ID == entry.ID {
+			connected := s.Codex.ExecutionOwner(threadID) != ""
+			if !connected && entry.Mode == "queue" && !s.Codex.IsCLI(threadID) && s.Codex.DesktopDaemonAvailable() {
+				_, err := s.watchCodexForWrite(threadID)
+				connected = err == nil
+			}
+			if connected && s.threadActive(threadID, acpResolution{}) {
+				s.autoSteerQueued(threadID, acpResolution{}, head)
+				entry = s.Queue.get(threadID, head.ID)
+			}
+		}
+	}
 	result := jsoncompat.NewObject()
 	result.Set("status", entry.Status)
 	result.Set("id", entry.ID)
 	if duplicate {
 		result.Set("duplicate", true)
 	}
-	// An idle agent picks the message up within the maintain pass; a running
-	// turn dispatches through the settle hook (Python _maintain semantics —
-	// no eager dispatch here, so enqueue ordering stays authoritative).
+	addQueueReceipt(result, entry)
 	h.output(http.StatusOK, result, contentTypeJSON, "")
+}
+
+func addQueueReceipt(result *jsoncompat.Object, entry *submissionEntry) {
+	if entry.Status == SubAccepted && entry.TurnID != "" && !entry.InternalTask {
+		result.Set("steered", true)
+		result.Set("turnId", entry.TurnID)
+	}
+	if entry.Status == SubQueued && entry.waitForCompletion() {
+		result.Set("waitForCompletion", true)
+	}
 }
 
 // recordDirectSend wraps a direct (non-queue) send in the ledger so retries
@@ -1531,6 +1573,7 @@ func submissionDuplicateResponse(entry *submissionEntry) *jsoncompat.Object {
 	result.Set("status", entry.Status)
 	result.Set("duplicate", true)
 	result.Set("id", entry.ID)
+	addQueueReceipt(result, entry)
 	if entry.DesktopQueueID != "" {
 		result.Set("desktopQueueId", entry.DesktopQueueID)
 	}

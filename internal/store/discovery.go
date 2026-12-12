@@ -1,14 +1,17 @@
 package store
 
 import (
+	"bufio"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 
@@ -23,7 +26,10 @@ var ErrUnavailable = errors.New("暂时无法读取 Codex 会话数据库，请�
 // SessionStore reads Codex's state_*.sqlite index. Discovery and history are
 // read-only; CreateThread is the sole write path and only inserts a new chat.
 type SessionStore struct {
-	Home string
+	Home        string
+	historyMu   sync.Mutex
+	historyInfo os.FileInfo
+	terminalIDs map[string]bool
 }
 
 func NewSessionStore(home string) *SessionStore { return &SessionStore{Home: home} }
@@ -195,6 +201,8 @@ func listPlan(columns map[string]bool, query string, limit, offset int, archived
 	if columns["archived"] {
 		where = append(where, "archived = ?")
 		args = append(args, boolInt(archived))
+	} else if archived {
+		where = append(where, "0")
 	}
 	if columns["originator"] {
 		owner := "originator IN (" + userFacingOriginators + ")"
@@ -407,6 +415,7 @@ type SavedRollout struct {
 	id, path string
 	meta     *jsoncompat.Object
 	info     os.FileInfo
+	terminal bool
 }
 
 func (s *SessionStore) SavedRollout(id string) (*SavedRollout, error) {
@@ -421,15 +430,25 @@ func (s *SessionStore) SavedRollout(id string) (*SavedRollout, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("会话记录不是可读取的文件")
 	}
-	return &SavedRollout{store: s, id: id, path: path, meta: meta, info: info}, nil
+	r := &SavedRollout{store: s, id: id, path: path, meta: meta, info: info}
+	switch meta.MustGet("originator") {
+	case "codex-tui", "codex_exec", "codex_cli_rs":
+		r.terminal = true
+	case sharedBridgeOriginator:
+		r.terminal = meta.MustGet("thread_source") == "user" && s.inTerminalHistory(id)
+	case nil, "":
+		source := meta.MustGet("source")
+		r.terminal = source == "cli" || source == "exec"
+	}
+	return r, nil
 }
 
 func (r *SavedRollout) Unchanged(previous *SavedRollout) bool {
-	if previous == nil || r.path != previous.path || !os.SameFile(r.info, previous.info) ||
+	if previous == nil || r.terminal != previous.terminal || r.path != previous.path || !os.SameFile(r.info, previous.info) ||
 		r.info.Size() != previous.info.Size() || !r.info.ModTime().Equal(previous.info.ModTime()) {
 		return false
 	}
-	for _, key := range []string{"name", "title", "cwd", "model", "model_provider"} {
+	for _, key := range []string{"name", "title", "cwd", "model", "model_provider", "archived"} {
 		if r.meta.MustGet(key) != previous.meta.MustGet(key) {
 			return false
 		}
@@ -446,17 +465,50 @@ func (r *SavedRollout) WorkingDirectory() string {
 	return cwd
 }
 
+func (r *SavedRollout) ArchiveState() (archived, supported bool) {
+	value, ok := r.meta.Get("archived")
+	return jsoncompat.Truthy(value), ok
+}
+
 // TerminalCLI identifies the saved client, independently of the app-server
 // transport. The shared daemon can record a terminal client with source=vscode.
-func (r *SavedRollout) TerminalCLI() bool {
-	switch r.meta.MustGet("originator") {
-	case "codex-tui", "codex_exec", "codex_cli_rs":
-		return true
-	case nil, "":
-		source := r.meta.MustGet("source")
-		return source == "cli" || source == "exec"
-	default:
+func (r *SavedRollout) TerminalCLI() bool { return r.terminal }
+
+// The daemon may use the first client's name for every thread. Only the TUI
+// writes its input history. Retain session IDs, never the command text.
+func (s *SessionStore) inTerminalHistory(id string) bool {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	path := filepath.Join(s.Home, "history.jsonl")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if prev := s.historyInfo; prev != nil && os.SameFile(prev, info) && prev.Size() == info.Size() && prev.ModTime().Equal(info.ModTime()) {
+		return s.terminalIDs[id]
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	ids := make(map[string]bool)
+	reader := bufio.NewReader(f)
+	for {
+		line, err := reader.ReadBytes('\n')
+		var row struct {
+			ID string `json:"session_id"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.ID != "" {
+			ids[row.ID] = true
+		}
+		if err == io.EOF {
+			s.historyInfo, s.terminalIDs = info, ids
+			return ids[id]
+		}
+		if err != nil {
+			return false
+		}
 	}
 }
 

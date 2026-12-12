@@ -28,8 +28,17 @@ func codexReplyID(value any) string {
 	return ""
 }
 
+// A desktop follower may outlive the handoff. Until a shared runtime is
+// attached, read the saved transcript and never issue controls over old IPC.
+func (s *Server) terminalAwaitingAttach(id string) bool {
+	return s.Creations.terminalTarget(id) && !s.Codex.UsesAppServer(id)
+}
+
 // A connection failure never changes this conversation's execution target.
 func (s *Server) watchCodexForWrite(threadID string) (*codex.Session, error) {
+	if s.terminalAwaitingAttach(threadID) {
+		return s.followLoadedCodex(threadID, nil, errTerminalOffline)
+	}
 	session, err := s.Codex.WatchForWrite(threadID, 1500*time.Millisecond)
 	if s.Codex.IsCLI(threadID) {
 		return session, err
@@ -42,6 +51,10 @@ func (s *Server) watchCodexForWrite(threadID string) (*codex.Session, error) {
 	default:
 		return session, err
 	}
+	return s.followLoadedCodex(threadID, session, err)
+}
+
+func (s *Server) followLoadedCodex(threadID string, session *codex.Session, err error) (*codex.Session, error) {
 	if s.Store != nil {
 		rollout, readErr := s.Store.SavedRollout(threadID)
 		if s.Codex.DesktopDaemonAvailable() {

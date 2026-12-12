@@ -612,12 +612,19 @@ func (c *creations) executionEntryLocked(id string) *creationEntry {
 	if entry := c.entries["codex-execution:"+id]; entry != nil {
 		return entry
 	}
+	var desktop *creationEntry
 	for _, entry := range c.entries {
-		if entry.ID == id && entry.Execution == "cli" {
+		if entry.ID != id {
+			continue
+		}
+		switch entry.Execution {
+		case "cli":
 			return entry
+		case "desktop":
+			desktop = entry
 		}
 	}
-	return nil
+	return desktop
 }
 
 func (c *creations) executionForTarget(id string) string {
@@ -630,6 +637,18 @@ func (c *creations) executionForTarget(id string) string {
 		return entry.Execution
 	}
 	return ""
+}
+
+// Timeline polling only needs to know about an explicit transfer to the TUI.
+// Do not scan the creation ledger on every SSE tick.
+func (c *creations) terminalTarget(id string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries["codex-execution:"+id]
+	return entry != nil && entry.Execution == "terminal"
 }
 
 func (c *creations) setTargetExecution(id, cwd, execution string) error {

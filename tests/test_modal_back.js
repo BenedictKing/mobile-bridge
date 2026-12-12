@@ -69,6 +69,16 @@ test('closing with a button pops the pushed entry without routing',async()=>{
   assert.deepEqual(routed,[]);
 });
 
+test('removing a chat clears both modal and parent history entries before returning to the list',async()=>{
+  reset('/');history.pushState(null,'','/#chat');
+  const dialog=new HTMLDialogElement();dialog.showModal();
+  window.BridgeModalBack.closeAndReplace(dialog,'/',true);
+  await settle();
+  assert.equal(history.index,0);
+  assert.deepEqual(history.entries.map(entry=>entry.url),['/','/','/']);
+  assert.deepEqual(routed,['/']);
+});
+
 test('nested dialogs close one per back',async()=>{
   reset();
   const outer=new HTMLDialogElement(),inner=new HTMLDialogElement();

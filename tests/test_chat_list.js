@@ -24,7 +24,7 @@ function loadList(listMode,overrides={}){
     listMode,listRows:[{id:'chat-1',host:'local',recency:Date.now(),title:'最近聊天',projectKey:'codex|/work',projectName:'work',agent:'codex'}],
     projectDirectory:[{key:'codex|/work',cwd:'/work',name:'work',agent:'codex'}],
     listQuery:'',currentId:null,currentHost:'local',currentTeam:null,teamChat:null,state:null,
-    $:id=>{assert.equal(id,'sessions');return sessions;},
+    $:id=>{if(id==='archived')return{checked:!!overrides.archived};assert.equal(id,'sessions');return sessions;},
     document:{createElement:tag=>new FakeNode(tag)},localStorage:{getItem:()=>null,setItem(){}},
     BridgeIcons:{close:()=>new FakeNode('svg'),plus:()=>new FakeNode('svg')},
     t:value=>value,BridgeI18n:{agentLabel:value=>value,agentTag:value=>value},

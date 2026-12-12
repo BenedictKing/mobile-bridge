@@ -669,7 +669,7 @@ function teamReviewerMemberID(team){
 const TEAM_TAG_PRESETS=['前端/视觉','后端/算法','代码审查','浏览器操作','方案顾问','文案顾问'];
 // 能力档推理强度的兜底词表（模型目录未声明 efforts 时）：与聊天页模型设置同源。
 const TEAM_EFFORT_LEVELS=['none','minimal','low','medium','high','xhigh','max','ultra'];
-const TEAM_CODEX_EFFORT_LEVELS=['low','medium','high','xhigh','ultra'];
+const TEAM_CODEX_EFFORT_LEVELS=['low','medium','high','xhigh','ultra','persistent'];
 const TEAM_MEMBER_MAX_SESSIONS=64;
 class TeamSettingsDialog{
   constructor({request,onChange,onCompactLead,onResetLead}){this.request=request;this.onChange=onChange;this.onCompactLead=onCompactLead;this.onResetLead=onResetLead;this._dialog=null;this.team=null;this.agents=[];this.busy=false;this.error='';this.warning='';this.draftTags=new Map();this.draftText=new Map();this.draftProfiles=new Map();this.catalogs=new Map();}

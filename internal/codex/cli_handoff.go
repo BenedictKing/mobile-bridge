@@ -21,6 +21,15 @@ func (b *Bridge) ClaimCLI(id, cwd string, persist func() error) error {
 	}
 	c := b.ensureCLIRuntimeLocked()
 	b.mu.Unlock()
+	// A viewer subscribed via the shared daemon otherwise keeps its own
+	// writer alive indefinitely, even after the user closes the original UI.
+	if route := b.nativeRuntime(id); route != nil && route.daemon {
+		route.attachMu.Lock()
+		defer route.attachMu.Unlock()
+		if err := route.releaseIdleWriter(id, cwd); err != nil {
+			return err
+		}
+	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
 	loaded, resumed, err := c.resumeForWrite(id, cwd, true)
@@ -47,54 +56,64 @@ func (b *Bridge) ClaimCLI(id, cwd string, persist func() error) error {
 	return err
 }
 
+// releaseIdleWriter relinquishes only this connection's subscription. Keep the
+// selected execution target until its replacement has been saved.
+func (c *cliRuntime) releaseIdleWriter(id, cwd string) error {
+	b := c.bridge
+	if b.nativeRuntime(id) != c {
+		return errNativeRouteChanged
+	}
+	if err := c.connect(); err != nil {
+		return err
+	}
+	read, err := c.lifecycleRequest("thread/read", object(map[string]any{"threadId": id, "includeTurns": false}))
+	if err != nil {
+		return err
+	}
+	thread, _ := read.MustGet("thread").(*jsoncompat.Object)
+	if thread == nil || thread.MustGet("id") != id || !cliPathEqual(cliText(thread.MustGet("cwd")), cwd) {
+		return errors.New("Codex 交接返回了不匹配的会话")
+	}
+	status := cliStatus(thread.MustGet("status"))
+	if status != "idle" && status != "notLoaded" {
+		return errors.New("会话仍在执行或等待审批，暂不能交接")
+	}
+	if err := c.checkNativeQueue(id); err != nil {
+		return err
+	}
+	if status == "idle" {
+		if err := c.requireQuiet(id); err != nil {
+			return err
+		}
+		if err := c.releaseSubscription(id); err != nil {
+			b.mu.Lock()
+			if session := b.sessions[id]; session != nil {
+				session.Owner, session.Connected = "", false
+				session.Error = "会话释放结果尚未确认，继续发送时将重新接入原会话"
+				c.changedLocked(session)
+			}
+			b.mu.Unlock()
+			return err
+		}
+	}
+	b.mu.Lock()
+	if session := b.sessions[id]; session != nil {
+		c.detachedLocked(session)
+		c.changedLocked(session)
+	}
+	b.mu.Unlock()
+	return nil
+}
+
 // HandOffCLI releases only this gateway's idle native subscription. A persistence
 // failure retains the CLI route so a subsequent explicit write can resume it.
 func (b *Bridge) HandOffCLI(id, cwd string, persist func() error) error {
-	b.mu.Lock()
-	c, closing := b.cli, b.closing
-	b.mu.Unlock()
-	if closing {
-		return errors.New("网关正在关闭")
-	}
-	if c != nil {
+	if c := b.nativeRuntime(id); c != nil {
 		c.attachMu.Lock()
 		defer c.attachMu.Unlock()
-		if err := c.connect(); err != nil {
+		if err := c.releaseIdleWriter(id, cwd); err != nil {
 			return err
 		}
-		read, err := c.lifecycleRequest("thread/read", object(map[string]any{"threadId": id, "includeTurns": false}))
-		if err != nil {
-			return err
-		}
-		thread, _ := read.MustGet("thread").(*jsoncompat.Object)
-		if thread == nil || thread.MustGet("id") != id || !cliPathEqual(cliText(thread.MustGet("cwd")), cwd) {
-			return errors.New("Codex 交接返回了不匹配的会话")
-		}
-		status := cliStatus(thread.MustGet("status"))
-		if status != "idle" && status != "notLoaded" {
-			return errors.New("会话仍在执行或等待审批，暂不能交接")
-		}
-		if status == "idle" {
-			if err := c.requireQuiet(id); err != nil {
-				return err
-			}
-			if err := c.releaseForDesktop(id); err != nil {
-				b.mu.Lock()
-				if session := b.sessions[id]; session != nil {
-					session.Owner, session.Connected = "", false
-					session.Error = "会话释放结果尚未确认，继续发送时将重新接入原会话"
-					c.changedLocked(session)
-				}
-				b.mu.Unlock()
-				return err
-			}
-		}
-		b.mu.Lock()
-		if session := b.sessions[id]; session != nil {
-			c.detachedLocked(session)
-			c.changedLocked(session)
-		}
-		b.mu.Unlock()
 	}
 	if err := persist(); err != nil {
 		return err
@@ -107,8 +126,8 @@ func (b *Bridge) HandOffCLI(id, cwd string, persist func() error) error {
 			state.Set("writerReleased", false)
 			state.Set("threadRuntimeStatus", object(map[string]any{"type": "notLoaded"}))
 		}
-		if c != nil {
-			c.changedLocked(session)
+		if b.cli != nil {
+			b.cli.changedLocked(session)
 		}
 	}
 	b.mu.Unlock()
@@ -117,9 +136,13 @@ func (b *Bridge) HandOffCLI(id, cwd string, persist func() error) error {
 
 // Unsubscribe acknowledges the subscription change before the native writer
 // has necessarily exited. Opening the App in that window strands it read-only.
-func (c *cliRuntime) releaseForDesktop(id string) error {
+func (c *cliRuntime) releaseSubscription(id string) error {
 	if err := c.unsubscribe(id); err != nil {
 		return err
+	}
+	if c.daemon {
+		// Other clients may remain subscribed; the dedicated resume checks the lock.
+		return nil
 	}
 	deadline := time.Now().Add(cliLifecycleTimeout)
 	for {

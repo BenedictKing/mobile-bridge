@@ -47,7 +47,11 @@ func (b *Bridge) callCLI(id, method string, params *jsoncompat.Object, timeout t
 	case "thread-follower-steer-turn":
 		request.Set("input", params.MustGet("input"))
 		request.Set("clientUserMessageId", params.MustGet("clientUserMessageId"))
-		request.Set("expectedTurnId", b.activeCLITurn(id))
+		turnID := cliText(params.MustGet("expectedTurnId"))
+		if turnID == "" {
+			turnID = b.activeCLITurn(id)
+		}
+		request.Set("expectedTurnId", turnID)
 		operation = "turn/steer"
 	case "thread-follower-interrupt-turn":
 		turnID := b.activeCLITurn(id)
@@ -115,6 +119,9 @@ func (b *Bridge) activeCLITurn(id string) string {
 		for index := len(turns.Items) - 1; index >= 0; index-- {
 			turn, _ := turns.Items[index].(*jsoncompat.Object)
 			if turn != nil && turn.MustGet("status") == "inProgress" {
+				if id := cliText(turn.MustGet("id")); id != "" {
+					return id
+				}
 				return cliText(turn.MustGet("turnId"))
 			}
 		}
