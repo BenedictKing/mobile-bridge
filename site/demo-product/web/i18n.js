@@ -374,8 +374,6 @@ const en={
 "无需 Cloudflare 账号或域名；临时地址会随隧道重启变化，流量经过 Cloudflare。电脑与网关需保持在线。请在“手机通知”开启并测试入口通知，以便远程重连。":"No Cloudflare account or domain is required. The address changes when the tunnel restarts, and traffic passes through Cloudflare. Keep the host and gateway online. Enable and test entry notifications under Phone notifications to reconnect remotely.",
 
 "设置":"Settings",
-"主页快捷入口":"Home shortcuts",
-"显示账户管理入口":"Show account shortcut",
 "通知与结果":"Notifications & results",
 "全会话通知":"Notifications for all chats",
 "请求处理通知":"Action required notifications",

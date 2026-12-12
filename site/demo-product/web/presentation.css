@@ -445,7 +445,8 @@ main{background:var(--page);overflow:hidden}
 .session-indicator.ended{background:var(--warning-text)}
 .session-indicator.unknown{background:var(--muted)}
 .session-indicator.waiting{background:var(--warning-text)}
-:root[data-show-accounts=false] #accounts-button{display:none}
+/* iOS opens the dialog from its native menu, which can still click this button. */
+:root.bridge-mobile #accounts-button{display:none}
 .team-card,.task-card,.team-stats,.team-graph,.team-collaboration{background:var(--raised);border-color:var(--line);border-radius:var(--r-md)}
 .team-run-head{background:var(--page);border-color:var(--line)}
 .team-run-body{scrollbar-width:thin;scrollbar-color:var(--control) transparent}

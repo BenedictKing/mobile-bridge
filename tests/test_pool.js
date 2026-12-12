@@ -3,6 +3,13 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {PoolPanel}=require('../web/pool.js');
 
+test('a legacy hidden account shortcut is no longer a browser appearance preference',()=>{
+  const appearance=require('../web/presentation.js');
+  const settings=appearance.normalize({showAccounts:false,theme:'dark'});
+  assert.equal(settings.showAccounts,undefined);
+  assert.equal(settings.theme,'dark');
+});
+
 class FakeNode{
   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.className='';this.textContent='';}
   append(...nodes){this.children.push(...nodes);}

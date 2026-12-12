@@ -3,7 +3,7 @@
 const ChatAppearance=(()=>{
   // Graphite is the brand default. Settings saved before palette 2 still carry the old
   // default '#38450f' and are migrated once; olive picked afterwards is kept as a preset.
-  const defaults={palette:2,theme:'system',accent:'#1f2023',fontSize:16,codeSize:13,density:'standard',enterMode:'newline',showReasoning:true,showProcess:true,showAccounts:true};
+  const defaults={palette:2,theme:'system',accent:'#1f2023',fontSize:16,codeSize:13,density:'standard',enterMode:'newline',showReasoning:true,showProcess:true};
   const legacyAccent='#38450f';
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
@@ -15,8 +15,7 @@ const ChatAppearance=(()=>{
       density:['compact','standard','relaxed'].includes(value.density)?value.density:defaults.density,
       enterMode:['newline','send'].includes(value.enterMode)?value.enterMode:defaults.enterMode,
       showReasoning:typeof value.showReasoning==='boolean'?value.showReasoning:defaults.showReasoning,
-      showProcess:typeof value.showProcess==='boolean'?value.showProcess:defaults.showProcess,
-      showAccounts:typeof value.showAccounts==='boolean'?value.showAccounts:defaults.showAccounts};
+      showProcess:typeof value.showProcess==='boolean'?value.showProcess:defaults.showProcess};
   }
   function luminance(hex){
     const rgb=hex.match(/[0-9a-f]{2}/gi).map(v=>parseInt(v,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
@@ -67,9 +66,7 @@ if(typeof document!=='undefined')(()=>{
     const dark=settings.theme==='dark'||settings.theme==='system'&&system.matches;
     const colors=ChatAppearance.colors(settings.accent,dark),brand=settings.accent===ChatAppearance.defaults.accent;
     root.dataset.theme=dark?'dark':'light';root.dataset.density=settings.density;
-    root.dataset.showAccounts=String(settings.showAccounts);
     root.dataset.enterMode=settings.enterMode;
-    get('appearance-accounts').checked=settings.showAccounts;
     root.dataset.showReasoning=String(settings.showReasoning);root.dataset.showProcess=String(settings.showProcess);
     if(typeof chatTimeline!=='undefined')chatTimeline?.setVisibility(settings);
     // The brand accent is defined per theme in presentation.css (graphite / ivory).
@@ -143,7 +140,6 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-reasoning').onchange=()=>change({showReasoning:get('appearance-reasoning').checked});
   get('appearance-process').onchange=()=>change({showProcess:get('appearance-process').checked});
   document.querySelectorAll('[data-accent]').forEach(button=>button.onclick=()=>change({accent:button.dataset.accent}));
-  get('appearance-accounts').onchange=()=>change({showAccounts:get('appearance-accounts').checked});
   // Android App 注入 MobileBridgeNative；网关入口因此出现在标题栏，浏览器里没有这一组。
   const nativeBridge=window.MobileBridgeNative,gatewayDialog=get('gateway-dialog');
   // 页面始终从公网地址加载，局域网直连发生在 App 的请求拦截层，只能由 App 告知当前线路；旧版 App 没有该接口时不显示这一行。
