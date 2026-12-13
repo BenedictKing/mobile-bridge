@@ -270,7 +270,7 @@ class TeamSwarmPanel{
       const row=this.node('div');row.append(this.node('strong',spec.id),this.node('pre',(spec.command||[]).join('\n')));details.append(row);
     }
     for(const task of contract.tasks||[])details.append(this.node('p',this.text('任务边界')+': '+task.taskId+' · '+(task.allowedWritePaths||[]).join(', '),'muted'));
-    box.append(details);return box;
+    if(details.children.length>1)box.append(details);return box;
   }
   renderEvaluate(){
     const box=this.node('div',undefined,'team-swarm-evaluate');
@@ -337,7 +337,7 @@ class TeamSwarmPanel{
       if(record.truncated)details.append(this.node('p',this.text('输出已截断'),'muted'));
       const artifact=(this.swarm.artifacts||[]).find(value=>value.id===record.artifactId);
       if((record.isolation||artifact?.isolation)==='local_snapshot')details.append(this.node('p',this.text('本地快照检查，不等同于操作系统沙箱。'),'muted'));
-      row.append(details);
+      if(details.children.length>1)row.append(details);
       const active=['requested','pending','running','started'].includes(record.status);
       // 结果待核查的检查不能原样重跑（可能已执行过，服务端拒绝）：说明出口，改用「运行候选检查」重新发起。
       if(record.status==='outcome_unknown'){row.append(this.node('p',this.text('这次检查是否执行过无法确认，不能原样复验；确认需要时，用上方「运行候选检查」重新发起一次新检查。'),'muted'));box.append(row);continue;}

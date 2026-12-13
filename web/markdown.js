@@ -351,9 +351,11 @@
       summary.textContent = comments.length + ' ' + t('条评论');
       details.append(summary);
       for (const comment of comments) {
-        const item = document.createElement('details');
+        const commentBody=String(comment.body??'');
+        const hasBody=/[^\s\u200b-\u200f\u2060\ufeff]/u.test(commentBody);
+        const item = document.createElement(hasBody?'details':'div');
         item.className = 'code-comment';
-        const head = document.createElement('summary');
+        const head = document.createElement(hasBody?'summary':'div');
         const rawTitle = String(comment.title || ''), prefixed = /^\[[Pp](\d)\]\s*/.exec(rawTitle);
         // 优先级一律放进徽标：标题自带 [P1] 时以标题为准（与 Codex 一致），
         // 否则取属性里的 0–3（可写成 P2）；标题不再重复这个前缀。
@@ -377,10 +379,10 @@
           head.append(location);
         }
         item.append(head);
-        if (comment.body) {
+        if (hasBody) {
           const text = document.createElement('div');
           text.className = 'code-comment-body';
-          appendTokens(markdown.parse(String(comment.body), {}), text);
+          appendTokens(markdown.parse(commentBody, {}), text);
           item.append(text);
         }
         details.append(item);

@@ -1309,6 +1309,8 @@ const en={
   "压缩状态": "Compaction status",
   "压缩中": "Compacting",
   "自动": "Automatic",
+  "自动触发": "Automatic",
+  "手动触发": "Manual",
   "已中断": "Interrupted",
   "Agent 原生压缩": "Agent native compaction",
   "网关转录压缩": "Gateway transcript compaction",

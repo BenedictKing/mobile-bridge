@@ -210,9 +210,12 @@ main{background:var(--page);overflow:hidden}
 .message.assistant{padding:0}
 .message a{color:var(--green);text-underline-offset:3px}
 .message pre,.activity pre{background:var(--code);border-color:var(--line);font-size:var(--code-size);border-radius:var(--r-sm)}
-.activity{margin:0;font-size:13px}
+.activity{margin:0;font-size:13px;color:var(--muted)}
+.activity>.activity-body{color:var(--text);font-size:14px;font-weight:400}
+.activity summary,.activity>.reasoning-heading{font-size:13px;font-weight:550;color:var(--text)}
+.activity>span:not(.who){font-size:13px;font-weight:550;color:var(--text)}
 .activity summary,.reasoning-heading{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
-.activity.timeline-row:has(>.reasoning-heading){border-left:2px solid var(--control);padding-left:8px}
+.activity.timeline-row:has(>.reasoning-heading){padding-left:0}
 .reasoning-toggle{display:block;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
 .reasoning-toggle::before{content:'';display:inline-block;border-block:.34em solid transparent;border-inline-start:.5em solid currentColor;margin-inline-end:.4em}
 .reasoning-toggle[aria-expanded=true]::before{transform:rotate(90deg)}
@@ -220,8 +223,8 @@ main{background:var(--page);overflow:hidden}
 .activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
 .activity.status-event{padding:5px 0;color:var(--muted)}
-.activity.timeline-row:has(summary:first-child){border-left-color:var(--control)}
-.tool-call-batch{display:block;margin:0 0 12px;padding-left:12px;border-left:2px solid var(--control);font-size:13px}
+.activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
+.tool-call-batch{display:block;margin:0 0 12px;padding-left:0;border-left:0;font-size:13px}
 .tool-call-batch[hidden],.tool-call-batch-previous[hidden]{display:none!important}
 .tool-call-batch-toggle{display:block;width:100%;min-height:32px;padding:5px 0;border:0;background:none;color:var(--muted);font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
 .tool-call-batch-toggle:not(:disabled):active{transform:none}
@@ -232,7 +235,7 @@ main{background:var(--page);overflow:hidden}
 .tool-call-batch-previous{padding-top:4px}
 .tool-call-batch .activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
 .tool-call-batch-latest>.activity.timeline-row{margin:0}
-.subagent-batch{display:block;margin:0 0 12px;padding-left:12px;border-left:2px solid var(--control);font-size:13px}
+.subagent-batch{display:block;margin:0 0 12px;padding-left:0;border-left:0;font-size:13px}
 .subagent-batch[hidden],.subagent-batch-items[hidden]{display:none!important}
 .subagent-batch-toggle{display:block;width:100%;min-height:32px;padding:5px 0;border:0;background:none;color:var(--muted);font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
 .subagent-batch-toggle:not(:disabled):active{transform:none}
@@ -262,7 +265,7 @@ main{background:var(--page);overflow:hidden}
    （代码块）和表格，收起后整块留在页面上；旧语义下各内核的落点也不同。收起态给正文
    硬性限高兜底（三行连同段间距、标题边距和被截断代码块的内边距都在以内），并让代码块
    退出滚动、去掉复制按钮的留白和下内边距，使截断按行落在代码内，不露出下一行的半行。 */
-.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:10em}
+.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:9em}
 .activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
 .activity:not([open])>.reasoning-body .code-copy{display:none}
 .activity[data-command][data-command-status=failed]>summary{color:var(--error)}

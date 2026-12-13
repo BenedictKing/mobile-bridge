@@ -1093,7 +1093,7 @@ test('collapsed reasoning previews cap their height instead of relying on line-c
   // 布局行为由 test_reasoning_preview.js 在真实引擎里判定；这里守住规则本身。
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   const collapsed=':not([data-approval-status=approved]):not([open])';
-  const preview=css.indexOf(collapsed+' .activity-body{'),cap=css.indexOf(collapsed+'>.reasoning-body{max-height:10em}');
+  const preview=css.indexOf(collapsed+' .activity-body{'),cap=css.indexOf(collapsed+'>.reasoning-body{max-height:9em}');
   assert.ok(preview>0&&cap>preview,'思考摘要限高与三行预览规则同优先级，必须排在它之后才盖得住 max-height:none');
   assert.match(css,/\.activity:not\(\[open\]\)>\.reasoning-body pre\{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0\}/);
   assert.match(css,/\.activity:not\(\[open\]\)>\.reasoning-body \.code-copy\{display:none\}/);
@@ -1110,11 +1110,21 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');
 });
 
-test('tool-call batches use one rail instead of stacking borders at every level',()=>{
+test('tool-call batches and activities use typography without vertical rails',()=>{
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
-  assert.match(css,/\.tool-call-batch\{[^}]*border-left:2px solid var\(--control\)/);
+  assert.match(css,/\.tool-call-batch\{[^}]*border-left:0/);
+  assert.match(css,/\.subagent-batch\{[^}]*border-left:0/);
   assert.match(css,/\.tool-call-batch-previous,\.tool-call-batch-latest\{margin-left:8px;padding-left:0;border-left:0\}/);
-  assert.match(css,/\.tool-call-batch \.activity\.timeline-row:has\(summary:first-child\)\{border-left:0;padding-left:0\}/);
+  assert.match(css,/\.activity\.timeline-row:has\(summary:first-child\)\{border-left:0;padding-left:0\}/);
+});
+
+test('empty tool activity has no disclosure affordance',()=>{
+  const{timeline}=setup();
+  const empty=timeline.renderRow({key:'empty-tool',role:'activity',kind:'toolCall',title:'Read file',text:'',version:'v1'},false);
+  const useful=timeline.renderRow({key:'useful-tool',role:'activity',kind:'toolCall',title:'Read file',text:'file contents',version:'v1'},false);
+  assert.equal(empty.tagName,'DIV');assert.equal(empty.children[0].tagName,'SPAN');
+  assert.equal(useful.tagName,'DETAILS');assert.equal(useful.children[0].tagName,'SUMMARY');
+  timeline.dispose();
 });
 
 test('reasoning uses the Markdown renderer while command output stays literal',()=>{
@@ -1241,9 +1251,9 @@ test('context compaction renders the actual completion flag and trigger without 
   for(const [completed,turnStatus,status] of [[false,'inProgress','压缩中'],[true,'inProgress','已完成'],[false,'interrupted','已中断'],[false,'completed','已完成']]){
     const node=timeline.renderRow({key:'compaction',role:'activity',kind:'contextCompaction',turnStatus,
       text:JSON.stringify({type:'contextCompaction',id:'internal-id',startedAtMs:123,completed,source:'manual'})},false);
-    assert.equal(node.children[0].textContent,'上下文压缩 · '+status);
-    assert.match(node.children[1].textContent,/触发方式：手动/);
-    assert.doesNotMatch(node.children[1].textContent,/contextCompaction|internal-id|startedAtMs|\{/);
+    assert.equal(node.children[0].textContent,'上下文压缩 · '+status+' · 手动触发');
+    assert.equal(node.children[1].hidden,true);
+    assert.doesNotMatch(node.children[0].textContent,/contextCompaction|internal-id|startedAtMs|\{/);
   }
   timeline.dispose();
 });
@@ -1258,12 +1268,12 @@ test('truncated legacy compaction stays conservative then updates on full detail
   assert.doesNotMatch(node.children[1].textContent,/contextCompaction|\{/);
   timeline.read=async()=>({version:'v1',text:full,offset:0,next:null});
   await node.children[2].onclick();
-  assert.equal(node.children[0].textContent,'上下文压缩 · 已完成');
-  assert.equal(node.children[1].textContent,'压缩状态：已完成\n触发方式：自动');
+  assert.equal(node.children[0].textContent,'上下文压缩 · 已完成 · 自动触发');
+  assert.equal(node.children[1].hidden,true);
   timeline.nodes.set(row.key,{node});
   node.querySelector=selector=>selector===':scope>.who,:scope>summary'?node.children[0]:null;
   timeline.relabel();
-  assert.equal(node.children[0].textContent,'上下文压缩 · 已完成','刷新标签时保留已加载详情的压缩状态');
+  assert.equal(node.children[0].textContent,'上下文压缩 · 已完成 · 自动触发','刷新标签时保留已加载详情的压缩状态');
   timeline.dispose();
 });
 

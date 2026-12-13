@@ -178,6 +178,8 @@ const compactionContent=(row,text)=>{
   if(value&&typeof value==='object'&&!Array.isArray(value)&&value.type==='contextCompaction'){
     status=row.turnStatus==='completed'||value.completed!==false?'completed':!row.turnStatus||row.turnStatus==='inProgress'?'inProgress':'interrupted';
     source=value.source??'automatic';
+    const summary=timelineText('上下文压缩')+' · '+compactionStatusText(status)+(source==='manual'||source==='automatic'?' · '+timelineText(source==='manual'?'手动触发':'自动触发'):'');
+    return {status,text:summary,summary,static:true};
   }else if(!/^\s*[\[{]/.test(String(text||''))){
     return {status,text};
   }else if(!status&&row.turnStatus==='completed')status='completed';
@@ -313,7 +315,7 @@ const rowLabel=(row,text=row.text)=>{
   if(steeredRow(row))return timelineText('已向进行中的对话补充指示');
   if(row.kind==='webSearch')return webSearchContent(row,text).label;
   if(approvalReviewRow(row))return timelineText('自动审批审查')+(row.status?' · '+approvalReviewStatus(row.status):'');
-  if(compactionRow(row))return timelineText('上下文压缩')+' · '+compactionStatusText(compactionContent(row,text).status);
+  if(compactionRow(row)){const content=compactionContent(row,text);return content.summary||timelineText('上下文压缩')+' · '+compactionStatusText(content.status);}
   if(subagentRow(row))return subagentLabel(row);
   if(row.kind==='collabAgentToolCall')return collabAgentToolLabel(row);
   if(row.kind==='localCommandOutput')return timelineText('命令输出');
@@ -718,7 +720,7 @@ class ChatTimeline {
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
-          collapsible=activity&&!reasoning&&!steered&&!maintenance&&!row.backgroundTask,
+          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&!compaction&&!row.backgroundTask&&(!toolRow(row)||row.truncated||hasVisibleText(row.text)),
           node=document.createElement(collapsible?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
@@ -759,6 +761,7 @@ class ChatTimeline {
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
+    let staticCompaction=false;
     const paint=()=>{
       const detail=this.details.get(row.key),rawText=row.backgroundTask?(row.backgroundTaskSummary||row.text):(detail?.text??row.text),currentShell=shellResult(sourceRow,rawText),text=currentShell?shellDisplay(currentShell):rawText;
       body.replaceChildren();
@@ -803,10 +806,11 @@ class ChatTimeline {
         }else if(approvalReviewRow(row)){
           node.dataset.approvalStatus=approvedReview(row,text)?'approved':'';
           body.textContent=approvalReviewText(text,row);
-        }else if(compactionRow(row)){
+        }else if(compaction){
           const content=compactionContent(row,text);
-          heading.textContent=timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
-          body.textContent=content.text;
+          heading.textContent=content.summary||timelineText('上下文压缩')+' · '+compactionStatusText(content.status);
+          staticCompaction=!!content.static;
+          body.textContent=staticCompaction?'':content.text;
         }else if(subagent){
           const preview=subagentPreview(row,text,detail?detail.next!==null:row.truncated),rest=subagentSummary(preview.rest),full=subagentMarkdown(text);
           promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
@@ -815,7 +819,7 @@ class ChatTimeline {
         }else if(slashCommand(row)){
           body.append(slashCommandNode(row.slashCommand));
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
-        if(activity)body.hidden=!text;
+        if(activity)body.hidden=staticCompaction||!text;
         more.hidden=detail?detail.next===null:!row.truncated;
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       }
@@ -885,8 +889,14 @@ class ChatTimeline {
       const needsDetail=()=>!!row.truncated&&this.details.get(row.key)?.next!==null;
       let expandable=false;
       const measure=()=>{
-        const next=node.open||needsDetail()||body.isConnected&&(
-          body.scrollHeight>body.clientHeight||body.scrollWidth>body.clientWidth||!!body.querySelector('.code-copy'));
+        let overflows=false;
+        if(body.isConnected){
+          const wasOpen=node.open;
+          if(wasOpen){node.open=false;body.getBoundingClientRect();}
+          overflows=body.scrollHeight>body.clientHeight||body.scrollWidth>body.clientWidth;
+          if(wasOpen){node.open=true;body.getBoundingClientRect();}
+        }
+        const next=needsDetail()||(node.open?expandable:overflows||body.isConnected&&!!body.querySelector('.code-copy'));
         if(next===expandable)return;
         expandable=next;
         if(expandable){heading.textContent='';heading.replaceChildren(toggle);}

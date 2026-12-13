@@ -181,3 +181,7 @@ Swarm 在团队设置中显式启用，且只影响新 Run：接受并冻结目�
 - [ ] Swarm 契约冻结、候选隔离、评测取消、独立审查和集成冲突符合边界。
 
 详细状态见[团队运行图册](../team-runtime-diagrams.md)、[Run 结果契约](../team-run-outcome-contract.md)、[目标工作流](../team-goal-workflow-planning.md) 和 [Swarm 实施记录](../team-swarm-implementation.md)。
+
+## 空详情的展示
+
+检查规格没有规格或任务边界时不显示折叠入口。检查记录没有产物、退出码、输出、截断提示或隔离说明时不显示“证据详情”；退出码 0 也属于有效证据。

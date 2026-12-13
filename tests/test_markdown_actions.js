@@ -172,6 +172,13 @@ test('code-comment directives become one collapsible comments card outside code 
   assert.equal(rest.split('::code-comment{').length,2,'only the fenced example stays as raw text');
 });
 
+test('code comments without readable body have no disclosure affordance',()=>{
+  const node=render('::code-comment{title="仅标题" file="src/a.ts" start=4}\n\n::code-comment{title="空白正文" body="   "}\n\n::code-comment{title="有正文" body="说明"}');
+  const items=find(node,'code-comment');
+  assert.equal(items.length,3);
+  assert.equal(items[0].tag,'div');assert.equal(items[1].tag,'div');assert.equal(items[2].tag,'details');
+});
+
 test('Codex followups render as buttons that hand the prompt to the composer',()=>{
   const source='Next actions:\n\n- :codex-followup[Add **revenue charts**]{prompt="Add a \\"Q3\\" chart with } labels"}\n- :codex-followup[Inspect `items[0]`]{prompt="Format the spreadsheet"}\n\nOr :codex-followup[explain café totals]{prompt="Explain $x$ and *all* totals"}.';
   const node=render(source,[],{followup:prompt=>CLICKS.push(prompt)});
