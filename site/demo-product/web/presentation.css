@@ -188,9 +188,10 @@ main{background:var(--page);overflow:hidden}
 .status{flex:none;white-space:nowrap;background:var(--soft);color:var(--green);font-size:12px;line-height:18px;padding:3px 8px;max-width:112px;overflow:hidden;text-overflow:ellipsis}
 .status.offline{background:var(--warning-bg);color:var(--warning-text)}
 .timeline{padding:24px max(24px,calc((100% - 780px)/2));scrollbar-width:thin;scrollbar-color:var(--control) transparent}
-.notice{flex:none;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 12px;background:var(--warning-bg);color:var(--warning-text);font-size:13px;overflow-wrap:anywhere}
-.notice>span{flex:1 1 100%;min-width:0}
-.notice .plain{min-height:0;padding:2px 4px;margin-left:4px;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px}
+/* 提示与操作排成一行：链接紧跟在说明文字后面，文字过长时才随行折到下一行，不单独占一行。 */
+.notice{flex:none;display:block;background:var(--warning-bg);color:var(--warning-text);font-size:13px;overflow-wrap:anywhere}
+.notice>span{display:inline}
+.notice .plain{display:inline-block;vertical-align:baseline;min-height:0;padding:0 4px;margin-left:8px;font:inherit;line-height:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px}
 .timeline-row{margin-bottom:var(--message-gap)}
 .timeline-row.activity{margin:0 0 12px}
 /* 收起命令没有正文，后面是空白帧或分组时也不额外拉开。 */
