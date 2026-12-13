@@ -823,6 +823,7 @@ class ChatTimeline {
         more.hidden=detail?detail.next===null:!row.truncated;
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       }
+      if(reasoning)this.reasoningMeasures.get(body)?.();
     };
     let detailFailed=false;
     const load=async()=>{
@@ -889,14 +890,17 @@ class ChatTimeline {
       const needsDetail=()=>!!row.truncated&&this.details.get(row.key)?.next!==null;
       let expandable=false;
       const measure=()=>{
+        if(!body.isConnected&&!needsDetail())return;
         let overflows=false;
         if(body.isConnected){
           const wasOpen=node.open;
-          if(wasOpen){node.open=false;body.getBoundingClientRect();}
+          // 思考容器是 div，open 属性不会随自定义的 node.open 自动变化。
+          if(wasOpen)node.removeAttribute('open');
           overflows=body.scrollHeight>body.clientHeight||body.scrollWidth>body.clientWidth;
-          if(wasOpen){node.open=true;body.getBoundingClientRect();}
+          if(wasOpen)node.setAttribute('open','');
         }
-        const next=needsDetail()||(node.open?expandable:overflows||body.isConnected&&!!body.querySelector('.code-copy'));
+        const next=needsDetail()||overflows||body.isConnected&&!!body.querySelector('.code-copy');
+        if(!next&&node.open)setOpen(false);
         if(next===expandable)return;
         expandable=next;
         if(expandable){heading.textContent='';heading.replaceChildren(toggle);}

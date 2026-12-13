@@ -94,8 +94,8 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
   const rows=[thought('short',1,'Checking session routes'),
     thought('responsive',2,'Checking session routes and connection state. '.repeat(7),{kind:'agentThought'}),
     thought('code',3,'```text\n'+Array.from({length:14},(_,i)=>`line ${i}`).join('\n')+'\n```'),
-    thought('truncated',4,'首段',{truncated:true})];
-  const {page,context,errors}=await openApp(browser,{hash:'#chat-web~local',gateway:createGateway({rows,details:{truncated:'首段，后面还有更多内容'}})});
+    thought('truncated',4,'Reading',{truncated:true})];
+  const {page,context,errors}=await openApp(browser,{hash:'#chat-web~local',gateway:createGateway({rows,details:{truncated:'**Reading the guide sections**'}})});
   try{
     const row=key=>page.locator(ROW(key));
     const toggle=key=>row(key).getByRole('button',{name:'思考摘要',exact:true});
@@ -106,7 +106,9 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     assert.match(await row('short').innerText(),/Checking session routes/);
     assert.equal(await toggle('responsive').count(),0);
     await toggle('truncated').click();
-    await row('truncated').getByText('首段，后面还有更多内容').waitFor();
+    await row('truncated').getByText('Reading the guide sections').waitFor();
+    await toggle('truncated').waitFor({state:'detached'});
+    assert.equal(await row('truncated').getAttribute('open'),null,'短摘要全文可见时清除展开状态');
 
     await page.setViewportSize({width:390,height:844});
     await toggle('responsive').waitFor();
@@ -117,11 +119,42 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     await toggle('responsive').press('Enter');
     assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'true');
     assert.ok(await body.evaluate(node=>node.clientHeight)>previewHeight);
+    await page.evaluate(()=>chatTimeline.applyDelta({epoch:'nav',sequence:2,
+      rows:[{key:'responsive',prevVersion:'1',version:'2',append:' Additional context.'}]}));
+    assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'true','长摘要更新后仍可收起');
+    await page.setViewportSize({width:1280,height:800});
+    await toggle('responsive').waitFor({state:'detached'});
+    assert.equal(await row('responsive').getAttribute('open'),null,'展开后变宽到全文可见时恢复静态展示');
+    await page.setViewportSize({width:390,height:844});
+    await toggle('responsive').waitFor();
+    await toggle('responsive').press('Enter');
     await toggle('responsive').press('Space');
     assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'false');
     assert.equal(await body.evaluate(node=>node.clientHeight),previewHeight);
     await page.setViewportSize({width:1280,height:800});
     await toggle('responsive').waitFor({state:'detached'});
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('网关状态提示在浅色和深色主题下使用辅助文字颜色与常规字重',{skip},async()=>{
+  const rows=['gatewayCompaction','gatewayMigration'].map((kind,order)=>({key:kind,kind,order,
+    role:'activity',version:'1',status:'completed',text:kind==='gatewayCompaction'?'网关压缩已完成':'会话迁移已完成'}));
+  const {page,context,errors}=await openApp(browser,{hash:'#chat-web~local',gateway:createGateway({rows})});
+  try{
+    await page.locator('.status-event').first().waitFor();
+    for(const theme of ['light','dark']){
+      await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+      for(const key of rows.map(row=>row.key)){
+        const style=await page.$eval(ROW(key),node=>({
+          color:getComputedStyle(node).color,
+          textColor:getComputedStyle(node.firstElementChild).color,
+          weight:getComputedStyle(node.firstElementChild).fontWeight
+        }));
+        assert.equal(style.textColor,style.color,`${theme} 状态文字继承辅助色`);
+        assert.equal(style.weight,'400',`${theme} 状态文字使用常规字重`);
+      }
+    }
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
