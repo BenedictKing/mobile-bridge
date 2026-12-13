@@ -42,16 +42,19 @@ test('connection failure explains the blocked writer and offers execution detail
   }
 });
 
-test('chat status distinguishes a failed connection from a chat not connected yet',()=>{
+test('chat status only labels states that need attention, never the connection',()=>{
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('function syncChatStatus('),end=source.indexOf('\n}',start)+2;
   let label;
   const context={setChatStatus:value=>{label=value;}};
   vm.createContext(context);vm.runInContext(source.slice(start,end),context);
-  context.syncChatStatus({connected:false,connectionError:'writer conflict'});
-  assert.equal(label,'连接失败');
-  context.syncChatStatus({connected:false});assert.equal(label,'未连接');
-  context.syncChatStatus({connected:true});assert.equal(label,'已连接');
+  for(const view of [{connected:false,connectionError:'writer conflict'},{connected:false},{connected:true},{connecting:true},{loadingHistory:true}]){
+    context.syncChatStatus(view);assert.equal(label,'',JSON.stringify(view));
+  }
+  context.syncChatStatus({connected:true,status:'active'});assert.equal(label,'运行中');
+  context.syncChatStatus({connected:true,status:'active',requests:[{id:1}]});assert.equal(label,'等待回应');
+  context.syncChatStatus({connected:false,recordedTurnOpen:true});assert.equal(label,'最近回合尚无结束记录');
+  context.syncChatStatus({archived:true});assert.equal(label,'已归档');
 });
 
 test('terminal Codex CLI keeps its label and hands off to the gateway',async()=>{
