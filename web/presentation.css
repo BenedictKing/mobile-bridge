@@ -242,18 +242,23 @@ main{background:var(--page);overflow:hidden}
 .activity::details-content{content-visibility:visible}
 /* 工具调用和文件变更折叠态只显示标题；data-tool 由 timeline.js 按统一规则打上，
    覆盖各管线的工具行 kind（toolCall/storedToolEvent/mcp…）。data-command 独立标识
-   commandExecution/execute，失败状态在折叠标题保留。子 Agent 收起时保留短提示词预览
-   和全部非提示词内容，展开后才切换为完整正文。已批准的自动审查折叠时也只显示标题；
+   commandExecution/execute，失败状态在折叠标题保留。子 Agent 收起时保留一行回复摘要，
+   展开后才渲染完整正文。已批准的自动审查折叠时也只显示标题；
    其他 activity（思考摘要、计划）保留三行预览。 */
 .activity[data-plan-done]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
 .activity[data-kind=subagent]>.subagent-collapsed{display:none}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
 .activity.timeline-row[data-kind=subagent]{margin-bottom:8px}
-.activity[data-kind=subagent]>summary{padding:2px 0 3px;font-weight:600}
-.subagent-prompt-preview{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.subagent-prompt-preview[hidden],.subagent-rest[hidden]{display:none}
-.subagent-rest{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:var(--text);font-size:13px;line-height:1.45}
-.subagent-prompt-preview:not([hidden])+.subagent-rest:not([hidden]){margin-top:4px}
+.activity[data-kind=subagent]>summary{display:grid;grid-template-columns:7px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0;list-style:none;font-weight:500}
+.activity[data-kind=subagent]>summary::-webkit-details-marker{display:none}
+.activity[data-kind=subagent]>summary::before{content:"";width:0;height:0;border-block:4px solid transparent;border-inline-start:5px solid var(--muted)}
+.activity[data-kind=subagent][open]>summary::before{transform:rotate(90deg)}
+.subagent-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.subagent-status{color:var(--muted);font-size:12px;font-weight:400;white-space:nowrap}
+.subagent-status.failed{color:var(--error)}
+.subagent-rest{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:13px;line-height:1.6}
+.activity>.reasoning-heading{color:var(--muted);font-weight:500}
+.activity>.reasoning-body strong,.activity>.reasoning-body :is(h1,h2,h3,h4,h5,h6){font-size:1em;font-weight:500}
 .activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
 /* 思考摘要正文是 Markdown 块结构，三行预览不能只靠 line-clamp：标准语义不截断滚动容器
    （代码块）和表格，收起后整块留在页面上；旧语义下各内核的落点也不同。收起态给正文

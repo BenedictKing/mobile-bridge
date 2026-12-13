@@ -26,7 +26,7 @@ class FakeNode{
     if(typeof node!=='string')node.parentNode=this;
     return node;
   }
-  replaceChildren(...nodes){for(const child of this.children)if(typeof child!=='string')child.parentNode=null;this.children=[];this.append(...nodes);}
+  replaceChildren(...nodes){this.textContent='';for(const child of this.children)if(typeof child!=='string')child.parentNode=null;this.children=[];this.append(...nodes);}
   remove(){if(!this.parentNode)return;const index=this.parentNode.children.indexOf(this);if(index>=0)this.parentNode.children.splice(index,1);this.parentNode=null;}
   replaceWith(node){if(!this.parentNode)return;this.parentNode.insertBefore(node,this);this.remove();}
   after(...nodes){if(!this.parentNode)return;let next=this.nextSibling;for(const node of nodes){this.parentNode.insertBefore(node,next);next=node.nextSibling;}}
@@ -823,11 +823,11 @@ test('collaboration tools and subagents stay outside tool batches',()=>{
   assert.equal(timeline.nodes.get('spawn').node.children[0].textContent,'创建子 Agent');
   const child=timeline.nodes.get('child').node;
   assert.equal(child.dataset.tool,undefined);
-  assert.equal(child.children[0].textContent,'子 Agent · 独立只读复审 · 进行中');
+  assert.equal(child.children[0].children.map(node=>node.textContent).join(' · '),'子 Agent · 独立只读复审 · 进行中');
   assert.doesNotMatch(child.children[0].textContent,/01a22138|subagent|open/);
 
   timeline.apply({epoch:'e',sequence:2,meta:{},rows:[{...rows[2],version:'v2',status:'closed'}]});
-  assert.equal(timeline.nodes.get('child').node.children[0].textContent,'子 Agent · 独立只读复审 · 已完成');
+  assert.equal(timeline.nodes.get('child').node.children[0].children.map(node=>node.textContent).join(' · '),'子 Agent · 独立只读复审 · 已完成');
   assert.doesNotMatch(timeline.nodes.get('child').node.children[0].textContent,/closed/);
   timeline.dispose();
 });
@@ -849,89 +849,80 @@ test('open subagents stay individually at the bottom and closed results keep the
 
   timeline.apply({epoch:'e',sequence:3,meta:{},rows:[{...child('a',1,'closed'),version:'v2'},message('after-close',4)]});
   assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['older','message','progress','a','after-close','b']);
-  assert.equal(timeline.nodes.get('a').node.children[0].textContent,'子 Agent · a · 已完成');
+  assert.equal(timeline.nodes.get('a').node.children[0].children.map(node=>node.textContent).join(' · '),'子 Agent · a · 已完成');
 
   timeline.apply({epoch:'e',sequence:4,meta:{},rows:[message('later',5)]});
   assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['older','message','progress','a','after-close','later','b']);
   timeline.dispose();
 });
 
-test('collapsed subagents show a one-line prompt and a two-line plain result summary',()=>{
+test('collapsed subagents use the last Agent reply and only render full content on expansion',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}}),prompt='检查目录 '+'很长的提示词'.repeat(30),result='完整执行结果'.repeat(40);
-  const row={key:'child',role:'activity',kind:'subagent',title:'子 Agent · 复审',status:'closed',subagentPrompt:prompt,text:'[任务]\n'+prompt+'\n\n[Agent]\n'+result,version:'v1'};
+  const text='[用户]\n'+prompt+'\n\n[Agent]\n我会先检查 Web。\n\n[exec_command]\n{"cmd":"git diff"}\n\n[执行命令]\nlarge log\n\n[Agent]\n'+result+'\n\n[Agent]\n  ';
+  const row={key:'child',role:'activity',kind:'subagent',title:'子 Agent · 复审',status:'closed',subagentPrompt:prompt,text,version:'v1'};
+  timeline.details.set(row.key,{version:'v1',text,next:null});
   const node=timeline.renderRow(row,false),preview=node.children[1],body=node.children[2];
-  assert.equal(node.open,false);assert.equal(preview.className,'subagent-collapsed');
-  assert.equal(preview.children[0].className,'subagent-prompt-preview');assert.equal(preview.children[0].hidden,false);
-  assert.equal([...preview.children[0].textContent].length,81);assert.match(preview.children[0].textContent,/…$/);
-  assert.equal(preview.children[1].className,'subagent-rest');assert.equal(preview.children[1].hidden,false);
-  assert.equal(preview.children[1].textContent,result,'section labels are dropped and the prompt section is not repeated');
-  assert.equal(body.textContent,'**任务**\n\n'+prompt+'\n\n**结果**\n\n'+result,'expanded body retains the full prompt and result');
-  assert.equal(body.className,'activity-body message-body subagent-body');
-
-  const fallback=timeline.renderRow({...row,key:'fallback',subagentPrompt:undefined},false);
-  assert.equal(fallback.children[1].children[0].hidden,true);assert.equal(fallback.children[1].children[1].textContent,prompt+' '+result);
-  const partial=timeline.renderRow({...row,key:'partial',text:'[任务]\n'+prompt.slice(0,40),truncated:true},false);
-  assert.equal(partial.children[1].children[0].hidden,false);assert.equal(partial.children[1].children[1].hidden,true,'an empty prompt section leaves no bare marker');
-  const gateway=timeline.renderRow({...row,key:'gateway',text:'[用户]\n'+prompt+'\n\n[Agent]\n# 报告\n\n- 要点'},false);
-  assert.equal(gateway.children[1].children[1].textContent,'报告 · 要点','Markdown markers collapse into one plain line');
+  assert.equal(preview.children.length,1,'no repeated prompt preview');
+  assert.equal(preview.children[0].className,'subagent-rest');
+  assert.equal(preview.children[0].textContent,[...result].slice(0,160).join('')+'…');
+  assert.equal(body.textContent,'','collapsed records do not render the transcript');
+  node.open=true;node.ontoggle();
+  assert.match(body.textContent,/\*\*任务\*\*/);assert.match(body.textContent,/large log/);assert.ok(body.textContent.includes(result));
+  const full=body.textContent;
+  node.open=false;node.ontoggle();assert.equal(body.textContent,'','collapsing releases rendered content');
+  assert.equal(timeline.renderRow(row,true).children[2].textContent,full,'restored open rows still render cached details');
+  const markdown=timeline.renderRow({...row,key:'markdown',text:'[Agent]\n# 报告\n\n- **通过** `web/ui.js:42`，见 [说明](https://example.com)'},false);
+  assert.equal(markdown.children[1].children[0].textContent,'报告 通过 web/ui.js:42，见 说明');
+  const partial=timeline.renderRow({...row,key:'partial',text:'[Agent]\n旧回复',truncated:true},false);
+  assert.equal(partial.children[1].hidden,true,'incomplete pages do not masquerade as the last reply');
+  const toolsOnly=timeline.renderRow({...row,key:'tools',text:'[用户]\n任务\n\n[exec_command]\n{"cmd":"git diff"}'},false);
+  assert.equal(toolsOnly.children[1].hidden,true,'tool output is never a reply');
   timeline.dispose();
 });
 
-test('collapsed subagents omit a task already in the heading and show subsequent progress',()=>{
+test('subagent headings bound the first sentence and keep status separate',()=>{
+  const{timeline}=setup();
+  const row={key:'child',role:'activity',kind:'subagent',status:'open',version:'v1',text:''};
+  const node=timeline.renderRow({...row,subagentDescription:'检查 web/timeline.js 与 mobile.go。后面是完整说明。'},false);
+  assert.deepEqual(node.children[0].children.map(child=>child.textContent),['子 Agent · 检查 web/timeline.js 与 mobile.go','进行中']);
+  const long=timeline.renderRow({...row,subagentDescription:'很长的任务'.repeat(100)},false);
+  assert.equal([...long.children[0].children[0].textContent].length,59);
+  assert.match(long.children[0].children[0].textContent,/…$/);
+  assert.equal(long.children[0].children[1].className,'subagent-status');
+  timeline.dispose();
+});
+
+test('completed subagents preserve their result and legacy text after the task',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}});timeline.fillRecent=()=>{};
-  const task='只读检查当前工作区内的所有前端模板，不修改文件。';
-  const row={key:'child',role:'activity',kind:'subagent',subagentDescription:task,subagentPrompt:task,status:'open',text:task,version:'v1',order:0};
-  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
-  assert.equal(timeline.nodes.get('child').node.children[1].hidden,true);
-  timeline.applyDelta({epoch:'e',sequence:2,rows:[{key:'child',prevVersion:'v1',version:'v2',append:'\n\n我会先检查 Web。'}]});
-  const [heading,preview,body]=timeline.nodes.get('child').node.children;
-  assert.equal(heading.textContent,'子 Agent · '+task+' · 进行中');
-  assert.equal(preview.hidden,false);
-  assert.equal(preview.children[0].hidden,true);
-  assert.equal(preview.children[1].textContent,'我会先检查 Web。');
-  assert.equal(body.textContent,task+'\n\n我会先检查 Web。');
-  const legacy=timeline.renderRow({...row,subagentPrompt:undefined,text:'[用户]\n'+task+'\n\n[Agent]\n'+task},false);
-  assert.equal(legacy.children[1].children[1].textContent,task,'a quote in an actual result is preserved');
-  const partial=timeline.renderRow({...row,text:task.slice(0,16),truncated:true},false);
-  assert.equal(partial.children[1].hidden,true);
-  timeline.dispose();
-});
-
-test('completed subagent keeps a compact task, status and result summary in the message flow',()=>{
-  const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const task='Desktop 接入检查',result='发现 3 项问题，已附文件与行号';
-  const row={key:'desktop-check',role:'activity',kind:'subagent',title:'子 Agent · '+task,status:'completed',subagentDescription:task,subagentPrompt:task,text:'[任务]\n'+task+'\n\n[Agent]\n'+result,version:'v1',order:1};
-  timeline.fillRecent=()=>{};timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
+  const row={key:'desktop-check',role:'activity',kind:'subagent',title:'子 Agent · '+task,status:'completed',subagentPrompt:task,text:'[任务]\n'+task+'\n\n[Agent]\n'+result,version:'v1',order:1};
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
   const [heading,preview]=timeline.nodes.get(row.key).node.children;
-  assert.equal(heading.textContent,'子 Agent · '+task+' · 已完成');
-  assert.equal(preview.children[0].hidden,true,'the title already names the task');
-  assert.equal(preview.children[1].textContent,result);
-  assert.equal(timeline.container.children[0].dataset.key,row.key,'completion stays at its message-flow position');
+  assert.deepEqual(heading.children.map(node=>node.textContent),['子 Agent · '+task,'已完成']);
+  assert.equal(preview.children[0].textContent,result);
+  assert.equal(timeline.container.children[0].dataset.key,row.key);
+  const legacy=timeline.renderRow({...row,key:'legacy',text:task+'\n\n'+result},false);
+  assert.equal(legacy.children[1].children[0].textContent,result);
+  const quote=timeline.renderRow({...row,key:'quote',text:'[用户]\n'+task+'\n\n[Agent]\n'+task},false);
+  assert.equal(quote.children[1].children[0].textContent,task,'a quote in an actual reply is preserved');
   timeline.dispose();
 });
 
-test('collapsed subagents hide the async launch receipt but keep real results',()=>{
+test('collapsed subagents hide async launch receipts and preserve them in expanded details',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',
-    "agentId: a0576d1ffb8675a1d (internal ID - do not mention to user.)",
+    'agentId: a0576d1ffb8675a1d',
     'The agent is working in the background. You will be notified automatically when it completes.',
     "Do not duplicate this agent's work — avoid working with the same files or topics it is using.",
     'output_file: /private/tmp/tasks/a0576d1ffb8675a1d.output',
     'Do NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript.'].join('\n');
-  const prompt='写剧本\n'+ '补充要求'.repeat(30);
+  const prompt='写剧本\n'+'补充要求'.repeat(30);
   const row={key:'async',role:'activity',kind:'subagent',title:'子 Agent · 写剧本',status:'open',subagentPrompt:prompt,text:prompt+'\n\n'+receipt,version:'v1'};
-  const node=timeline.renderRow(row,false),preview=node.children[1];
-  assert.equal(preview.children[0].hidden,false);assert.equal([...preview.children[0].textContent].length,81);
-  assert.equal(preview.children[1].hidden,true,'启动回执整体是内部元数据，折叠预览不再展示');
-  assert.equal(node.children[2].textContent,row.text,'展开正文保留完整 prompt 与回执');
-
+  assert.equal(timeline.renderRow(row,false).children[1].hidden,true);
+  assert.equal(timeline.renderRow(row,true).children[2].textContent,row.text);
   const withResult=timeline.renderRow({...row,key:'done',status:'closed',text:prompt+'\n\n'+receipt+'\n\n剧本已完成'},false);
-  assert.equal(withResult.children[1].children[1].hidden,false);
-  assert.equal(withResult.children[1].children[1].textContent,'剧本已完成');
-
-  const orphan=timeline.renderRow({...row,key:'orphan',subagentPrompt:undefined,text:receipt},false);
-  assert.equal(orphan.children[1].children[0].hidden,true);
-  assert.equal(orphan.children[1].children[1].hidden,true);
+  assert.equal(withResult.children[1].children[0].textContent,'剧本已完成');
+  assert.equal(timeline.renderRow({...row,key:'orphan',subagentPrompt:undefined,text:receipt},false).children[1].hidden,true);
   timeline.dispose();
 });
 
@@ -944,8 +935,8 @@ test('visible subagents load complete non-prompt content individually',async()=>
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2);
   for(const node of ['a','b'].map(key=>timeline.nodes.get(key).node)){
-    assert.equal(node.children[1].children[1].textContent,'完整结果'.repeat(80));
-    assert.equal(node.children[2].textContent,'**任务**\n\n提示\n\n**结果**\n\n'+'完整结果'.repeat(80));
+    assert.equal(node.children[1].children[0].textContent,'完整结果'.repeat(40)+'…');
+    assert.equal(node.children[2].textContent,'');
   }
   assert.equal(requests.length,2,'loaded details are not fetched again');
   timeline.dispose();
@@ -973,7 +964,7 @@ test('visible subagents read every detail page and share an in-flight page acros
   release();await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(requests,[0,16000]);
   assert.equal(timeline.details.get(row.key).next,null);
-  assert.equal(timeline.nodes.get(row.key).node.children[1].children[1].textContent,'最终结果');
+  assert.equal(timeline.nodes.get(row.key).node.children[1].children[0].textContent,'最终结果');
   timeline.dispose();
 });
 
@@ -1110,8 +1101,8 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
   assert.match(html,/\/presentation\.css\?v=[^"]+/);
   assert.match(html,/\/timeline\.js\?v=[^"]+/);
   assert.match(css,/\.activity\[data-kind=subagent\]:not\(\[open\]\)>\.subagent-collapsed\{display:block\}/);
-  assert.match(css,/\.subagent-prompt-preview\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
-  assert.match(css,/\.subagent-rest\{[^}]*-webkit-line-clamp:2/,'collapsed result summary stays within two lines');
+  assert.match(css,/\.subagent-title\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis\}/);
+  assert.match(css,/\.subagent-rest\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/,'collapsed reply occupies one line');
 });
 
 test('tool-call batches and activities use typography without vertical rails',()=>{

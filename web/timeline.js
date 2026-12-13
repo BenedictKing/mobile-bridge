@@ -263,32 +263,28 @@ const subagentDescription=row=>{
   }
   return description;
 };
-const subagentLabel=row=>{
-  const description=subagentDescription(row);
-  let label=timelineText('子 Agent')+(description?' · '+description:'');
-  const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
-  if(status)label+=' · '+timelineText(status);
-  else if(row.status)label+=' · '+timelineText('状态待同步');
-  return label;
+const subagentTitle=row=>{
+  const description=subagentDescription(row)||String(row.subagentPrompt||'').trim();
+  const first=description.split(/\r?\n|[。！？!?]|\.(?=\s|$)/,1)[0].replace(/^\s*#{1,6}\s+/, '').trim();
+  const chars=[...first];
+  return timelineText('子 Agent')+(first?' · '+chars.slice(0,48).join('')+(chars.length>48?'…':''):'');
 };
+const subagentStatus=row=>{
+  const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
+  return status?timelineText(status):row.status?timelineText('状态待同步'):'';
+};
+const subagentLabel=row=>subagentTitle(row)+(subagentStatus(row)?' · '+subagentStatus(row):'');
 // 异步子 Agent 的启动回执是写给模型看的内部元数据（agentId、transcript 路径、
 // 后台通知说明），不是用户要读的结果。折叠预览跳过这些行；展开正文仍是原文。
 const SUBAGENT_INTERNAL_LINE=/^(?:Async agent launched successfully|agentId:|output_file:|The agent is working in the background|Do not duplicate this agent's work|Do NOT Read or tail this file)/;
 const subagentRest=text=>String(text||'').split('\n').filter(line=>!SUBAGENT_INTERNAL_LINE.test(line.trimStart())).join('\n').replace(/\n{3,}/g,'\n\n').trim();
-const subagentPreview=(row,text,truncated)=>{
-  const full=String(text||'').trim(),description=subagentDescription(row),source=String(row.subagentPrompt||'').trim();
-  // 只匹配开头的任务，不从结果中删除碰巧引用了标题的文字。
-  const task=full.match(/^\[(?:任务|用户)\]\n/)?.[0]||'',content=full.slice(task.length);
-  const matches=prompt=>!!prompt&&(content===prompt||content.startsWith(prompt+'\n'));
-  const partial=prompt=>!!content&&truncated&&prompt.startsWith(content);
-  const prompt=matches(source)||partial(source)?source:matches(description)||partial(description)?description:'';
-  if(!prompt)return{prompt:'',rest:subagentRest(full)};
-  const flattened=prompt.replace(/\s+/g,' '),chars=[...flattened];
-  return{prompt:flattened===description.replace(/\s+/g,' ')?'':chars.slice(0,80).join('')+(chars.length>80?'…':''),rest:subagentRest(content.slice(prompt.length))};
+const subagentRestAfterPrompt=(row,text)=>{
+  const full=String(text||'').trim(),prompt=String(row.subagentPrompt||subagentDescription(row)).trim();
+  return subagentRest(prompt&&(full===prompt||full.startsWith(prompt+'\n'))?full.slice(prompt.length):full);
 };
 
 // 网关把子 Agent 转录拼成「[标题]\n内容」分段（subagents.Flatten）：转成加粗小标题的
-// Markdown，空分段（提示词已在首行预览里）直接省略，不再露出方括号标记。
+// Markdown，空分段直接省略，不再露出方括号标记。
 const SUBAGENT_SECTION=/(?:^|\n\n)\[([^\]\n]{1,80})\](?:$|\n(?!\n)|(?=\n\n))/g,SUBAGENT_SECTION_TITLES={'用户':'任务','Agent':'结果'};
 const subagentMarkdown=text=>{
   const source=String(text||''),matches=[...source.matchAll(SUBAGENT_SECTION)];
@@ -298,11 +294,25 @@ const subagentMarkdown=text=>{
     return body?'**'+timelineText(SUBAGENT_SECTION_TITLES[match[1]]||match[1])+'**\n\n'+body:'';
   }).filter(Boolean).join('\n\n');
 };
-// 折叠预览只给两行纯文本摘要：去掉分段小标题与 Markdown 记号，换行折成空格，
-// 完整排版留给展开后的正文，避免一张卡占满一屏。
-const subagentSummary=text=>subagentMarkdown(text)
-  .replace(/^\*\*[^*\n]+\*\*$/gm,'').replace(/^\s*#{1,6}\s+/gm,'').replace(/^\s*(?:[-*+]|\d+\.)\s+/gm,'· ')
-  .replace(/\*\*|__|`/g,'').replace(/\s*\n+\s*/g,' ').trim();
+// 结构化转录只从最后一段 Agent 回复取摘要，避免任务、工具参数和日志抢占消息流。
+// 等当前版本读取完整后再选择末段；旧版无分段文本保留去除任务后的可读回复。
+const subagentSummary=(row,text,complete)=>{
+  if(!complete)return '';
+  const source=String(text||'').trim(),sections=[...source.matchAll(SUBAGENT_SECTION)];
+  let result='';
+  if(sections.length&&sections[0].index===0){
+    for(let index=sections.length-1;index>=0;index--){
+      if(sections[index][1]!=='Agent')continue;
+      const body=source.slice(sections[index].index+sections[index][0].length,index+1<sections.length?sections[index+1].index:source.length).trim();
+      if(hasVisibleText(body)){result=subagentRest(body);break;}
+    }
+  }else result=subagentRestAfterPrompt(row,source);
+  const plain=result.replace(/```[^\n]*\n[\s\S]*?(?:```|$)/g,'')
+    .replace(/^\s*#{1,6}\s+/gm,'').replace(/^\s*(?:[-*+]|\d+\.)\s+/gm,'')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/\*\*|__|`/g,'').replace(/\s+/g,' ').trim();
+  const chars=[...plain];
+  return chars.slice(0,160).join('')+(chars.length>160?'…':'');
+};
 
 // Heading label for one row; plan rows surface live completion counts.
 const rowLabel=(row,text=row.text)=>{
@@ -736,7 +746,13 @@ class ChatTimeline {
     heading.className=reasoning?'reasoning-heading':activity?'':'who';
     // 助手消息不再逐条标注 Agent：一条会话只属于一个 Agent，身份在标题栏展示。
     if(activity||row.role==='user'||row.role==='error'){
-      heading.textContent=rowLabel(row);
+      if(subagentRow(row)){
+        const title=document.createElement('span'),status=document.createElement('span');
+        title.className='subagent-title';title.textContent=subagentTitle(row);
+        status.className='subagent-status';status.textContent=subagentStatus(row);status.hidden=!status.textContent;
+        status.classList.toggle('failed',row.status==='failed');
+        heading.append(title,status);
+      }else heading.textContent=rowLabel(row);
       // 命令按结构化结果显示图标；失败即使缺退出码也保留。
       const commandResult=commandRow(row)?commandState(row):'',commandFailed=commandResult==='failed';
       if(activity&&!row.backgroundTask&&(typeof row.exitCode==='number'||commandFailed||commandResult==='completed')){
@@ -756,8 +772,8 @@ class ChatTimeline {
     const subagentBody=subagentRow(row),body=document.createElement(activity&&!planEntries&&!reasoning&&!subagentBody?'pre':'div');
     body.className=activity?(planEntries?'activity-body plan-body':reasoning?'activity-body message-body reasoning-body':subagentBody?'activity-body message-body subagent-body':'activity-body'):'message-body';
     const subagent=subagentRow(row),collapsed=subagent?document.createElement('div'):null,
-          promptPreview=subagent?document.createElement('div'):null,restPreview=subagent?document.createElement('div'):null;
-    if(subagent){collapsed.className='subagent-collapsed';promptPreview.className='subagent-prompt-preview';restPreview.className='subagent-rest';collapsed.append(promptPreview,restPreview);}
+          restPreview=subagent?document.createElement('div'):null;
+    if(subagent){collapsed.className='subagent-collapsed';restPreview.className='subagent-rest';collapsed.append(restPreview);node.open=!!open;}
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
@@ -812,10 +828,9 @@ class ChatTimeline {
           staticCompaction=!!content.static;
           body.textContent=staticCompaction?'':content.text;
         }else if(subagent){
-          const preview=subagentPreview(row,text,detail?detail.next!==null:row.truncated),rest=subagentSummary(preview.rest),full=subagentMarkdown(text);
-          promptPreview.textContent=preview.prompt;promptPreview.hidden=!preview.prompt;
-          restPreview.textContent=rest;restPreview.hidden=!rest;collapsed.hidden=!preview.prompt&&!rest;
-          this.renderText(body,full,[...this.files.values()],()=>full);
+          const rest=subagentSummary(row,text,detail?detail.next===null:!row.truncated);
+          restPreview.textContent=rest;restPreview.hidden=!rest;collapsed.hidden=!rest;
+          if(node.open){const full=subagentMarkdown(text);this.renderText(body,full,[...this.files.values()],()=>full);}
         }else if(slashCommand(row)){
           body.append(slashCommandNode(row.slashCommand));
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
@@ -913,7 +928,7 @@ class ChatTimeline {
       };
       setOpen(!!open);measure();
       this.reasoningMeasures.set(body,measure);this.reasoningResize.observe(body);
-    }else if(collapsible){node.open=!!open;node.ontoggle=()=>{if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
+    }else if(collapsible){node.open=!!open;node.ontoggle=()=>{if(subagent)paint();if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
     return node;
   }
   // 每轮「变更文件」汇总卡:按 turnId 聚合各行的 changes(同路径去重、
