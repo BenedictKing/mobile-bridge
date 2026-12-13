@@ -52,6 +52,11 @@ func ChangeItemRow(item *jsoncompat.Object, fallbackIndex int) *jsoncompat.Objec
 		if code, ok := firstValue(item, "exit_code", "exitCode"); ok {
 			row.Set("exitCode", code)
 		}
+		// Unified exec polls the running process by this id (write_stdin
+		// session_id); History drops those polls once this row has the result.
+		if pid, ok := firstValue(item, "process_id", "processId"); ok && jsoncompat.Truthy(pid) {
+			row.Set("processId", jsoncompat.PyStr(pid))
+		}
 	}
 	return row
 }

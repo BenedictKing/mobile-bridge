@@ -323,6 +323,7 @@ func dropStructuredToolCalls(turn *jsoncompat.Object) {
 		return
 	}
 	structured := map[string]bool{}
+	processes := map[string]bool{}
 	for _, value := range items.Items {
 		row := obj(value)
 		if row == nil {
@@ -333,10 +334,36 @@ func dropStructuredToolCalls(turn *jsoncompat.Object) {
 			if id, _ := row.MustGet("id").(string); id != "" {
 				structured[id] = true
 			}
+			if pid, _ := row.MustGet("processId").(string); pid != "" {
+				processes[pid] = true
+			}
 		}
 	}
 	if len(structured) == 0 {
 		return
+	}
+	// An empty write_stdin only polls a running unified-exec process; the
+	// command's own structured row already carries the final output and exit
+	// code, so the poll call and its output are dropped with it.
+	for _, value := range items.Items {
+		row := obj(value)
+		if row == nil || row.MustGet("type") != "function_call" || row.MustGet("name") != "write_stdin" {
+			continue
+		}
+		arguments, _ := row.MustGet("arguments").(string)
+		parsed, err := jsoncompat.Unmarshal([]byte(arguments))
+		args := obj(parsed)
+		if err != nil || args == nil {
+			continue
+		}
+		if chars, _ := args.MustGet("chars").(string); chars != "" {
+			continue
+		}
+		if pid := jsoncompat.PyStr(args.MustGet("session_id")); processes[pid] {
+			if id, _ := getDefault(row, "call_id", row.MustGet("id")).(string); id != "" {
+				structured[id] = true
+			}
+		}
 	}
 	kept := items.Items[:0]
 	for _, value := range items.Items {

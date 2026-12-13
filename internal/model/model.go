@@ -443,10 +443,55 @@ func NormalizeItem(item *jsoncompat.Object) *jsoncompat.Object {
 	return normalizeTurnItem(item, "", "", nil)
 }
 
+// writeStdinCall titles a unified-exec stdin write by what it did instead of
+// showing its JSON arguments: an empty write only waits for more output.
+func writeStdinCall(arguments string) (string, string) {
+	parsed, err := jsoncompat.Unmarshal([]byte(arguments))
+	args := obj(parsed)
+	if err != nil || args == nil {
+		return "write_stdin", arguments
+	}
+	if chars, _ := args.MustGet("chars").(string); chars != "" {
+		return "向命令输入", chars
+	}
+	return "等待命令输出", ""
+}
+
+// unifiedExecOutput strips the unified-exec envelope (Chunk ID, Wall time,
+// session and token counts) and keeps the output; a non-zero exit code stays
+// as a short trailing line.
+func unifiedExecOutput(text string) string {
+	if !strings.HasPrefix(text, "Chunk ID: ") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	exit := ""
+	for index, line := range lines {
+		if index > 8 {
+			break
+		}
+		if code, ok := strings.CutPrefix(line, "Process exited with code "); ok {
+			exit = strings.TrimSpace(code)
+		}
+		if line != "Output:" {
+			continue
+		}
+		body := strings.TrimRight(strings.Join(lines[index+1:], "\n"), "\n")
+		if exit != "" && exit != "0" {
+			if body != "" {
+				body += "\n\n"
+			}
+			body += "exit " + exit
+		}
+		return body
+	}
+	return text
+}
+
 func toolOutputText(item *jsoncompat.Object) string {
 	value := getDefault(item, "output", "")
 	if text, ok := value.(string); ok {
-		return text
+		return unifiedExecOutput(text)
 	}
 	if text, ok := contentBlocksText(value); ok {
 		return text

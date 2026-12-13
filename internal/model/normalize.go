@@ -102,12 +102,16 @@ func normalizeState(state *jsoncompat.Object, connected bool, persist ImagePersi
 						arguments = ""
 					}
 				}
+				text := jsoncompat.PyStr(arguments)
+				if title == "write_stdin" {
+					title, text = writeStdinCall(text)
+				}
 				message := jsoncompat.NewObject()
 				message.Set("id", callID)
 				message.Set("kind", "storedToolEvent")
 				message.Set("role", "activity")
 				message.Set("title", title)
-				message.Set("text", jsoncompat.PyStr(arguments))
+				message.Set("text", text)
 				calls[valueKey(callID)] = message
 				messages.Items = append(messages.Items, message)
 			} else if kind == "function_call_output" || kind == "custom_tool_call_output" {

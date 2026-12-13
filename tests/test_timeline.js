@@ -1547,3 +1547,14 @@ test('collapsed tool rows name a short, muted target after the tool',()=>{
   assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(50),text:'ls'})[0],'x'.repeat(32)+'…');
   timeline.dispose();
 });
+
+test('generic tool titles go through the UI language, unknown names stay as-is',()=>{
+  const{timeline}=setup();
+  global.BridgeI18n={t:source=>({'等待命令输出':'Waiting for command output','向命令输入':'Send input to command'})[source]||source};
+  try{
+    const label=row=>timeline.renderRow({key:'k'+Math.random(),role:'activity',version:'v1',truncated:true,...row},false).children[0].textContent;
+    assert.match(label({kind:'storedToolEvent',title:'等待命令输出',text:''}),/^Waiting for command output/);
+    assert.match(label({kind:'storedToolEvent',title:'向命令输入',text:'y'}),/^Send input to command/);
+    assert.match(label({kind:'storedToolEvent',title:'codegraph_explore',text:''}),/^codegraph_explore/);
+  }finally{delete global.BridgeI18n;timeline.dispose();}
+});

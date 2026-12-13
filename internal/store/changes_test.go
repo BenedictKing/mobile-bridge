@@ -146,3 +146,29 @@ func TestHistoryDropsRawCallsWithStructuredTwin(t *testing.T) {
 		t.Fatalf("items=%s", got)
 	}
 }
+
+// Unified exec polls a running command with an empty write_stdin. When the
+// command's structured row (matched by process_id) holds the final output,
+// the poll pair is dropped; a write that sends input, or a poll of a process
+// without a structured row, stays.
+func TestHistoryDropsWriteStdinPollsOfStructuredCommand(t *testing.T) {
+	items := historyTurnItems(t, []string{
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call_a","arguments":"{\"cmd\":\"make test\"}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"Chunk ID: 1\nProcess running with session ID 3855\nOutput:\n"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"call_p","arguments":"{\"session_id\":3855,\"chars\":\"\",\"yield_time_ms\":1000}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_p","output":"Chunk ID: 2\nProcess exited with code 0\nOutput:\nok"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"call_i","arguments":"{\"session_id\":3855,\"chars\":\"y\\n\"}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"call_o","arguments":"{\"session_id\":77,\"chars\":\"\"}"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call_a","process_id":"3855","command":["/bin/zsh","-lc","make test"],"status":"completed","aggregated_output":"ok","exit_code":0}}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete"}}`,
+	})
+	var kinds []string
+	for _, value := range items.Items {
+		row, _ := value.(*jsoncompat.Object)
+		kinds = append(kinds, row.MustGet("type").(string)+":"+row.MustGet("id").(string))
+	}
+	if got := strings.Join(kinds, ","); got != "function_call:call_i,function_call:call_o,commandExecution:call_a" {
+		t.Fatalf("items=%s", got)
+	}
+}

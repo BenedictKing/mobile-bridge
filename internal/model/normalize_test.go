@@ -248,3 +248,26 @@ func TestSplitFileReferencesSkipsInlineImageSource(t *testing.T) {
 	}
 	t.Fatal("inline image missing")
 }
+
+// A write_stdin that survives the history dedupe reads as what it did, and the
+// unified-exec envelope (Chunk ID, Wall time, token count) never reaches the
+// body; a non-zero exit code stays as a short line.
+func TestWriteStdinAndUnifiedExecOutputAreReadable(t *testing.T) {
+	if title, text := writeStdinCall(`{"session_id":3855,"chars":"","yield_time_ms":1000,"max_output_tokens":4000}`); title != "等待命令输出" || text != "" {
+		t.Fatalf("poll: %q %q", title, text)
+	}
+	if title, text := writeStdinCall(`{"session_id":3855,"chars":"y\n"}`); title != "向命令输入" || text != "y\n" {
+		t.Fatalf("input: %q %q", title, text)
+	}
+	cases := map[string]string{
+		"Chunk ID: 925254\nWall time: 0.0000 seconds\nProcess exited with code 1\nOriginal token count: 52\nOutput:\nError: timed out\n": "Error: timed out\n\nexit 1",
+		"Chunk ID: e5e6f1\nWall time: 1.0 seconds\nProcess running with session ID 3855\nOriginal token count: 0\nOutput:\n":             "",
+		"Chunk ID: 1\nProcess exited with code 0\nOutput:\nok\n":                                                                         "ok",
+		"plain output": "plain output",
+	}
+	for input, want := range cases {
+		if got := unifiedExecOutput(input); got != want {
+			t.Fatalf("%q: got %q want %q", input, got, want)
+		}
+	}
+}
