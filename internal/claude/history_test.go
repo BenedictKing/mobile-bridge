@@ -461,3 +461,57 @@ func TestTranscriptReaderShowsSteeredPromptInRunningTurn(t *testing.T) {
 		t.Fatalf("hidden attachments leaked: %s", encoded)
 	}
 }
+
+// Newer Claude Code writes a steered prompt as a plain human user record that
+// lands between a tool result and the model's answer to it. It joins the
+// running turn; a prompt after the model answered still starts a new turn, and
+// the origin-less interrupt marker keeps cancelling.
+func TestTranscriptReaderTreatsMidTurnHumanRecordAsSteer(t *testing.T) {
+	root := t.TempDir()
+	const id = "session-steer-plain"
+	path := filepath.Join(root, "project", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"user","message":{"role":"user","content":"检查问题"},"origin":{"kind":"human"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"a.txt"}]}}
+{"type":"queue-operation","operation":"enqueue"}
+{"type":"queue-operation","operation":"dequeue"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"插话不显示"}]},"origin":{"kind":"human"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu2","name":"Bash","input":{"command":"pwd"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu2","content":"rejected","is_error":true}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"换个方向"}]},"origin":{"kind":"human"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"好"}]}}
+{"type":"user","message":{"role":"user","content":"下一个问题"},"origin":{"kind":"human"}}
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := TranscriptReader(root)(id)
+	if err != nil || snapshot == nil {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	var turns []string
+	for _, turn := range snapshot.Turns {
+		messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+		var users []string
+		for _, value := range messages.Items {
+			message, _ := value.(*jsoncompat.Object)
+			if message.MustGet("role") != "user" {
+				continue
+			}
+			text, _ := message.MustGet("text").(string)
+			if message.MustGet("steered") == true {
+				text = "+" + text
+			}
+			users = append(users, text)
+		}
+		turns = append(turns, strings.Join(users, ","))
+	}
+	want := "检查问题,+插话不显示|[Request interrupted by user for tool use]|换个方向|下一个问题"
+	if got := strings.Join(turns, "|"); got != want {
+		t.Fatalf("turns=%q, want %q", got, want)
+	}
+}

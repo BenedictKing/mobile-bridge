@@ -229,6 +229,34 @@ func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) *jsonco
 	return turn
 }
 
+// SteerUser records a message the person typed while the turn was running.
+// The agent took it inside the current turn, so the row joins that turn at
+// its arrival position instead of ending it and starting a new one. Without a
+// turn there is nothing to join; it reports false and leaves the view as is.
+func (v *View) SteerUser(text string, attachments ...*jsoncompat.Object) bool {
+	turn := v.currentTurn()
+	if turn == nil || (text == "" && len(attachments) == 0) {
+		return false
+	}
+	message := jsoncompat.NewObject()
+	message.Set("id", v.nextID("user"))
+	message.Set("kind", "userMessage")
+	message.Set("role", "user")
+	message.Set("text", text)
+	attachmentList := &jsoncompat.Array{}
+	for _, attachment := range attachments {
+		if attachment != nil {
+			attachmentList.Items = append(attachmentList.Items, jsoncompat.Clone(attachment))
+		}
+	}
+	if len(attachmentList.Items) > 0 {
+		message.Set("attachments", attachmentList)
+	}
+	message.Set("steered", true)
+	messages(turn).Items = append(messages(turn).Items, message)
+	return true
+}
+
 // OnUpdate mirrors on_update (swallowing per-update failures like Python).
 // 子 Agent 自己的输出（_meta.claudeCode.parentToolUseId 指向派发它的
 // Agent 调用）不属于本会话的时间线：适配器的游标同样跳过它，原生转录

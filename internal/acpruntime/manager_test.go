@@ -973,9 +973,23 @@ for line in sys.stdin:
 	if err != nil {
 		t.Fatal(err)
 	}
+	session.mu.Lock()
+	session.View.BeginTurn("检查问题")
+	session.mu.Unlock()
 	injected, err := session.Steer("mcode/session/steer", "继续补充")
 	if err != nil || !injected {
 		t.Fatalf("mcode steer injected=%v err=%v", injected, err)
+	}
+	// The live view is authoritative while the turn runs: the injected
+	// message needs its own row in that turn, marked as steered.
+	turns := session.Snapshot().MustGet("turns").(*jsoncompat.Array).Items
+	if len(turns) != 1 {
+		t.Fatalf("turns=%d, the steer must not start a new turn", len(turns))
+	}
+	items := turns[0].(*jsoncompat.Object).MustGet("messages").(*jsoncompat.Array).Items
+	last := items[len(items)-1].(*jsoncompat.Object)
+	if last.MustGet("role") != "user" || last.MustGet("text") != "继续补充" || last.MustGet("steered") != true {
+		t.Fatalf("steered row missing: %s", jsoncompat.EncodeCompact(last))
 	}
 }
 

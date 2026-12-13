@@ -35,22 +35,15 @@ func (b *NativeBuilder) User(text string, attachments ...*jsoncompat.Object) {
 // SteerUser records a message the person typed while the turn was running.
 // The agent delivered it inside the current turn, so the row joins that turn
 // at its arrival position instead of ending it and starting a new one.
-func (b *NativeBuilder) SteerUser(text string) {
-	if text == "" {
+func (b *NativeBuilder) SteerUser(text string, attachments ...*jsoncompat.Object) {
+	if text == "" && len(attachments) == 0 {
 		return
 	}
-	turn := b.view.currentTurn()
-	if turn == nil {
-		b.User(text)
+	if b.view.currentTurn() == nil {
+		b.User(text, attachments...)
 		return
 	}
-	message := jsoncompat.NewObject()
-	message.Set("id", b.view.nextID("user"))
-	message.Set("kind", "userMessage")
-	message.Set("role", "user")
-	message.Set("text", text)
-	message.Set("steered", true)
-	messages(turn).Items = append(messages(turn).Items, message)
+	b.view.SteerUser(text, attachments...)
 	b.hasTurn = true
 }
 

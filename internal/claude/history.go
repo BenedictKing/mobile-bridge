@@ -189,6 +189,11 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 	forks := map[string]forkedSkill{}
 	cwd := ""
 	compactSummary := ""
+	// awaitingToolReply is set after a tool_result record until the model
+	// answers it. A person's text record in that window was injected into the
+	// running turn (Claude Code writes steered prompts as plain user records),
+	// so it joins the turn instead of starting a new one.
+	awaitingToolReply := false
 	// contextUsed mirrors claude-agent-acp's gauge: the last main-thread
 	// response's input+cache+output tokens, reset by a compaction boundary.
 	contextUsed := int64(-1)
@@ -279,6 +284,11 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 					continue
 				}
 			}
+			if text, attachments, ok := steeredUserRecord(originKind, awaitingToolReply, content); ok {
+				builder.SteerUser(text, attachments...)
+				continue
+			}
+			awaitingToolReply = userHasToolResult(content)
 			command := localCommandText(acpview.Text(content)) != ""
 			if !command {
 				flushCompaction()
@@ -288,6 +298,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 				flushCompaction()
 			}
 		case "assistant":
+			awaitingToolReply = false
 			flushCompaction()
 			applyClaudeAssistant(builder, message, content)
 		}
@@ -332,6 +343,38 @@ func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
 			if message != nil && message.MustGet("kind") == "toolCall" && message.MustGet("backgroundTask") == true && message.MustGet("status") == "inProgress" {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// steeredUserRecord recognises a person's message the agent took mid-turn:
+// a human-origin text record that arrives before the model answered the last
+// tool result. Interrupt markers carry no origin; local commands keep their
+// own rendering.
+func steeredUserRecord(originKind string, awaitingToolReply bool, content any) (string, []*jsoncompat.Object, bool) {
+	if originKind != "human" || !awaitingToolReply || userHasToolResult(content) {
+		return "", nil, false
+	}
+	text := acpview.Text(content)
+	if localCommandText(text) != "" {
+		return "", nil, false
+	}
+	attachments := acpview.ContentAttachments(content)
+	if text == "" && len(attachments) == 0 {
+		return "", nil, false
+	}
+	return text, attachments, true
+}
+
+func userHasToolResult(content any) bool {
+	blocks, _ := content.(*jsoncompat.Array)
+	if blocks == nil {
+		return false
+	}
+	for _, item := range blocks.Items {
+		if block, _ := item.(*jsoncompat.Object); block != nil && block.MustGet("type") == "tool_result" {
+			return true
 		}
 	}
 	return false

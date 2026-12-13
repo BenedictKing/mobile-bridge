@@ -1713,6 +1713,14 @@ func (s *Session) Steer(method, text string) (injected bool, err error) {
 	if !injected {
 		return false, ErrSteerUnconfirmed
 	}
+	// While this gateway's prompt runs the live view is authoritative and the
+	// transcript is not folded in, so the injected message needs its own row
+	// now; the post-turn transcript fold places it the same way.
+	s.mu.Lock()
+	if !s.closed && s.View.SteerUser(text) {
+		s.signalLocked()
+	}
+	s.mu.Unlock()
 	// A human steered the running turn; re-arm the auto-continue budget.
 	s.NoteHumanAction()
 	return true, nil
