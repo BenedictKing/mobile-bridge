@@ -335,7 +335,7 @@ test('project board defaults to issues and keeps run history in a separate execu
   assert.equal(find(root,'team-card').length,0,'项目看板不重复呈现团队卡片和跨团队管理');
   assert.ok(!text(root).includes('New team'));
   assert.ok(!text(root).includes('别的团队'));
-  assert.equal(text(find(root,'team-kpi')[0]),'1Item');
+  assert.equal(text(find(root,'team-kpi')[0]),'1Issue');
   assert.equal(find(root,'team-issue-row').length,1);
   assert.equal(find(root,'team-activity-row').length,0,'默认看板不再以 Run 为对象');
   find(root,'team-issue-run-link')[0].onclick();assert.deepEqual(opened,[['t1','r1']]);
@@ -378,7 +378,7 @@ test('plan execution view excludes automatic and scheduled runs',()=>{
   assert.doesNotMatch(text(activity),/自动|定时/);
   assert.equal(panel.runStats().total,1);
   const tabs=find(panel.renderViewTabs(),'team-view-tab');
-  assert.deepEqual(tabs.map(text),['Item','Execution records','Plan executions']);
+  assert.deepEqual(tabs.map(text),['Issue','Execution records','Plan executions']);
   assert.equal(tabs[2].attributes['aria-pressed'],'true');
 });
 

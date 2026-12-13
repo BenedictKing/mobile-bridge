@@ -12,7 +12,7 @@ const BridgePendingInbox=(()=>{
   function rowKey(row){
     return JSON.stringify([row.agent,row.host,row.sessionId,row.requestId,row.teamId,row.runId,row.actionKey]);
   }
-  function create({button,badge,dialog,list,status,retry,refresh,open}){
+  function create({button,badge,dialog,list,status,retry,refresh,open,empty}){
     let rows=null,failed=false,stamp='';
     function render(){
       badge.textContent=String(rows?.length||0);
@@ -47,6 +47,8 @@ const BridgePendingInbox=(()=>{
       }
     }
     button.onclick=()=>{
+      // 已确认没有待处理时不弹整屏面板，只轻提示一句，同时后台刷新一次。
+      if(empty&&rows&&!rows.length&&!failed){empty();refresh();return;}
       dialog.showModal();
       render();
       refresh();

@@ -33,8 +33,8 @@ const ENTRIES=[
     right:'team:网页团队',hash:'#team=team-web',chats:['team:team-web'],teams:['网页团队']},
   {name:'团队列表团队行',tab:'teams',open:page=>clickText(page,TEAM_ROW,'网页团队'),
     right:'team:网页团队',hash:'#team=team-web',chats:['lead-web'],teams:['网页团队']},
-  {name:'团队列表「团队运行」',tab:'teams',open:page=>click(page,'#team-sidebar-list .team-sidebar-overview'),
-    right:'dashboard',hash:'#teams',chats:[],teams:['团队运行']},
+  {name:'团队列表「团队运行总览」',tab:'teams',open:page=>click(page,'#team-sidebar-list .team-sidebar-overview'),
+    right:'dashboard',hash:'#teams',chats:[],teams:['团队运行总览']},
 ];
 
 for(const layout of ['desktop','compact'])for(const entry of ENTRIES){

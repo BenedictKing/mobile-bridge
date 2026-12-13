@@ -132,6 +132,8 @@ main{background:var(--page);overflow:hidden}
 .team-sidebar-item strong,.team-sidebar-item small{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .team-sidebar-item strong{font-size:12px;font-weight:600}
 .team-sidebar-item small{margin-top:4px;color:var(--muted);font-size:10.5px}
+.team-sidebar-overview{position:relative;margin-bottom:8px;padding-right:28px;border:1px solid var(--line)!important}
+.team-sidebar-overview::after{content:'›';position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--muted);font-size:18px}
 .team-sidebar-empty{margin:10px;font-size:12px}
 
 /* Session list */

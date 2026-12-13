@@ -1089,7 +1089,7 @@ class TeamsPanel{
       }
       return item;
     };
-    box.append(cell(this.teamId?stats.total:stats.teams,this.teamId?(this.view==='issues'?'事项':'Run 记录'):'团队'),cell(stats.members,'成员'),
+    box.append(cell(this.teamId?stats.total:stats.teams,this.teamId?(this.view==='issues'?'事项':'Run 记录'):'团队'),cell(stats.members,'成员人数'),
       cell(stats.active,this.view==='issues'?'运行中事项':'运行中 Run','active'),
       cell(stats.attention,this.view==='issues'?'需处理事项':'需处理 Run','attention'));
     return box;

@@ -720,7 +720,8 @@ class TeamCanvasController{
   renderIssue(issue){
     const button=this.button('', 'team-canvas-node team-canvas-issue');button.dataset.issueId=issue.id;button.dataset.status=issue.status;button.dataset.tone=teamCanvasIssueTone(issue);
     const head=this.node('div',undefined,'team-canvas-issue-head');
-    head.append(this.node('span',this.t(issue.scheduled?'定时事项':'事项')+' · '+this.shortID(issue.id),'team-canvas-issue-id'));
+    // 内部 ID 对用户没有意义，卡片只标类型；需要核对时在事项详情里查看。
+    head.append(this.node('span',this.t(issue.scheduled?'定时事项':'事项'),'team-canvas-issue-id'));
     head.append(this.node('span',this.statusLabel(issue),'team-canvas-status'));button.append(head);
     button.append(this.node('strong',issue.title||this.t('团队事项'),'team-canvas-issue-title'));
     const progress=this.progress(issue);
@@ -737,7 +738,7 @@ class TeamCanvasController{
     if(issue.lastUpdate?.summary)meta.append(this.node('span',this.t('最近回音')+' · '+this.echo(issue.lastUpdate),'team-canvas-recent-update'));
     if(issue.nextAction?.label)meta.append(this.node('span',this.t('下一步')+' · '+this.t(issue.nextAction.label),'team-canvas-next-action'));
     button.append(meta,this.node('span',this.t('查看事项详情')+' ↗','team-canvas-open-hint'));
-    button.setAttribute('aria-label',this.shortID(issue.id)+' '+(issue.title||'')+' · '+this.statusLabel(issue)+' · '+this.t('查看事项详情'));
+    button.setAttribute('aria-label',(issue.title||this.t('团队事项'))+' · '+this.statusLabel(issue)+' · '+this.t('查看事项详情'));
     button.addEventListener('click',()=>{if(Date.now()>=(this.suppressClickUntil||0))this.openDetail(issue,button);});
     if(this.view!=='board')this.bindNodeDrag(button,()=>({key:'i:'+issue.id,issue}));
     return button;

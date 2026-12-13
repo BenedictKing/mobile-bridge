@@ -39,7 +39,7 @@ test('an assessed card shows the Jev verdict and why it was held',()=>{
   const [risk,reason]=badge.children;
   assert.equal(risk.className,'approval-risk risk-routine');
   assert.equal(risk.textContent,'常规操作 · Jev 59% · 难以撤销');
-  assert.equal(reason.textContent,'未自动审核：可撤销性 40% < 80%');
+  assert.equal(reason.textContent,'未自动批准：可撤销性 40% < 80%');
 });
 
 test('a failed Jev assessment leaves an explicit manual-fallback trace',()=>{
@@ -47,7 +47,7 @@ test('a failed Jev assessment leaves an explicit manual-fallback trace',()=>{
   assert.equal(badge.tag,'#fragment');
   const [risk,reason]=badge.children;
   assert.equal(risk.textContent,'Jev 评估失败');
-  assert.equal(reason.textContent,'未自动审核：已转人工确认');
+  assert.equal(reason.textContent,'未自动批准：已转人工确认');
 });
 
 test('a failed assessment still being retried invites a manual answer',()=>{
@@ -59,9 +59,9 @@ test('a failed assessment still being retried invites a manual answer',()=>{
 
 test('threshold holds show both numbers',()=>{
   const badge=loadBadge()({id:'r',assessment:{source:'jev',riskLabel:'elevated',confidence:0.18,reversible:0.93,reason:'recommend_review'}},params);
-  assert.equal(badge.children[1].textContent,'未自动审核：Jev 建议人工查看');
+  assert.equal(badge.children[1].textContent,'未自动批准：Jev 建议人工查看');
   const over=loadBadge()({id:'r',assessment:{source:'jev',riskLabel:'elevated',confidence:0.9,reversible:0.9,negativeSum:0.41,threshold:0.3,reason:'negative_sum_over_threshold'}},params);
-  assert.equal(over.children[1].textContent,'未自动审核：风险倾向 41% ≥ 阈值 30%');
+  assert.equal(over.children[1].textContent,'未自动批准：风险倾向 41% ≥ 阈值 30%');
 });
 
 test('Jev cards sort by risk without mutating requests or breaking object identity',()=>{

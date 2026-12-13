@@ -9,7 +9,7 @@
 |---|---|---|
 | T 左侧 Tab | `chats` / `teams` | **只有**用户点 Tab；刷新后从 sessionStorage 还原 |
 | R 右侧内容 | `welcome` / `chat(id)` / `teamChat(team)` / `dashboard` / `run(team,run)` / `runChat(id)`（从 Run 打开的成员会话） | 列表点击、画布/工作台链接、hash 深链、返回 |
-| S 进入来源 | 聊天列表普通行 / 聊天列表团队行（主控会话行、项目默认团队行）/ 团队列表团队行 / 团队列表「团队运行」/ 画布或工作台里的 Run 链接 / hash 直达 / 返回 / 刷新 | — |
+| S 进入来源 | 聊天列表普通行 / 聊天列表团队行（主控会话行、项目默认团队行）/ 团队列表团队行 / 团队列表「团队运行总览」/ 画布或工作台里的 Run 链接 / hash 直达 / 返回 / 刷新 | — |
 | L 布局 | `desktop`（两栏并排）/ `compact`（≤720px，列表与详情互斥） | 视口 |
 
 T 与 R 必须正交：R 的任何变化都不能改写 T，T 的变化也不能改写 R。
@@ -24,7 +24,7 @@ URL 与高亮都是 R 的函数，和 S、T 无关。
 | `welcome` | 空 | 无 | 无 |
 | `chat(id)` | `#<id>~<host>` | 该会话行 | 无 |
 | `teamChat(team)` | `#team=<teamId>` | 代表该团队的那一行（最近交互模式是主控会话行，按项目模式是项目默认团队行），恰好一行 | 该团队行 |
-| `dashboard` | `#teams` | 无 | 「团队运行」 |
+| `dashboard` | `#teams` | 无 | 「团队运行总览」 |
 | `run(team,run)` | `#run=<teamId>/<runId>` | 无 | 无 |
 | `runChat(id)` | `#<id>~local`，`history.state.chatRunOrigin` 记录来源 Run | 该会话行（若在列表中） | 无 |
 
@@ -38,7 +38,7 @@ URL 与高亮都是 R 的函数，和 S、T 无关。
 | 聊天列表点普通会话行 | `chat(id)` | 不变 | compact 且当前无 hash：push；其余 replace |
 | 聊天列表点团队行（主控会话行或项目默认团队行） | `teamChat(team)` | 不变 | 同上 |
 | 团队列表点团队行 | `teamChat(team)` | 不变 | 同上 |
-| 团队列表点「团队运行」 | `dashboard` | 不变 | push `#teams` |
+| 团队列表点「团队运行总览」 | `dashboard` | 不变 | push `#teams` |
 | 工作台点团队 / Run | `teamChat` / `run` | 不变 | push（返回回到工作台） |
 | 画布或团队聊天里点 Run | `run(team,run)` | 不变 | push（返回回到团队聊天） |
 | Run 页点成员会话 | `runChat(id)` | 不变 | push（返回回到 Run 页或画布） |
