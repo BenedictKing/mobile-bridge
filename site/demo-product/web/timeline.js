@@ -387,8 +387,8 @@ const rowLabel=(row,text=row.text)=>{
     return timelineText('执行命令')+(state==='completed'||state==='failed'?'':'（'+commandStateText(state)+'）');
   }
   if(imageViewRow(row))return timelineText(row.title||'图片预览');
-  let label=row.title||row.kind;
-  if(toolRow(row)){label=toolLabel(row.title);const spaced=label.match(/^([A-Za-z][\w.-]{0,23})\s+(\S[\s\S]*)$/);if(spaced&&pathName(spaced[2]))label=spaced[1];}
+  let label=timelineText(row.title||row.kind);
+  if(toolRow(row)){label=timelineText(toolLabel(row.title));const spaced=label.match(/^([A-Za-z][\w.-]{0,23})\s+(\S[\s\S]*)$/);if(spaced&&pathName(spaced[2]))label=spaced[1];}
   if(row.kind==='plan'&&row.entries?.length){
     const done=row.entries.filter(entry=>entry.status==='completed').length;
     label+=' · '+done+'/'+row.entries.length+(done===row.entries.length?' ✓':'');
