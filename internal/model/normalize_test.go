@@ -213,8 +213,8 @@ func TestNormalizeUserMessageSplitsMentionedFiles(t *testing.T) {
 func TestToolOutputTextReadsContentBlocks(t *testing.T) {
 	cases := map[string]string{
 		`{"output":[{"type":"input_text","text":"Wall time: 0.2s"},{"type":"input_text","text":"found 3"}]}`: "Wall time: 0.2s\nfound 3",
-		`{"output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}`:                     "[图片]",
-		`{"output":"plain"}`:                       "plain",
+		`{"output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}`:                       "[图片]",
+		`{"output":"plain"}`:                         "plain",
 		`{"output":[{"type":"resource","uri":"x"}]}`: `[{"type": "resource", "uri": "x"}]`,
 	}
 	for input, want := range cases {
