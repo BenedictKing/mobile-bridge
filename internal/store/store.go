@@ -277,6 +277,11 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			}
 		}
 	}
+	for _, value := range turns.Items {
+		if turn := obj(value); turn != nil {
+			dropStructuredToolCalls(turn)
+		}
+	}
 	result := jsoncompat.NewObject()
 	result.Set("id", threadID)
 	title := DisplayTitle(meta)
@@ -308,6 +313,57 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 }
 
 // DisplayTitle resolves the same indexed title for lists and saved history.
+// dropStructuredToolCalls removes raw tool-call records that newer Codex
+// rollouts also record as a structured item with the same call ID
+// (CommandExecution, FileChange, ImageView). The structured row carries the
+// readable command, output and image; the raw pair only repeats it as JSON.
+func dropStructuredToolCalls(turn *jsoncompat.Object) {
+	items, _ := turn.MustGet("items").(*jsoncompat.Array)
+	if items == nil {
+		return
+	}
+	structured := map[string]bool{}
+	for _, value := range items.Items {
+		row := obj(value)
+		if row == nil {
+			continue
+		}
+		switch row.MustGet("type") {
+		case "commandExecution", "fileChange", "ImageView":
+			if id, _ := row.MustGet("id").(string); id != "" {
+				structured[id] = true
+			}
+		}
+	}
+	if len(structured) == 0 {
+		return
+	}
+	kept := items.Items[:0]
+	for _, value := range items.Items {
+		row := obj(value)
+		if row != nil && rawToolCall(row) {
+			// The payload spread may replace id with the response item id
+			// (fc_…/fco_…); call_id is the one shared with the structured item.
+			id, _ := getDefault(row, "call_id", row.MustGet("id")).(string)
+			if structured[id] {
+				continue
+			}
+		}
+		kept = append(kept, value)
+	}
+	items.Items = kept
+}
+
+// rawToolCall reports a storedToolEvent row; the payload spread replaces its
+// type with the original response item type.
+func rawToolCall(row *jsoncompat.Object) bool {
+	switch row.MustGet("type") {
+	case "storedToolEvent", "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output":
+		return true
+	}
+	return false
+}
+
 func DisplayTitle(row *jsoncompat.Object) string {
 	name, _ := row.MustGet("name").(string)
 	name = strings.TrimSpace(textutil.CleanTitle(name))

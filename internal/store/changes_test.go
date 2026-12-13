@@ -120,3 +120,29 @@ func TestHistoryChangeItemFallbacks(t *testing.T) {
 		t.Fatalf("path-less entry must be dropped: %s", jsoncompat.EncodeCompact(entries))
 	}
 }
+
+// Newer rollouts record a tool call both as a raw function_call pair and as a
+// structured item with the same call ID. Only the structured row stays; raw
+// calls without a structured twin (MCP tools, write_stdin) are kept.
+func TestHistoryDropsRawCallsWithStructuredTwin(t *testing.T) {
+	items := historyTurnItems(t, []string{
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","id":"fc_1","name":"exec_command","call_id":"call_a","arguments":"{\"cmd\":\"ls\"}"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call_a","command":["/bin/zsh","-lc","ls"],"status":"completed","aggregated_output":"a.txt","exit_code":0}}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","id":"fco_1","call_id":"call_a","output":"Chunk ID: 1\nWall time: 0s\na.txt"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"view_image","call_id":"call_b","arguments":"{\"path\":\"/tmp/a.png\"}"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageView","id":"call_b","path":"/tmp/a.png"}}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_b","output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"codegraph_explore","call_id":"call_c","arguments":"{\"query\":\"x\"}"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","call_id":"call_c","output":"found"}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete"}}`,
+	})
+	var kinds []string
+	for _, value := range items.Items {
+		row, _ := value.(*jsoncompat.Object)
+		kinds = append(kinds, row.MustGet("type").(string)+":"+row.MustGet("id").(string))
+	}
+	if got := strings.Join(kinds, ","); got != "commandExecution:call_a,ImageView:call_b,function_call:call_c,function_call_output:call_c" {
+		t.Fatalf("items=%s", got)
+	}
+}
