@@ -386,3 +386,36 @@ func firstAttachment(t *testing.T, row *jsoncompat.Object) *jsoncompat.Object {
 	}
 	return attachment
 }
+
+// A saved response carries a phone upload inline (persisted copy path) with the
+// upload path in its envelope tag. It previews from the upload under the
+// picked name, and the source path never reaches the client.
+func TestAnnotateInlineUploadImageUsesUploadByEnvelopeSource(t *testing.T) {
+	dir := t.TempDir()
+	server := New(auth.NewAuth(auth.Config{Mode: "none"}), fsys{}, 8792, "instance")
+	server.Uploads = uploads.New(dir)
+	png := []byte("\x89PNG\r\n\x1a\nuploaded")
+	id := uuid.NewString()
+	if _, err := server.Uploads.Put("thread-1", id, "截屏.png", png); err != nil {
+		t.Fatal(err)
+	}
+	attachment := jsoncompat.NewObject()
+	attachment.Set("type", "image")
+	attachment.Set("name", "original.png")
+	attachment.Set("path", filepath.Join(dir, "media", "persisted.png"))
+	attachment.Set("sourcePath", filepath.Join(dir, "uploads", "thread-1", id, "internal", "original.png"))
+	message := jsoncompat.NewObject()
+	message.Set("role", "user")
+	message.Set("attachments", &jsoncompat.Array{Items: []any{attachment}})
+	rows := &jsoncompat.Array{Items: []any{message}}
+	server.annotateAttachments("thread-1", rows)
+	got := firstAttachment(t, message)
+	if got.MustGet("uploadId") != id || got.MustGet("name") != "截屏.png" || got.MustGet("desktopId") != nil {
+		t.Fatalf("inline upload annotation wrong: %s", got)
+	}
+	for _, key := range []string{"path", "sourcePath"} {
+		if _, has := got.Get(key); has {
+			t.Fatalf("attachment leaked %s: %s", key, got)
+		}
+	}
+}

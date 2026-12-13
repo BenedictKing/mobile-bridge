@@ -62,6 +62,12 @@ func normalizeUserImages(content any, sessionID string, persist ImagePersister) 
 			image.Set("type", "image")
 			if source != "" {
 				image.Set("name", path.Base(strings.ReplaceAll(source, `\`, "/")))
+				// The gateway resolves an upload by this path for its original
+				// name and preview, then drops it with the persisted path before
+				// the row ships; plain normalization never carries it.
+				if persist != nil {
+					image.Set("sourcePath", source)
+				}
 			}
 			if strings.HasPrefix(data, "data:image/") {
 				image.Set("data", data)

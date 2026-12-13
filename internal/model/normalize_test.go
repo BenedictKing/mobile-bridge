@@ -223,3 +223,28 @@ func TestToolOutputTextReadsContentBlocks(t *testing.T) {
 		}
 	}
 }
+
+// The gateway lists an uploaded image under "Files mentioned" and also sends
+// it inline; the reference is the same file and must not become a second card.
+func TestSplitFileReferencesSkipsInlineImageSource(t *testing.T) {
+	content := normalizeFixture(t, `{"content":[
+		{"type":"input_text","text":"# Files mentioned by the user:\n- /up/a/internal/original.png\n- /up/b/internal/original.md"},
+		{"type":"input_text","text":"看图"},
+		{"type":"input_text","text":"<image name=[Image #1] path=\"/up/a/internal/original.png\">"},
+		{"type":"input_image","image_url":"data:image/png;base64,AAAA"},
+		{"type":"input_text","text":"</image>"}]}`).MustGet("content")
+	_, files := splitFileReferences(content)
+	if len(files) != 1 || obj(files[0]).MustGet("path") != "/up/b/internal/original.md" {
+		t.Fatalf("files=%v", files)
+	}
+	images := arr(normalizeUserImages(content, "", func(*jsoncompat.Object, string) {}))
+	for _, value := range images.Items {
+		if part := obj(value); part != nil && part.MustGet("type") == "image" {
+			if part.MustGet("sourcePath") != "/up/a/internal/original.png" {
+				t.Fatalf("image=%s", jsoncompat.EncodeCompact(part))
+			}
+			return
+		}
+	}
+	t.Fatal("inline image missing")
+}

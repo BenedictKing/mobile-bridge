@@ -123,11 +123,15 @@ const fileAttachmentCard=item=>{
   if(size){const meta=document.createElement('small');meta.textContent=size;info.append(meta);}
   card.append(info);return card;
 };
+// 已显示为缩略图的图片不再在「附件：」里重复列出。
+const previewImage=item=>(item?.type==='localImage'||item?.type==='image')&&!!(item.uploadId||item.desktopId);
 const attachmentSummary=row=>{
-  const rest=(row.attachments||[]).filter(item=>!fileAttachment(item));
+  const rest=(row.attachments||[]).filter(item=>!fileAttachment(item)&&!previewImage(item));
   return rest.length?timelineText('附件：')+rest.map(a=>a.name||a.type).join('、'):'';
 };
 const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
+// Agent 查看图片的记录：图片本身就是内容，没有正文时不提供空的展开。
+const imageViewRow=row=>row.role==='activity'&&/^(ImageView|imageView)$/.test(row.kind);
 const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
 const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
@@ -336,6 +340,7 @@ const rowLabel=(row,text=row.text)=>{
     const state=commandState(row);
     return timelineText('执行命令')+(state==='completed'||state==='failed'?'':'（'+commandStateText(state)+'）');
   }
+  if(imageViewRow(row))return timelineText(row.title||'图片预览');
   let label=row.title||row.kind;
   if(toolRow(row))label=toolLabel(row.title);
   if(row.kind==='plan'&&row.entries?.length){
@@ -730,7 +735,7 @@ class ChatTimeline {
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
-          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&!compaction&&!row.backgroundTask&&(!toolRow(row)||row.truncated||hasVisibleText(row.text)),
+          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&!compaction&&!row.backgroundTask&&(!(toolRow(row)||imageViewRow(row))||row.truncated||hasVisibleText(row.text)),
           node=document.createElement(collapsible?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
@@ -876,7 +881,7 @@ class ChatTimeline {
     if(row.attachments?.length){
       const attachments=document.createElement('div');attachments.className='timeline-attachments';
       for(const item of row.attachments){
-        if((item.type==='localImage'||item.type==='image')&&(item.uploadId||item.desktopId)){
+        if(previewImage(item)){
           const source=BridgeConnection.url(item.uploadId
             ?this.url('uploads/'+encodeURIComponent(item.uploadId)+'/preview')
             :this.url('desktop-images/'+encodeURIComponent(item.desktopId)));

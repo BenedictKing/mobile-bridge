@@ -1022,6 +1022,7 @@ const en={
   "任务在电脑运行 · 沿用桌面模型设置": "Runs on your computer · Uses your desktop model settings",
   "你": "You",
   "运行中补充": "Added while running",
+  "图片预览": "Image preview",
   "使用临时外网入口时需要": "Required for temporary external access",
   "使用网关自己的账号密码。": "Uses the gateway's own username and password.",
   "保存配置": "Save settings",

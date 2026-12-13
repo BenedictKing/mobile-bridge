@@ -269,7 +269,6 @@ main{background:var(--page);overflow:hidden}
 .activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:9em}
 .activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
 .activity:not([open])>.reasoning-body .code-copy{display:none}
-.activity[data-command][data-command-status=failed]>summary{color:var(--error)}
 .activity[data-command]>summary{overflow-wrap:anywhere}
 /* 运行中的 ! 命令卡（shell-command.js）：与工具调用同款，固定在消息流末尾。「停止」浮在
    标题行右侧，不占展开区域；交付说明另起一行，收起时也看得到。用户停下的命令不是失败。 */

@@ -98,8 +98,10 @@ func (s *Server) artifactFiles(threadID string, view *jsoncompat.Object, cwd str
 func (s *Server) annotateAttachments(threadID string, rows *jsoncompat.Array) {
 	paths := map[string]bool{}
 	eachImageAttachment(rows, func(attachment *jsoncompat.Object) {
-		if path, _ := attachment.MustGet("path").(string); path != "" {
-			paths[artifacts.Identity(path)] = true
+		for _, key := range []string{"path", "sourcePath"} {
+			if path, _ := attachment.MustGet(key).(string); path != "" {
+				paths[artifacts.Identity(path)] = true
+			}
 		}
 	})
 	var uploadsByPath map[string]*jsoncompat.Object
@@ -108,6 +110,13 @@ func (s *Server) annotateAttachments(threadID string, rows *jsoncompat.Array) {
 	}
 	eachImageAttachment(rows, func(attachment *jsoncompat.Object) {
 		path, _ := attachment.MustGet("path").(string)
+		source, _ := attachment.MustGet("sourcePath").(string)
+		attachment.Delete("sourcePath")
+		// An inline image whose source is a phone upload previews from the
+		// upload itself, under the name the person picked.
+		if source != "" && uploadsByPath[artifacts.Identity(source)] != nil {
+			path = source
+		}
 		if path == "" {
 			return
 		}

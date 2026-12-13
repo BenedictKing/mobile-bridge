@@ -1498,3 +1498,27 @@ test('messages added while a turn runs keep a source label inside the bubble',()
   assert.equal(steered.children[0].textContent,'运行中补充');
   timeline.dispose();
 });
+
+test('an image view without text is a static row, not an empty disclosure',()=>{
+  const{timeline}=setup();
+  const node=timeline.renderRow({key:'img',role:'activity',kind:'ImageView',title:'图片预览',text:'',version:'v1'},false);
+  assert.notEqual(node.tagName,'DETAILS');
+  assert.equal(node.children[0].tagName,'SPAN');
+  assert.equal(node.children[0].textContent,'图片预览');
+  const described=timeline.renderRow({key:'img2',role:'activity',kind:'ImageView',title:'图片预览',text:'说明',version:'v1'},false);
+  assert.equal(described.tagName,'DETAILS');
+  timeline.dispose();
+});
+
+test('images shown as thumbnails are not listed again in the attachment summary',()=>{
+  const{timeline}=setup();
+  globalThis.BridgeConnection={url:value=>value};
+  try{
+    const node=timeline.renderRow({key:'u-img',role:'user',text:'看图',version:'v1',attachments:[{type:'image',uploadId:'up-1',name:'截屏.png'},{type:'localImage',name:'未上传.png'}]},false);
+    const box=node.children.find(child=>child.className==='timeline-attachments');
+    assert.equal(box.children.at(-1).textContent,'附件：未上传.png');
+    const thumbOnly=timeline.renderRow({key:'u-img2',role:'user',text:'看图',version:'v1',attachments:[{type:'image',desktopId:'d1',name:'original.png'}]},false);
+    const thumbBox=thumbOnly.children.find(child=>child.className==='timeline-attachments');
+    assert.equal(thumbBox.children.some(child=>child.className==='muted'),false);
+  }finally{delete globalThis.BridgeConnection;timeline.dispose();}
+});

@@ -198,11 +198,16 @@ func splitFileReferences(content any) (any, []any) {
 		return content, nil
 	}
 	images := map[string]bool{}
-	for _, value := range list.Items {
+	for index, value := range list.Items {
 		if part := obj(value); part != nil {
 			if path, _ := part.MustGet("path").(string); path != "" {
 				images[path] = true
 			}
+		}
+		// Saved responses carry the image inline, wrapped in a tag that names
+		// its source path; that path is the same upload the reference lists.
+		if source, ok := CodexImageEnvelope(list.Items[index:]); ok && source != "" {
+			images[source] = true
 		}
 	}
 	kept := &jsoncompat.Array{}
