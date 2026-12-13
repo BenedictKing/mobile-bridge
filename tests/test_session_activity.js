@@ -89,6 +89,21 @@ test('terminal turn badges use the gateway unread state without browser storage'
   }
 });
 
+test('first activity poll after Codex release shows the unread completion',()=>{
+  const {SessionActivity}=require('../web/activity.js');
+  for(const turnStatus of ['completed','failed','interrupted']){
+    const activity=new SessionActivity();
+    const row={host:'local',id:'released',connected:false,status:'unknown',turnId:'turn-1',turnStatus,pending:true};
+    activity.update([row]);
+    const key=activity.id(row);
+    assert.equal(activity.indicator(key)?.kind,turnStatus==='completed'?'completed':'ended');
+    activity.update([{...row,pending:false}]);
+    assert.equal(activity.indicator(key),null);
+    activity.update([{...row,turnId:'turn-2'}],key);
+    assert.equal(activity.indicator(key),null,'visible disconnected completion is already viewed');
+  }
+});
+
 test('opening loaded history acknowledges the gateway before the list has polled',async()=>{
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('function visibleChat()'),end=source.indexOf('function renderActivity()',start);

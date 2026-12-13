@@ -112,6 +112,10 @@ func TestCLIIdleReleaseKeepsHistoryAndResumesOnlyForNewWrite(t *testing.T) {
 	if len(f.operations("thread/unsubscribe")) != 1 || !b.IsCLI("cli-thread") {
 		t.Fatal("release must unsubscribe without deleting the durable route")
 	}
+	activity := b.Activity([]string{"cli-thread"})[0]
+	if activity.MustGet("connected") != false || activity.MustGet("turnId") != "cli-turn" || activity.MustGet("turnStatus") != "completed" {
+		t.Fatalf("released writer lost terminal activity: %s", jsoncompat.EncodeCompact(activity))
+	}
 	for i := 0; i < 3; i++ {
 		if _, err := b.Watch("cli-thread", time.Second); err != nil {
 			t.Fatal(err)

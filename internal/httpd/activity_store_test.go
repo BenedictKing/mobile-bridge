@@ -80,3 +80,68 @@ func TestActivityStorePersistsTerminalUnreadState(t *testing.T) {
 		t.Fatalf("visible terminal turn should be read: %s", jsoncompat.EncodeCompact(newTurn))
 	}
 }
+
+func TestActivityStoreRecordsTerminalTurnAfterDisconnect(t *testing.T) {
+	for _, status := range []string{"completed", "failed", "interrupted"} {
+		t.Run(status, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "session-activity.json")
+			store, err := LoadActivity(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &Server{Activity: store}
+			row := activityRow("cli-thread", "turn-1", status)
+			row.Set("connected", false)
+			if err := server.observeActivity(activityRows(row), ""); err != nil {
+				t.Fatal(err)
+			}
+			if row.MustGet("pending") != true {
+				t.Fatalf("disconnected terminal turn was not recorded: %s", jsoncompat.EncodeCompact(row))
+			}
+			if err := server.markActivityRead("local", "cli-thread"); err != nil {
+				t.Fatal(err)
+			}
+			server.Activity, err = LoadActivity(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := server.observeActivity(activityRows(row), ""); err != nil {
+				t.Fatal(err)
+			}
+			if row.MustGet("pending") != false {
+				t.Fatal("read terminal turn became pending after restart")
+			}
+			row.Set("turnId", "turn-2")
+			if err := server.observeActivity(activityRows(row), "local|cli-thread"); err != nil {
+				t.Fatal(err)
+			}
+			if row.MustGet("pending") != false {
+				t.Fatal("visible disconnected terminal turn should be read")
+			}
+			row.Set("turnId", "turn-3")
+			if err := server.observeActivity(activityRows(row), ""); err != nil {
+				t.Fatal(err)
+			}
+			if row.MustGet("pending") != true {
+				t.Fatal("new disconnected terminal turn should be pending")
+			}
+		})
+	}
+}
+
+func TestActivityStoreDoesNotInferOfflineCompletion(t *testing.T) {
+	server := &Server{Activity: &activityStore{entries: map[string]*activityEntry{}}}
+	for _, row := range []*jsoncompat.Object{
+		activityRow("running", "turn-1", "inProgress"),
+		activityRow("unknown", "turn-1", ""),
+		activityRow("missing-turn", "", "completed"),
+	} {
+		row.Set("connected", false)
+		if err := server.observeActivity(activityRows(row), ""); err != nil {
+			t.Fatal(err)
+		}
+		if row.MustGet("pending") == true || len(server.Activity.entries) != 0 {
+			t.Fatalf("offline state inferred a terminal turn: %s", jsoncompat.EncodeCompact(row))
+		}
+	}
+}

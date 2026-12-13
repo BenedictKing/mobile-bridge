@@ -90,15 +90,14 @@ func (s *Server) observeActivity(rows *jsoncompat.Array, visible string) error {
 		id, _ := row.MustGet("id").(string)
 		key := activityKey(host, id)
 		entry := next[key]
-		connected, _ := row.MustGet("connected").(bool)
-		if connected {
-			status, _ := row.MustGet("turnStatus").(string)
-			if token := terminalActivityToken(row); token != "" {
-				if entry == nil || entry.Token != token {
-					entry = &activityEntry{Token: token, TurnStatus: status, Pending: key != visible}
-					next[key] = entry
-					changed = true
-				}
+		// A released writer retains its terminal snapshot. Record it even if
+		// the first activity poll arrives after the connection was released.
+		status, _ := row.MustGet("turnStatus").(string)
+		if token := terminalActivityToken(row); token != "" {
+			if entry == nil || entry.Token != token {
+				entry = &activityEntry{Token: token, TurnStatus: status, Pending: key != visible}
+				next[key] = entry
+				changed = true
 			}
 		}
 		if entry != nil {
