@@ -227,6 +227,7 @@ main{background:var(--page);overflow:hidden}
 .activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
 .activity.status-event{padding:5px 0;color:var(--muted)}
+.activity .tool-target{color:var(--muted);font-weight:400;overflow-wrap:anywhere}
 .activity.status-event>span{color:inherit;font-weight:400}
 .activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
 .tool-call-batch{display:block;margin:0 0 12px;padding-left:0;border-left:0;font-size:13px}

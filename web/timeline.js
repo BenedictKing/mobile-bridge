@@ -247,6 +247,52 @@ const toolLabel=title=>{
   return chars.join('')||timelineText('工具调用');
 };
 
+// 折叠态在工具名后附一个弱化的短目标（文件名、命令名或说明），不用展开也能扫读做了什么。
+// 只取能确认的信息，取不到就不显示；整条命令和长参数仍留在展开后的正文里。
+const TARGET_CHARS=32;
+const shortTarget=value=>{const chars=[...String(value||'').replace(/\s+/g,' ').trim()];return chars.length>TARGET_CHARS?chars.slice(0,TARGET_CHARS).join('')+'…':chars.join('');};
+const pathName=value=>{const text=String(value||'').trim();if(!/[\\/]/.test(text)||/\s/.test(text.replace(/\s+\(.*\)$/,'')))return '';const [path,range='']=text.split(/\s+(?=\()/);return path.replace(/[\\/]+$/,'').split(/[\\/]/).pop()+(range?' '+range:'');};
+// 命令只取程序名和子命令（git status、go test、npm run），跳过 shell 包装和前置的 cd。
+const commandTarget=line=>{
+  let command=String(line||'').split('\n')[0].trim().replace(/^(?:\/\S*\/)?(?:ba|z)?sh\s+-l?c\s+/,'').replace(/^(['"])([\s\S]*)\1$/,'$2');
+  command=command.replace(/^cd\s+\S+\s*(?:&&|;)\s*/,'').replace(/^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+/,'');
+  const words=command.split(/\s+/).filter(Boolean);if(!words.length)return '';
+  const program=words[0].split('/').pop();
+  return /^[a-z][\w:.-]*$/i.test(words[1]||'')?program+' '+words[1]:program;
+};
+const GENERIC_COMMAND_TITLES=/^(执行命令|bash|shell|terminal|run command|exec_command|command|命令)$/i;
+const argumentTarget=text=>{
+  let args;try{args=JSON.parse(String(text||'').split('\n\n')[0]);}catch{return '';}
+  if(!args||typeof args!=='object')return '';
+  for(const key of ['file_path','path','filePath','cmd','command','query','pattern','url','q']){
+    const value=args[key];if(typeof value!=='string'||!value.trim())continue;
+    if(key==='cmd'||key==='command')return commandTarget(value);
+    if(key==='url'){try{return new URL(value).hostname;}catch{return shortTarget(value);}}
+    return shortTarget(pathName(value)||value);
+  }
+  return '';
+};
+const toolTarget=(row,text=row.text)=>{
+  if(row.role!=='activity'||row.backgroundTask||row.kind==='webSearch'||subagentRow(row)||row.shellCommand)return '';
+  if(commandRow(row)){
+    const title=String(row.title||'').trim(),first=String(text||'').split('\n')[0].trim();
+    // Claude 等 Agent 自带一句操作说明，比命令本身更好懂；没有说明时退回命令名。
+    if(title&&!GENERIC_COMMAND_TITLES.test(title)&&title!==first&&!first.endsWith(title))return shortTarget(title);
+    return shortTarget(commandTarget(first));
+  }
+  if(!toolRow(row)||sleepRow(row))return '';
+  const label=String(row.title||'').trim(),name=toolLabel(row.title);
+  if(name!==label&&!label.startsWith(name+'…')){
+    const rest=label.slice(name.length).replace(/^\s*[:：]\s*/,'').replace(/^\s*[（(]([\s\S]*)[）)]\s*$/,'$1');
+    return shortTarget(pathName(rest)||rest);
+  }
+  // 「Read /path/to/file.png」这类工具名加路径的标题：名称照常加粗，目标只留文件名。
+  const spaced=label.match(/^([A-Za-z][\w.-]{0,23})\s+(\S[\s\S]*)$/);
+  if(spaced&&pathName(spaced[2]))return shortTarget(pathName(spaced[2]));
+  if(row.kind==='storedToolEvent')return argumentTarget(text);
+  return '';
+};
+
 const collabAgentToolLabel=row=>{
   const tool=String(row.title||'').trim();
   const labels={spawnAgent:'创建子 Agent',sendInput:'向子 Agent 补充指示',resumeAgent:'继续子 Agent',wait:'等待子 Agent',closeAgent:'关闭子 Agent',sendMessage:'向子 Agent 发送消息',followupTask:'向子 Agent 分派后续任务',interruptAgent:'中断子 Agent',listAgents:'查看子 Agent 列表'};
@@ -342,7 +388,7 @@ const rowLabel=(row,text=row.text)=>{
   }
   if(imageViewRow(row))return timelineText(row.title||'图片预览');
   let label=row.title||row.kind;
-  if(toolRow(row))label=toolLabel(row.title);
+  if(toolRow(row)){label=toolLabel(row.title);const spaced=label.match(/^([A-Za-z][\w.-]{0,23})\s+(\S[\s\S]*)$/);if(spaced&&pathName(spaced[2]))label=spaced[1];}
   if(row.kind==='plan'&&row.entries?.length){
     const done=row.entries.filter(entry=>entry.status==='completed').length;
     label+=' · '+done+'/'+row.entries.length+(done===row.entries.length?' ✓':'');
@@ -759,7 +805,11 @@ class ChatTimeline {
         status.className='subagent-status';status.textContent=subagentStatus(row);status.hidden=!status.textContent;
         status.classList.toggle('failed',row.status==='failed');
         heading.append(title,status);
-      }else heading.textContent=rowLabel(row);
+      }else{
+        heading.textContent=rowLabel(row);
+        const target=toolTarget(sourceRow);
+        if(target){const span=document.createElement('span');span.className='tool-target';span.textContent=target;heading.append(' ',span);}
+      }
       // 命令按结构化结果显示图标；失败即使缺退出码也保留。
       const commandResult=commandRow(row)?commandState(row):'',commandFailed=commandResult==='failed';
       if(activity&&!row.backgroundTask&&(typeof row.exitCode==='number'||commandFailed||commandResult==='completed')){

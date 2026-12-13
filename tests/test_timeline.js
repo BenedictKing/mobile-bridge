@@ -1522,3 +1522,28 @@ test('images shown as thumbnails are not listed again in the attachment summary'
     assert.equal(thumbBox.children.some(child=>child.className==='muted'),false);
   }finally{delete globalThis.BridgeConnection;timeline.dispose();}
 });
+
+test('collapsed tool rows name a short, muted target after the tool',()=>{
+  const{timeline}=setup();
+  const target=row=>{
+    const heading=timeline.renderRow({key:'k'+Math.random(),role:'activity',version:'v1',truncated:true,...row},false).children[0];
+    return [heading.children.find(child=>child.className==='tool-target')?.textContent||'',heading];
+  };
+  const cases=[
+    [{kind:'commandExecution',status:'completed',exitCode:0,title:'执行命令',text:"/bin/zsh -lc rg -n 'x|y' web\n\nout"},'rg'],
+    [{kind:'commandExecution',status:'completed',exitCode:0,text:'cd /work && git push origin main'},'git push'],
+    [{kind:'commandExecution',status:'completed',exitCode:0,text:'FOO=1 go test ./...'},'go test'],
+    [{kind:'toolCall',toolKind:'execute',status:'completed',title:'Open real gateway at phone width',text:"ego-browser nodejs <<'EOF'"},'Open real gateway at phone width'],
+    [{kind:'toolCall',title:'Read: internal/model/model.go',text:'source'},'model.go'],
+    [{kind:'storedToolEvent',title:'codegraph_explore',text:'{"query":"send flow reconcile","maxFiles":8}'},'send flow reconcile'],
+    [{kind:'storedToolEvent',title:'write_stdin',text:'{"session_id":3}'},''],
+    [{kind:'webSearch',title:'网页搜索',text:'query'},''],
+  ];
+  for(const [row,want] of cases)assert.equal(target(row)[0],want,JSON.stringify(row));
+  // 工具名加路径的标题：名称加粗，目标只留文件名（行号范围保留）。
+  assert.equal(target({kind:'toolCall',toolKind:'read',title:'Read /tmp/uxaudit/real/01-home.png',text:'/tmp/uxaudit/real/01-home.png'})[0],'01-home.png');
+  assert.equal(target({kind:'toolCall',toolKind:'read',title:'Read /work/web/app.js (1838 - 1867)',text:'/work/web/app.js'})[0],'app.js (1838 - 1867)');
+  // 长说明截断，完整命令仍在展开正文里。
+  assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(50),text:'ls'})[0],'x'.repeat(32)+'…');
+  timeline.dispose();
+});
