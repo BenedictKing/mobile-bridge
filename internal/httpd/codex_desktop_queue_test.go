@@ -3,6 +3,7 @@
 package httpd
 
 import (
+	"database/sql"
 	"net/http"
 	"os"
 	"os/exec"
@@ -97,5 +98,67 @@ func TestDesktopReconnectUsesExistingSharedDaemon(t *testing.T) {
 	if live.Code != http.StatusOK || state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"executionTransport": "sharedDaemon"`) ||
 		!strings.Contains(state.Body.String(), `"executionTarget": "desktop"`) || f.resumes.Load() != 1 || f.sends.Load() != 0 {
 		t.Fatalf("HTTP did not attach to the running desktop: %s / %s", live.Body.String(), state.Body.String())
+	}
+}
+
+func TestCLIConflictExplicitDesktopHandoffRetriesOriginalSubmission(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	f := newOrdinaryCLIFixture(t, false, false)
+	db, err := sql.Open("sqlite", filepath.Join(f.env.bridge.Home, "state_1.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadID := "6aaaaaaa-1111-4222-8333-444455556666"
+	_, err = db.Exec("UPDATE threads SET id = ? WHERE id = ?", threadID, f.env.threadID)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.threadID = threadID
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "native-submission")
+	f.env.bridge.Executable = filepath.Join(dir, "codex")
+	script := `import json,sys
+for line in sys.stdin:
+ m=json.loads(line)
+ if "id" not in m: continue
+ method=m["method"]; params=m["params"]; result={}
+ if method=="thread/queue/list": result={"data":[]}
+ if method=="thread/queue/add":
+  with open(` + jsonText(trace) + `,"a") as f: f.write(json.dumps(params,ensure_ascii=False)+"\n")
+  result={"queuedSubmission":{"id":"desktop-retry","clientUserMessageId":params["clientUserMessageId"]}}
+ print(json.dumps({"id":m["id"],"result":result}),flush=True)
+`
+	if err := os.WriteFile(f.env.bridge.Executable, []byte("#!"+python+"\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "open"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.env.bridge.RegisterCLI(f.env.threadID, f.cwd)
+	f.writerBusy.Store(true)
+	const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	base := "/api/sessions/" + f.env.threadID
+	if first := f.env.request("POST", base+"/send", `{"id":"`+id+`","text":"继续"}`); first.Code != http.StatusConflict {
+		t.Fatalf("expected the CLI writer conflict: %d %s", first.Code, first.Body.String())
+	}
+	if handoff := f.env.request("POST", base+"/execution", `{"target":"desktop"}`); handoff.Code != http.StatusOK {
+		t.Fatalf("explicit handoff failed: %d %s", handoff.Code, handoff.Body.String())
+	}
+	response := f.env.request("POST", base+"/queue", `{"id":"`+id+`","action":"send"}`)
+	entry := f.env.server.Queue.get(f.env.threadID, id)
+	if response.Code != http.StatusOK || entry.Status != SubAccepted || entry.DesktopQueueID != "desktop-retry" || f.env.bridge.IsCLI(f.env.threadID) || f.sends.Load() != 0 {
+		t.Fatalf("desktop retry failed or used the CLI writer: %d %s %+v", response.Code, response.Body.String(), entry)
+	}
+	if again := f.env.request("POST", base+"/queue", `{"id":"`+id+`","action":"send"}`); again.Code != http.StatusConflict {
+		t.Fatalf("accepted submission was retryable: %d %s", again.Code, again.Body.String())
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil || strings.Count(string(raw), "\n") != 1 || !strings.Contains(string(raw), id) || !strings.Contains(string(raw), f.env.threadID) || !strings.Contains(string(raw), "继续") {
+		t.Fatalf("original submission was changed or delivered twice: %s %v", raw, err)
 	}
 }

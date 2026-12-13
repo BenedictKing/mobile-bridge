@@ -14,6 +14,11 @@ import (
 
 var errNativeWriterBusy = errors.New("无法接入此聊天，其他 Codex 客户端仍保持写入连接。长时间未操作也可能保持占用，请在原客户端关闭此聊天后重试，或在聊天详情切换执行方。")
 
+// WriterConflict reports only a confirmed conflict on the current connection.
+func (b *Bridge) WriterConflict(id string) bool {
+	return b.ConnectionError(id) == errNativeWriterBusy.Error()
+}
+
 // Only explicitly selected threads use this runtime. Merely listing desktop
 // history never resumes a thread or starts a second execution owner.
 type cliRuntime struct {

@@ -12,6 +12,60 @@ const path='**/api/sessions/chat-web/';
 const text='再看一下附件';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l7sAAAAASUVORK5CYII=','base64');
 
+for(const [layout,scenario] of [['desktop','accepted'],['compact','accepted'],['compact','handoff failed'],['desktop','changed chat']]){
+  test(`${layout}: 写锁冲突恢复 ${scenario}`,{skip},async()=>{
+    const gateway=createGateway(),handle=gateway.handle,calls=[];
+    const row={id:'original-failed-id',status:'failed',text:'继续',workMode:'default',error:'原客户端仍保持写入连接'};
+    const meta={...gateway.sessions[0],agent:'codex',connected:false,status:'idle',executionTarget:'cli',executionOwner:'',
+      executionSwitchSupported:true,writerConflict:true,connectionError:'原客户端仍保持写入连接',capabilities:[],requests:[],submissions:[row]};
+    gateway.handle=(method,pathname,url)=>{
+      const result=handle(method,pathname,url);
+      if(pathname.startsWith('/api/sessions/chat-web/')&&(pathname.endsWith('/timeline')||pathname.endsWith('/changes')))result.body.meta=meta;
+      return result;
+    };
+    const app=await openApp(browser,{layout,hash:'#chat-web~local',gateway});
+    const {page,context}=app;
+    let finishHandoff;
+    try{
+      await context.route(path+'execution?*',async route=>{
+        calls.push({action:'execution',body:route.request().postDataJSON()});
+        if(scenario==='changed chat')await new Promise(resolve=>{finishHandoff=resolve;});
+        if(scenario==='handoff failed')return route.fulfill({status:409,json:{error:'交接失败，原会话保持不变'}});
+        Object.assign(meta,{executionTarget:'desktop',writerConflict:false,connectionError:''});
+        return route.fulfill({json:{executionTarget:'desktop',opened:true}});
+      });
+      await context.route('**/api/sessions/chat-web?*',route=>route.fulfill({json:meta}));
+      await context.route(path+'queue?*',route=>{
+        calls.push({action:'queue',body:route.request().postDataJSON()});meta.submissions=[];
+        return route.fulfill({json:{status:'accepted',id:row.id,desktopQueueId:'native-original'}});
+      });
+      await page.fill('#message','尚未发送的新草稿');
+      const recovery=page.locator('#queued').getByRole('button',{name:'交给桌面并重试',exact:true});
+      await recovery.click();
+      if(scenario==='changed chat'){
+        await page.waitForFunction(()=>document.querySelector('#execution-switch').disabled);
+        await page.locator('#sessions .session[data-id="chat-ops"]').click();
+        finishHandoff();
+        await page.waitForTimeout(150);
+        assert.equal(calls.some(call=>call.action==='queue'),false);
+      }else if(scenario==='handoff failed'){
+        await page.waitForFunction(()=>document.getElementById('toast').textContent.includes('交接失败'));
+        assert.equal(await recovery.isEnabled(),true);
+        assert.equal(await page.inputValue('#message'),'尚未发送的新草稿');
+        assert.equal(calls.some(call=>call.action==='queue'),false);
+      }else{
+        await page.waitForFunction(()=>document.getElementById('toast').textContent==='已提交到桌面队列');
+        assert.equal(calls.length,2);
+        assert.deepEqual(calls[0],{action:'execution',body:{target:'desktop'}});
+        assert.deepEqual(calls[1],{action:'queue',body:{id:row.id,action:'send'}});
+        assert.equal(await page.inputValue('#message'),'尚未发送的新草稿');
+        assert.equal(await recovery.count(),0);
+      }
+      assert.deepEqual(app.errors,[]);
+    }finally{finishHandoff?.();await context.close();}
+  });
+}
+
 let browser;
 test.before(async()=>{if(!skip)browser=await launch();});
 test.after(async()=>{await browser?.close();});

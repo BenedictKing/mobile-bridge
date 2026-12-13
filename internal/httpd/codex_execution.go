@@ -53,6 +53,7 @@ func (s *Server) annotateCodexExecution(id string, view *jsoncompat.Object, roll
 	view.Set("executionSwitchSupported", codex.CLISupported() && !team && !archived)
 	owner := ""
 	if s.Codex != nil {
+		view.Set("writerConflict", s.Codex.WriterConflict(id))
 		owner = s.Codex.ExecutionOwner(id)
 		if s.Codex.DesktopDaemonAttached(id) {
 			view.Set("executionTransport", "sharedDaemon")

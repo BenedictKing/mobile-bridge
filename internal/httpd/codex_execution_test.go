@@ -182,7 +182,7 @@ func TestCLIConnectionFailureReachesSavedHistoryAndTimeline(t *testing.T) {
 	for range 2 {
 		for _, suffix := range []string{"", "/timeline"} {
 			view := f.env.request("GET", base+suffix, "")
-			if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), `"connectionError": "无法接入此聊天`) {
+			if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), `"connectionError": "无法接入此聊天`) || !strings.Contains(view.Body.String(), `"writerConflict": true`) {
 				t.Fatalf("saved history lost the connection failure: %s %d %s", suffix, view.Code, view.Body.String())
 			}
 		}
@@ -200,6 +200,31 @@ func TestCLIConnectionFailureReachesSavedHistoryAndTimeline(t *testing.T) {
 	view := f.env.request("GET", base+"/timeline", "")
 	if view.Code != http.StatusOK || strings.Contains(view.Body.String(), "其他 Codex 客户端仍保持写入连接") || f.sends.Load() != 0 {
 		t.Fatalf("reconnect retained the conflict or replayed a message: %d %s", view.Code, view.Body.String())
+	}
+}
+
+func TestCLIQueueRetryPersistsCurrentConnectionFailure(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	f.env.bridge.RegisterCLI(f.env.threadID, f.cwd)
+	const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	queue := f.env.server.Queue
+	if _, _, err := queue.enqueue(f.env.threadID, id, "继续", "send", "default", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.mutate(f.env.threadID, id, func(entry *submissionEntry) {
+		entry.Status, entry.Error = SubFailed, "上次发送的旧错误"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.writerBusy.Store(true)
+	response := f.env.request("POST", "/api/sessions/"+f.env.threadID+"/queue", `{"id":"`+id+`","action":"send"}`)
+	entry := queue.get(f.env.threadID, id)
+	if response.Code != http.StatusConflict || entry.Status != SubFailed || !strings.Contains(entry.Error, "其他 Codex 客户端仍保持写入连接") || f.sends.Load() != 0 {
+		t.Fatalf("retry lost the actual error or dispatched: %d %s %+v", response.Code, response.Body.String(), entry)
+	}
+	reloaded := mustLoadSubmissions(t, queue.path).get(f.env.threadID, id)
+	if reloaded.Error != entry.Error || reloaded.ID != id || f.resumes.Load() != 4 {
+		t.Fatal("retry failed to persist its new error, changed identity or repeated connection attempts")
 	}
 }
 

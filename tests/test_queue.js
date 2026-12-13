@@ -10,7 +10,7 @@ function queueHelpers(){
   const start=source.indexOf('let queueOrderSync=null;');
   const end=source.indexOf('// waiting_input 任务卡',start);
   assert.ok(start>=0&&end>start,'queue helpers not found');
-  const context={window:{BridgePendingCommands:new PendingCommands(new MemoryStorage())},chatKey:(id,host)=>host+'|'+id,currentTeam:null};
+  const context={window:{BridgePendingCommands:new PendingCommands(new MemoryStorage())},chatKey:(id,host)=>host+'|'+id,currentTeam:null,switchingExecution:false};
   vm.runInNewContext(source.slice(start,end)+'\nthis.unique=uniqueQueueRows;this.move=moveQueueRows;this.render=renderQueue;this.applyPending=applyPendingQueueOrder;this.pendingOrder=()=>queueOrderSync;',context);
   return{uniqueQueueRows:context.unique,moveQueueRows:context.move,renderQueue:context.render,context};
 }
@@ -175,4 +175,22 @@ test('queued messages keep the immediate-send gateway action',async()=>{
   assert.equal(calls[0].path,'/queue');
   assert.equal(calls[0].body.id,'queued-1');
   assert.equal(calls[0].body.action,'send');
+});
+
+test('desktop recovery is limited to failed ordinary messages with a confirmed CLI conflict',()=>{
+  const {context,renderQueue}=queueHelpers();
+  const queued={children:[],append(node){this.children.push(node);},replaceChildren(){this.children=[];}};
+  const element=(tag,className,text)=>({tagName:tag.toUpperCase(),className,textContent:text||'',dataset:{},children:[],setAttribute(){},append(...nodes){this.children.push(...nodes);}});
+  const state={agent:'codex',executionTarget:'cli',executionSwitchSupported:true,writerConflict:true,submissions:[]};
+  Object.assign(context,{$:()=>queued,el:element,t:value=>value,currentId:'thread',currentHost:'local',state,
+    renderQueueAttachments:()=>null,bindQueueDrag(){},sessionUrl:()=>'',toast(){},openQueueEditor(){},ignoreSubmission(){}});
+  const row={id:'failed',status:'failed',workMode:'default',text:'继续'};
+  for(const patch of [{},{row:{status:'unknown'}},{row:{status:'queued'}},{row:{workMode:'plan'}},{state:{writerConflict:false}},
+    {state:{executionSwitchSupported:false}},{state:{executionTarget:'desktop'}},{host:'ssh'},{team:{id:'team'}}]){
+    context.state={...state,...patch.state};context.currentHost=patch.host||'local';context.currentTeam=patch.team||null;
+    renderQueue([{...row,...patch.row}]);
+    const actions=queued.children[0].children.find(node=>node.className==='queue-actions');
+    const recovery=actions?.children.some(node=>node.textContent==='交给桌面并重试')||false;
+    assert.equal(recovery,Object.keys(patch).length===0,JSON.stringify(patch));
+  }
 });

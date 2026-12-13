@@ -326,6 +326,9 @@ func (q *submissions) meta(threadID string) *jsoncompat.Array {
 		row.Set("id", entry.ID)
 		row.Set("text", entry.Text)
 		row.Set("status", entry.Status)
+		if entry.WorkMode != "" {
+			row.Set("workMode", entry.WorkMode)
+		}
 		row.Set("editable", true)
 		if entry.Status == SubQueued && entry.waitForCompletion() {
 			row.Set("waitForCompletion", true)
@@ -792,16 +795,16 @@ func (s *Server) resolveSubmissionThread(threadID string) acpResolution {
 	return s.resolveACP(threadID)
 }
 
-// threadConnected reports whether a dispatch could reach the agent now.
-func (s *Server) threadConnected(threadID string, resolution acpResolution) bool {
+// connectSubmissionThread resolves the selected writer before dispatch.
+func (s *Server) connectSubmissionThread(threadID string, resolution acpResolution) error {
 	if resolution.manager != nil {
-		return true // resolved ownership implies an openable session
+		return nil // resolved ownership implies an openable session
 	}
 	if s.Codex == nil {
-		return false
+		return errors.New("会话尚未连接，请重新打开")
 	}
 	_, err := s.codexInputRoute(threadID)
-	return err == nil
+	return err
 }
 
 func (q *submissions) dispatchHead(threadID string) *submissionEntry {
@@ -844,7 +847,7 @@ func (s *Server) dispatchQueuedThread(threadID, kind string, session *acpruntime
 	if kind != "" && session != nil {
 		resolution = acpResolution{kind: kind, manager: resolution.manager, session: session}
 	}
-	if !s.threadConnected(threadID, resolution) {
+	if err := s.connectSubmissionThread(threadID, resolution); err != nil {
 		return
 	}
 	if s.threadActive(threadID, resolution) {
@@ -1524,12 +1527,14 @@ func (h *handler) queueSendNow(threadID, submissionID string) {
 		h.fail(http.StatusNotFound, errorBody(resolution.err.Error()))
 		return
 	}
-	if !h.server.threadConnected(threadID, resolution) {
-		message := "会话尚未连接，请重新打开"
-		if resolution.manager == nil && h.server.Codex != nil {
-			if session, watchErr := h.server.Codex.Watch(threadID, 1500*time.Millisecond); watchErr == nil && session != nil {
-				message = h.server.Codex.ErrorOr(session, message)
-			}
+	if err := h.server.connectSubmissionThread(threadID, resolution); err != nil {
+		message := err.Error()
+		if _, saveErr := h.server.Queue.mutateEditable(threadID, submissionID, func(current *submissionEntry) error {
+			current.Error = truncateSubText(message, 500)
+			return nil
+		}); saveErr != nil {
+			h.fail(http.StatusInternalServerError, errorBody(saveErr.Error()))
+			return
 		}
 		h.fail(http.StatusConflict, errorBody(message))
 		return

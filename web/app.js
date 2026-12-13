@@ -1831,7 +1831,7 @@ function renderQueue(rows){
     }
     const reply=row.text.startsWith('<send_user_message_question_reply>');
     const failed=row.status==='failed';
-    const title=el('strong','',failed?t('发送失败：')+(row.error||row.lastQueueError||t('Agent 拒绝了这条消息')):row.status==='queued'?t(row.waitForCompletion?'等待当前任务完成':'等待派发'):row.status==='outbox'?t('连上后自动发送'):row.expired?t('断开太久，未自动发送，请检查聊天记录后重试'):t('发送结果待确认'));
+    const title=el('strong','',failed?t('发送失败：')+t(row.error||row.lastQueueError||'Agent 拒绝了这条消息'):row.status==='queued'?t(row.waitForCompletion?'等待当前任务完成':'等待派发'):row.status==='outbox'?t('连上后自动发送'):row.expired?t('断开太久，未自动发送，请检查聊天记录后重试'):t('发送结果待确认'));
     if(row.status==='queued'){
       card.dataset.queueId=row.id;
       const handle=el('button','queue-drag-handle','↕');handle.type='button';handle.title=t('拖拽排序（也可用上下方向键）');handle.setAttribute('aria-label',t('拖拽排序'));
@@ -1857,7 +1857,9 @@ function renderQueue(rows){
       const sendLabel=failed?t('重试发送'):t('立即发送');
       const actions=el('div','queue-actions');
       const sendNow=el('button','plain',sendLabel);
+      sendNow.disabled=switchingExecution;
       sendNow.onclick=async()=>{
+        if(switchingExecution)return;
         sendNow.disabled=true;
         startLocalSend(target,host,row);
         try{
@@ -1868,10 +1870,27 @@ function renderQueue(rows){
             if(result.status==='unknown')state.submissions.push({...row,status:'unknown'});
             renderQueue(state.submissions);
           }
-          toast(result.status==='unknown'?t('发送结果待确认'):failed?t('已重试发送'):t('已立即发送'));
+          toast(result.status==='unknown'?t('发送结果待确认'):result.desktopQueueId?t('已提交到桌面队列'):failed?t('已重试发送'):t('已立即发送'));
         }catch(e){finishLocalSend(target,host,row.id);if(currentId===target&&currentHost===host&&state)renderQueue(state.submissions||[]);sendNow.disabled=false;toast(e.message);}
       };
       actions.append(sendNow);
+      if(failed&&state?.writerConflict&&state.executionTarget==='cli'&&state.executionSwitchSupported&&host==='local'&&!currentTeam&&!row.internalTask&&(!row.workMode||row.workMode==='default')){
+        const desktopRetry=el('button','plain',t('交给桌面并重试'));
+        desktopRetry.disabled=switchingExecution;
+        desktopRetry.onclick=async()=>{
+          if(switchingExecution)return;
+          desktopRetry.disabled=true;sendNow.disabled=true;
+          try{
+            const changed=await switchExecution('desktop');
+            if(currentId!==target||currentHost!==host)return;
+            if(changed)await sendNow.onclick();
+            else toast($('execution-error').textContent||t('执行方未切换，消息未重试'));
+          }finally{
+            if(currentId===target&&currentHost===host&&state)renderQueue(state.submissions||[]);
+          }
+        };
+        actions.append(desktopRetry);
+      }
       if(row.editable!==false){
         const edit=el('button','plain',t('修改'));
         edit.onclick=()=>openQueueEditor(row,target,host);
@@ -2321,6 +2340,7 @@ async function switchExecution(target){
     if(target==='terminal')toast(t('请在电脑终端执行聊天详情中的命令'));
     else if(view.executionOwner===target)toast(t(target==='cli'?'已交给网关执行，失败消息可另行重试':'已交给桌面，请在 App 中继续'));
     else toast(t(result.executionTarget==='desktop'?'已请求桌面打开，等待接入实时控制':'执行方已更新，尚未连接'));
+    return view.executionTarget===target;
   }catch(error){
     if(currentId===id&&currentHost===host){
       $('execution-error').textContent=t(error.message);
@@ -2329,6 +2349,7 @@ async function switchExecution(target){
         if(currentId===id&&currentHost===host)renderState(view);
       }catch{}
     }else toast(error.message);
+    return false;
   }finally{
     switchingExecution=false;
     if(state)renderExecutionState(state);
