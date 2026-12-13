@@ -478,6 +478,8 @@ function chatProjectLabel(view){
   const host=view.host||currentHost;
   return base+' · '+(host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'));
 }
+// 标题栏副标题统一为“项目 · 主机 · Agent”；Codex 的执行方只在聊天详情里显示，不挤占标题栏。
+function chatContextLabel(view){const tag=BridgeI18n.agentTag(view.agent);return chatProjectLabel(view)+(tag?' · '+tag:'');}
 // 置顶项目存在 localStorage（按 host+cwd 识别，上限 20 个），渲染时排在最前并带 ★。
 function newChatPins(){try{const pins=JSON.parse(localStorage.getItem('new-chat-pins')||'[]');return Array.isArray(pins)?pins:[];}catch{return[];}}
 function saveNewChatPins(pins){localStorage.setItem('new-chat-pins',JSON.stringify(pins.slice(0,20)));}
@@ -1488,7 +1490,7 @@ function idleConnectsOnSend(view,{desktopQueue=false,terminal=false}={}){return 
 function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
   if($('model-dialog').open&&modelTarget===chatKey()){fastModeControl.sync(view);syncModelSave();}
   acknowledgeVisibleActivity();
-  $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatProjectLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
+  $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatContextLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
 const desktopQueue=view.desktopQueueAvailable&&desktopRuntime&&view.host==='local'&&!readOnly&&!view.connected;
 const terminal=view.executionTarget==='terminal'&&!readOnly;
 $('open-desktop-chat').hidden=!desktopQueue;
@@ -2374,7 +2376,6 @@ function renderExecutionState(view){
   const codex=view.agent==='codex',target=view.executionTarget||view.executionOwner||'desktop';
   const label=t(target==='terminal'?'终端 Codex CLI':target==='cli'?'网关 Codex CLI':'桌面 Codex App');
   if(codex&&!view.loadingHistory){
-    $('chat-context').textContent=chatProjectLabel(view)+' · '+label;
     const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':view.connectionError?'连接失败':'未连接';
     $('execution-status').textContent=t('执行方：')+label+' · '+t(connection);
   }

@@ -61,11 +61,24 @@ test('terminal Codex CLI keeps its label and hands off to the gateway',async()=>
   const {context,nodes,calls}=fixture();
   context.state.executionTarget='terminal';
   context.renderExecutionState(context.state);
-  assert.equal(nodes.get('chat-context').textContent,'Project · 终端 Codex CLI');
+  // 标题栏副标题由 renderState 统一写“项目 · 主机 · Agent”，执行方只放在聊天详情。
+  assert.equal(nodes.has('chat-context'),false);
   assert.match(nodes.get('execution-status').textContent,/终端 Codex CLI.*未连接/);
   assert.equal(nodes.get('execution-switch').textContent,'交给网关执行');
   await nodes.get('execution-switch').onclick();
   assert.equal(calls[0].payload.target,'cli');
+});
+
+test('chat header context names project, host and agent for every agent',()=>{
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function chatProjectLabel('),end=source.indexOf('\n',source.indexOf('function chatContextLabel(',start))+1;
+  const labels={codex:'Codex',claude:'Claude',zcode:'ZCode'};
+  const context={listRows:[],currentId:'c1',currentHost:'local',t:value=>value,BridgeI18n:{agentTag:kind=>labels[kind]||''}};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+  assert.equal(context.chatContextLabel({agent:'codex',host:'local',cwd:'/w/feed-docs',executionTarget:'cli'}),'feed-docs · 此电脑 · Codex');
+  assert.equal(context.chatContextLabel({agent:'claude',host:'local',cwd:'/w/mobile-bridge'}),'mobile-bridge · 此电脑 · Claude');
+  assert.equal(context.chatContextLabel({agent:'zcode',host:'ssh',hostLabel:'la1',projectName:'ccx'}),'ccx · la1 · ZCode');
+  assert.equal(context.chatContextLabel({host:'local',cwd:'/w/x'}),'x · 此电脑');
 });
 
 test('handoff sends only the execution operation and preserves the message draft',async()=>{
