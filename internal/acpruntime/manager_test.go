@@ -976,7 +976,7 @@ for line in sys.stdin:
 	session.mu.Lock()
 	session.View.BeginTurn("检查问题")
 	session.mu.Unlock()
-	injected, err := session.Steer("mcode/session/steer", "继续补充")
+	injected, err := session.Steer("mcode/session/steer", "继续补充", nil)
 	if err != nil || !injected {
 		t.Fatalf("mcode steer injected=%v err=%v", injected, err)
 	}

@@ -1033,7 +1033,17 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 				h.fail(http.StatusBadRequest, errorBody("当前 Agent 不支持补充任务，请使用排队发送"))
 				return true
 			}
-			injected, steerErr := session.Steer(manager.SteerMethod, text)
+			if len(attachmentFiles) > 0 && !acpruntime.SteerSupportsAttachments(manager.SteerMethod) {
+				h.fail(http.StatusBadRequest, errorBody("当前 Agent 的补充任务不支持附件，请使用排队发送"))
+				return true
+			}
+			var steerExtra []*jsoncompat.Object
+			for _, value := range blocks.Items {
+				if block, ok := value.(*jsoncompat.Object); ok {
+					steerExtra = append(steerExtra, block)
+				}
+			}
+			injected, steerErr := session.Steer(manager.SteerMethod, text, steerExtra, attachmentFiles...)
 			if steerErr != nil {
 				// Request errors also cover lost acknowledgments after a write.
 				// Leave the durable claim unknown; never turn it into a prompt.

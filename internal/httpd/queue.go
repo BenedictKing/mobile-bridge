@@ -633,6 +633,35 @@ func (s *Server) dispatchSubmission(threadID string, resolution acpResolution, e
 	return outcome, message, submissionReceipt{}
 }
 
+// acpAttachmentInputs resolves queued upload ids into the file specs shown on
+// the user row and the content blocks the agent receives.
+func (s *Server) acpAttachmentInputs(threadID string, session *acpruntime.Session, ids []string) ([]acpadapter.FileSpec, []*jsoncompat.Object, error) {
+	files := []acpadapter.FileSpec{}
+	for _, id := range ids {
+		file, err := s.Uploads.Get(threadID, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		path, _ := file.MustGet("localPath").(string)
+		name, _ := file.MustGet("name").(string)
+		image, _ := file.MustGet("image").(string)
+		files = append(files, acpadapter.FileSpec{Name: name, Path: path, Image: image != ""})
+	}
+	var extra []*jsoncompat.Object
+	if len(files) > 0 {
+		blocks, err := acpadapter.AttachmentBlocks(session.Process.Capabilities, files)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, value := range blocks.Items {
+			if block, ok := value.(*jsoncompat.Object); ok {
+				extra = append(extra, block)
+			}
+		}
+	}
+	return files, extra, nil
+}
+
 func promptNotSubmitted(err error) bool {
 	var acpErr *acp.Error
 	return errors.As(err, &acpErr) && acpErr.Kind == acp.KindUnavailable
@@ -684,28 +713,9 @@ func (s *Server) dispatchACPSubmission(threadID string, resolution acpResolution
 		}
 		text = "/" + name + " " + text
 	}
-	files := []acpadapter.FileSpec{}
-	for _, id := range entry.Attachments {
-		file, getErr := s.Uploads.Get(threadID, id)
-		if getErr != nil {
-			return outcomeFailed, getErr.Error(), ""
-		}
-		path, _ := file.MustGet("localPath").(string)
-		name, _ := file.MustGet("name").(string)
-		image, _ := file.MustGet("image").(string)
-		files = append(files, acpadapter.FileSpec{Name: name, Path: path, Image: image != ""})
-	}
-	var extra []*jsoncompat.Object
-	if len(files) > 0 {
-		blocks, blockErr := acpadapter.AttachmentBlocks(session.Process.Capabilities, files)
-		if blockErr != nil {
-			return outcomeFailed, blockErr.Error(), ""
-		}
-		for _, value := range blocks.Items {
-			if block, ok := value.(*jsoncompat.Object); ok {
-				extra = append(extra, block)
-			}
-		}
+	files, extra, attachErr := s.acpAttachmentInputs(threadID, session, entry.Attachments)
+	if attachErr != nil {
+		return outcomeFailed, attachErr.Error(), ""
 	}
 	if entry.WorkMode == "plan" || entry.WorkMode == "default" {
 		if modeErr := session.ApplyWorkMode(entry.WorkMode, manager.ModeMap); modeErr != nil {
@@ -889,11 +899,22 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 	}
 	var view *jsoncompat.Object
 	var files []codex.AttachmentInput
+	var acpFiles []acpadapter.FileSpec
+	var acpExtra []*jsoncompat.Object
 	native := false
 	if resolution.manager != nil {
 		session := resolution.session
-		if resolution.manager.SteerMethod == "" || session == nil || session.ReadOnly() || len(first.Attachments) > 0 {
+		if resolution.manager.SteerMethod == "" || session == nil || session.ReadOnly() ||
+			(len(first.Attachments) > 0 && !acpruntime.SteerSupportsAttachments(resolution.manager.SteerMethod)) {
 			return
+		}
+		// Attachments ride the steering RPC as the same content blocks a
+		// prompt carries, so a queued screenshot no longer waits for the turn
+		// to end (and no longer holds back the plain messages behind it).
+		var err error
+		acpFiles, acpExtra, err = s.acpAttachmentInputs(threadID, session, first.Attachments)
+		if err != nil {
+			return // Normal dispatch reports the attachment error.
 		}
 		view = session.Snapshot()
 	} else {
@@ -940,7 +961,7 @@ func (s *Server) autoSteerQueued(threadID string, resolution acpResolution, firs
 	injected := true
 	receipt := submissionReceipt{}
 	if resolution.manager != nil {
-		injected, steerErr = resolution.session.Steer(resolution.manager.SteerMethod, entry.Text)
+		injected, steerErr = resolution.session.Steer(resolution.manager.SteerMethod, entry.Text, acpExtra, acpFiles...)
 	} else {
 		var result *jsoncompat.Object
 		result, steerErr = s.Codex.SteerQueued(threadID, turnID, entry.ID, entry.Text, files)

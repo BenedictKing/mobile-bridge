@@ -1316,7 +1316,8 @@ func (s *Session) promptTurnIfCurrent(expectedTurn string, generation uint64, te
 	return s.promptTurn(expectedTurn, &generation, text, nil, idleTimeout, budget, nil)
 }
 
-func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, text string, extra []*jsoncompat.Object, idleTimeout time.Duration, budget promptBudget, receipt *string, files ...acpadapter.FileSpec) error {
+// fileAttachments turns uploaded files into the user row's attachment list.
+func fileAttachments(files []acpadapter.FileSpec) []*jsoncompat.Object {
 	attachments := make([]*jsoncompat.Object, 0, len(files))
 	for _, file := range files {
 		attachment := jsoncompat.NewObject()
@@ -1328,6 +1329,11 @@ func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, te
 		attachment.Set("name", file.Name)
 		attachments = append(attachments, attachment)
 	}
+	return attachments
+}
+
+func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, text string, extra []*jsoncompat.Object, idleTimeout time.Duration, budget promptBudget, receipt *string, files ...acpadapter.FileSpec) error {
+	attachments := fileAttachments(files)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1668,10 +1674,21 @@ func (s *Session) flushResponders() {
 // injection: the text may or may not have reached the running turn.
 var ErrSteerUnconfirmed = errors.New("Agent 未确认补充结果，请在聊天中核实")
 
+// SteerSupportsAttachments reports whether the steering RPC takes content
+// blocks (the ACP steering protocol hands them to the same prompt converter
+// as session/prompt); mcode's steer only carries text.
+func SteerSupportsAttachments(method string) bool {
+	return method != "" && method != "mcode/session/steer"
+}
+
 // Steer injects a supplementary prompt into the running turn through the
 // agent's steering RPC. A normal prompt is safe only when the agent explicitly
-// requests one instead of injecting into the current turn.
-func (s *Session) Steer(method, text string) (injected bool, err error) {
+// requests one instead of injecting into the current turn. extra carries the
+// attachment content blocks; files describe them on the steered user row.
+func (s *Session) Steer(method, text string, extra []*jsoncompat.Object, files ...acpadapter.FileSpec) (injected bool, err error) {
+	if (len(extra) > 0 || len(files) > 0) && !SteerSupportsAttachments(method) {
+		return false, errors.New("当前 Agent 的补充任务不支持附件")
+	}
 	s.mu.Lock()
 	if s.closed || (s.Process != nil && !s.active) {
 		s.mu.Unlock()
@@ -1690,7 +1707,13 @@ func (s *Session) Steer(method, text string) (injected bool, err error) {
 	if method == "mcode/session/steer" {
 		params.Set("text", text)
 	} else {
-		params.Set("prompt", &jsoncompat.Array{Items: []any{block}})
+		items := []any{block}
+		for _, extraBlock := range extra {
+			if extraBlock != nil {
+				items = append(items, extraBlock)
+			}
+		}
+		params.Set("prompt", &jsoncompat.Array{Items: items})
 		meta := jsoncompat.NewObject()
 		steering := jsoncompat.NewObject()
 		steering.Set("idleBehavior", "promptRequired")
@@ -1717,7 +1740,7 @@ func (s *Session) Steer(method, text string) (injected bool, err error) {
 	// transcript is not folded in, so the injected message needs its own row
 	// now; the post-turn transcript fold places it the same way.
 	s.mu.Lock()
-	if !s.closed && s.View.SteerUser(text) {
+	if !s.closed && s.View.SteerUser(text, fileAttachments(files)...) {
 		s.signalLocked()
 	}
 	s.mu.Unlock()

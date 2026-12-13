@@ -1,7 +1,10 @@
 package httpd
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +16,9 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/acp"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
+	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/uploads"
+	"github.com/google/uuid"
 )
 
 // steerAgent keeps a "hold" turn open until <dir>/release exists and answers
@@ -46,7 +52,7 @@ def text_of(blocks):
 for line in sys.stdin:
  m=json.loads(line); method=m.get("method"); ident=m.get("id"); params=m.get("params") or {}
  if method == "initialize":
-  result(ident,{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"fake"},"authMethods":[]})
+  result(ident,{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":True}},"agentInfo":{"name":"fake"},"authMethods":[]})
  elif method == "session/list": result(ident,{"sessions":[]})
  elif method == "session/new": result(ident,{"sessionId":"km-queue","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]},"configOptions":[]})
  elif method == "session/cancel": continue
@@ -60,6 +66,7 @@ for line in sys.stdin:
  elif method == "_session/steering":
   text=text_of(params.get("prompt"))
   record("steers.txt", text)
+  record("steer-blocks.txt", ",".join(b.get("type","") for b in params.get("prompt") or [] if isinstance(b,dict)))
   if text.startswith("reject"):
    respond({"jsonrpc":"2.0","id":ident,"error":{"code":-32602,"message":"steering refused"}})
   elif ACTIVE[0]: result(ident,{"outcome":"injected"})
@@ -167,6 +174,63 @@ func TestQueuedMessageAutoSteersRunningTurn(t *testing.T) {
 		t.Fatalf("work-mode switch was steered: %q", steers)
 	}
 	settleSteerSession(t, server, manager, agentDir)
+}
+
+// A queued screenshot rides the steering RPC as an image block instead of
+// waiting for the turn to end, so the plain message behind it is not held back
+// either; both show up in the running turn as steered user rows.
+func TestQueuedAttachmentAutoSteersRunningTurn(t *testing.T) {
+	agentDir := t.TempDir()
+	server, manager, request := startSteerSession(t, agentDir)
+	const shotID, textID = "a5aaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a6aaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	var shot bytes.Buffer
+	if err := pngEncode(&shot); err != nil {
+		t.Fatal(err)
+	}
+	server.Uploads = uploads.New(t.TempDir())
+	upload := uuid.NewString()
+	if _, err := server.Uploads.Put("km-queue", upload, "截屏.png", shot.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if queued := request(http.MethodPost, "/api/sessions/km-queue/send",
+		`{"text":"看这张图","mode":"queue","id":"`+shotID+`","attachments":[{"id":"`+upload+`"}]}`); queued.Code != http.StatusOK {
+		t.Fatalf("queue status=%d body=%s", queued.Code, queued.Body.String())
+	}
+	queueText(t, request, textID, "再补一句", "")
+	server.dispatchQueuedThread("km-queue", "", nil)
+	server.dispatchQueuedThread("km-queue", "", nil)
+	if steers := recordedFile(agentDir, "steers.txt"); steers != "看这张图\n再补一句\n" {
+		t.Fatalf("steers=%q", steers)
+	}
+	if blocks := recordedFile(agentDir, "steer-blocks.txt"); blocks != "text,image\ntext\n" {
+		t.Fatalf("steer blocks=%q", blocks)
+	}
+	for _, id := range []string{shotID, textID} {
+		if entry := server.Queue.get("km-queue", id); entry == nil || entry.Status != SubAccepted {
+			t.Fatalf("entry %s=%+v", id, entry)
+		}
+	}
+	turns := manager.Get("km-queue").Snapshot().MustGet("turns").(*jsoncompat.Array).Items
+	items := turns[len(turns)-1].(*jsoncompat.Object).MustGet("messages").(*jsoncompat.Array).Items
+	var steered []string
+	for _, value := range items {
+		message := value.(*jsoncompat.Object)
+		if message.MustGet("steered") == true {
+			text, _ := message.MustGet("text").(string)
+			if list, _ := message.MustGet("attachments").(*jsoncompat.Array); list != nil {
+				text += "+" + list.Items[0].(*jsoncompat.Object).MustGet("name").(string)
+			}
+			steered = append(steered, text)
+		}
+	}
+	if got := strings.Join(steered, "|"); got != "看这张图+截屏.png|再补一句" {
+		t.Fatalf("steered rows=%q", got)
+	}
+	settleSteerSession(t, server, manager, agentDir)
+}
+
+func pngEncode(out *bytes.Buffer) error {
+	return png.Encode(out, image.NewRGBA(image.Rect(0, 0, 8, 8)))
 }
 
 // settleSteerSession ends the held turn and waits until the session is idle,
