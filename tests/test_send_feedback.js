@@ -70,11 +70,11 @@ let browser;
 test.before(async()=>{if(!skip)browser=await launch();});
 test.after(async()=>{await browser?.close();});
 
-async function withChat(layout,status,run){
+async function withChat(layout,status,run,agent='codex'){
   const gateway=createGateway({rows:[{key:'previous',role:'user',text,order:0,version:'0'}]});
   const handle=gateway.handle;
   let seen=0;
-  const meta={...gateway.sessions[0],agent:'codex',status,connected:true,executionTarget:'cli',executionOwner:'cli',capabilities:['steer'],requests:[],submissions:[]};
+  const meta={...gateway.sessions[0],agent,status,connected:true,executionTarget:'cli',executionOwner:'cli',capabilities:['steer'],requests:[],submissions:[]};
   const rows=[];
   gateway.handle=(method,pathname,url)=>{
     const result=handle(method,pathname,url);
@@ -228,3 +228,26 @@ for(const scenario of ['回执先丢失','原生消息先到','刷新时已在�
     }finally{release();}
   }));
 }
+
+// ACP 会话（Claude 等）的时间线用户行不带 requestId，只能等回执确认；回执到达前
+// 不能把在途消息再画成「发送结果待确认」卡，否则同一条消息会短暂出现两次。
+test('compact: ACP 时间线先于回执出现时不显示待确认卡',{skip},()=>withChat('compact','idle',async({page,context,publish})=>{
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  try{
+    await context.route(path+'send?*',async route=>{await gate;await route.fulfill({json:{}});});
+    await page.fill('#message','运行中再看一下');
+    const request=page.waitForRequest(path+'send?*');
+    await page.click('#send');
+    const payload=(await request).postDataJSON();
+    publish({...payload,attachments:[]},'native',{requestId:undefined});
+    await page.waitForSelector('#messages [data-key=native]');
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('#queued .queue-card').count(),0);
+    release();
+    await page.waitForSelector('#send[aria-busy=false]');
+    assert.equal(await page.inputValue('#message'),'');
+    assert.equal(await page.locator('#queued .queue-card').count(),0);
+    assert.equal(await page.locator('#messages .message.user').count(),2);
+  }finally{release();}
+},'claude'));

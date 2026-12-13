@@ -126,7 +126,7 @@ function goalComposer({active=false,host='local'}={}){
     workModes:{selection:null,value:mode=>mode==='steer'?null:nodes['work-mode'].value,render(){},submitted(){}},
     chatKey:()=> host+'|chat',sessionUrl:()=> '/api/sessions/chat/send?host='+host,uuid:()=> 'request-1',
     composerDrafts:drafts,
-    api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},startLocalSend(){},finishLocalSend(){},toast(){},syncSendButton(){},
+    api:async(path,body)=>{calls.push({path,body});return{status:'accepted'};},bumpRecency(){},renderSkillPills(){},renderQueue(){},startLocalSend(){},finishLocalSend(){},finishObservedLocalSend(){return false;},showLocalSendError(){},composerSendsInFlight:new Set(),toast(){},syncSendButton(){},
   };
   context.window.BridgePendingCommands=new PendingCommands(new MemoryStorage(),context.sessionStorage);
   vm.runInNewContext(source.slice(goalStart,goalEnd)+'\n'+source.slice(composerStart,composerEnd)+'\n'+source.slice(receiptStart,receiptEnd)+'\n'+steerGuard+'\n'+source.slice(submitStart,submitEnd),context);
@@ -268,7 +268,11 @@ function maintenanceComposer(command,run){
     sessionStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)},
     runMigrateCommand:run,runGatewayCompact:run,runNativeCompact:run,updateSkillSuggestions(){},
   };
-  vm.runInNewContext(source.slice(helperStart,helperEnd)+'\n'+source.slice(submitStart,submitEnd),context);
+  // runComposerMaintenance 用 saveDraft/clearComposerDraft 记录并清除草稿，与真实输入框共用同一实现。
+  const composerStart=source.indexOf('function composerFields()'),composerEnd=source.indexOf('function loadComposerDraft(',composerStart);
+  const clearStart=source.indexOf('function clearComposerDraft('),clearEnd=source.indexOf('function clearAcceptedComposer(',clearStart);
+  Object.assign(context,{selectedSkills:new Set(),workModes:{selection:null,submitted(){}},renderSkillPills(){}});
+  vm.runInNewContext(source.slice(composerStart,composerEnd)+'\n'+source.slice(clearStart,clearEnd)+'\n'+source.slice(helperStart,helperEnd)+'\n'+source.slice(submitStart,submitEnd),context);
   return{nodes,values,context,toasts};
 }
 
@@ -300,7 +304,7 @@ test('maintenance commands show progress and clear the draft only after acceptan
   assert.match(css,/#send\[data-pending=true\] \.send-spinner\{display:inline-block\}/);
 });
 
-test('composer only applies the running and pending-request guard to native compaction',async()=>{
+test('composer leaves the running and pending-request guard to the native compaction runner',async()=>{
   for(const kind of ['migrate','gateway']){
     const flow=maintenanceComposer({kind,agent:'kimi',scope:'main'},async()=>true);
     flow.context.compactAvailable=()=>false;
@@ -316,9 +320,9 @@ test('composer only applies the running and pending-request guard to native comp
   native.context.state.status='active';native.context.state.requests=[{id:'approval'}];
   native.nodes.message.value='/compress main';
   await native.nodes.composer.onsubmit({preventDefault(){}});
-  assert.equal(nativeCalls,0);
-  assert.equal(native.nodes.message.value,'/compress main');
-  assert.deepEqual(native.toasts,['当前会话正在运行或有待处理请求，稍后再压缩']);
+  // 运行中与待处理请求的拦截在 runNativeCompact 内（先恢复连接再判断，见 test_team_commands），输入框只负责转交。
+  assert.equal(nativeCalls,1);
+  assert.deepEqual(native.toasts,[]);
 });
 
 test('running composer sends through the queue without a send-mode menu',async()=>{

@@ -1835,11 +1835,12 @@ function bindQueueDrag(handle,card,row,target,host){
     reorderQueuedMessage(row.id,beforeID,target,host);
   };
 }
+const composerSendsInFlight=new Set();
 function renderQueue(rows){
   $('queued').replaceChildren();
   const target=currentId,host=currentHost;
   try{
-    const local=window.BridgePendingCommands.records('pending:'+chatKey(target,host));
+    const local=window.BridgePendingCommands.records('pending:'+chatKey(target,host)).filter(({payload})=>!composerSendsInFlight.has(payload.id));
     rows=[...rows,...local.map(({payload,auto,expired})=>({id:payload.id,text:payload.text,status:auto?'outbox':'unknown',expired:!!expired,localPending:true,attachmentIds:(payload.attachments||[]).map(item=>typeof item==='string'?item:item.id)}))];
   }catch(error){$('send-error').textContent=t(error.message);}
   const previews=localSends.get(chatKey(target,host));
@@ -2296,7 +2297,10 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
   const attachmentNames=attachments.names(chatKey(target,targetHost),attachmentIds);
   startLocalSend(target,targetHost,{...pending,attachments:attachmentNames,attachmentIds});
   try{
-    const result=await api(sessionUrl(target,'send',targetHost),pending);
+    // 请求在途时输入框仍显示原文，本地记录不再画成「发送结果待确认」卡；
+    // 时间线先于回执出现时同一条消息只出现一次。回执或失败后照常显示。
+    composerSendsInFlight.add(pending.id);
+    const result=await api(sessionUrl(target,'send',targetHost),pending).finally(()=>composerSendsInFlight.delete(pending.id));
     if(finishObservedLocalSend(target,targetHost,pending.id))return;
     if(!applySubmissionReceipt(target,targetHost,key,pending,result))return;
     bumpRecency(target,targetHost);
