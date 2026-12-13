@@ -478,7 +478,7 @@ function chatProjectLabel(view){
   const host=view.host||currentHost;
   return base+' · '+(host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'));
 }
-// 标题栏副标题统一为“项目 · 主机 · Agent”；Codex 的执行方只在聊天详情里显示，不挤占标题栏。
+// 标题栏副标题统一为“项目 · 主机 · Agent”；Codex 加载完成后由 renderExecutionState 换成执行方。
 function chatContextLabel(view){const tag=BridgeI18n.agentTag(view.agent);return chatProjectLabel(view)+(tag?' · '+tag:'');}
 // 置顶项目存在 localStorage（按 host+cwd 识别，上限 20 个），渲染时排在最前并带 ★。
 function newChatPins(){try{const pins=JSON.parse(localStorage.getItem('new-chat-pins')||'[]');return Array.isArray(pins)?pins:[];}catch{return[];}}
@@ -2376,6 +2376,8 @@ function renderExecutionState(view){
   const codex=view.agent==='codex',target=view.executionTarget||view.executionOwner||'desktop';
   const label=t(target==='terminal'?'终端 Codex CLI':target==='cli'?'网关 Codex CLI':'桌面 Codex App');
   if(codex&&!view.loadingHistory){
+    // Codex 用执行方代替 Agent 名：标签本身含 Codex，又能看出由谁在执行。
+    $('chat-context').textContent=chatProjectLabel(view)+' · '+label;
     const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':view.connectionError?'连接失败':'未连接';
     $('execution-status').textContent=t('执行方：')+label+' · '+t(connection);
   }
