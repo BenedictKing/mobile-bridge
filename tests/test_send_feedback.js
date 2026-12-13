@@ -78,7 +78,10 @@ async function withChat(layout,status,run){
   const rows=[];
   gateway.handle=(method,pathname,url)=>{
     const result=handle(method,pathname,url);
-    if(pathname==='/api/sessions/chat-web/timeline')result.body.meta=meta;
+    if(pathname==='/api/sessions/chat-web/timeline'){
+      seen=rows.length;
+      Object.assign(result.body,{meta,sequence:1+seen,rows:[...result.body.rows,...rows]});
+    }
     if(pathname==='/api/sessions/chat-web/changes'){
       const changes=rows.slice(seen);seen=rows.length;
       Object.assign(result.body,{sequence:1+seen,rows:changes,meta});
@@ -98,7 +101,7 @@ async function withChat(layout,status,run){
       const url=new URL(route.request().url());
       return route.fulfill({json:{id:url.searchParams.get('id'),name:'附件.png',size:png.length,image:'image/png'}});
     });
-    const publish=(body,key)=>rows.push({key,role:'user',requestId:body.id,text:body.text,order:rows.length+1,version:'1',
+    const publish=(body,key,extras={})=>rows.push({key,role:'user',requestId:body.id,text:body.text,order:rows.length+1,version:'1',...extras,
       attachments:body.attachments.map(({id})=>({type:'localImage',uploadId:id,name:'附件.png'}))});
     await run({page,context,publish,meta});
     assert.deepEqual(app.errors,[]);
@@ -166,29 +169,62 @@ test('真实队列保留等待和修改入口，失败不清除新草稿',{skip}
   assert.equal(await page.locator(preview).count(),0);
 }));
 
-test('重试已接收的消息时，状态读取失败不移除临时消息，历史已显示的消息也不重复',{skip},()=>withChat('desktop','idle',async({page,context,publish})=>{
+test('同 ID 的重试回执已接收时，状态读取失败不移除临时消息',{skip},()=>withChat('desktop','idle',async({page,context,publish})=>{
   let accepted=false;
   await context.route('**/api/sessions/chat-web?*',route=>route.fulfill({status:503,json:{error:'状态暂不可读'}}));
   await context.route(path+'send?*',route=>accepted?route.fulfill({json:{status:'accepted',duplicate:true}}):route.fulfill({status:409,json:{error:'测试：回执不可用'}}));
-  for(const streamFirst of [false,true]){
-    accepted=false;
-    await page.fill('#message',streamFirst?'消息已经出现在历史中':'临时消息等待同步');
-    const request=page.waitForRequest(path+'send?*');
-    await page.click('#send');
-    const body=(await request).postDataJSON();
-    const retry=page.locator('#queued').getByRole('button',{name:'重试发送',exact:true});
-    await retry.waitFor();
-    if(streamFirst){publish(body,'existing');await page.waitForSelector('#messages [data-key=existing]');}
-    accepted=true;
-    await retry.click();
-    await retry.waitFor({state:'detached'});
-    if(streamFirst)assert.equal(await page.locator(preview).count(),0);
-    else{
-      await page.waitForSelector(preview+' :text("已接收，正在同步聊天记录")');
-      publish(body,'resolved');
-      await page.waitForSelector('#messages [data-key=resolved]');
-      assert.equal(await page.locator(preview).count(),0);
-    }
-    assert.equal(await retry.count(),0);
-  }
+  await page.fill('#message','临时消息等待同步');
+  const request=page.waitForRequest(path+'send?*');
+  await page.click('#send');
+  const body=(await request).postDataJSON();
+  const retry=page.locator('#queued').getByRole('button',{name:'重试发送',exact:true});
+  await retry.waitFor();
+  accepted=true;
+  await retry.click();
+  await retry.waitFor({state:'detached'});
+  await page.waitForSelector(preview+' :text("已接收，正在同步聊天记录")');
+  publish(body,'resolved');
+  await page.waitForSelector('#messages [data-key=resolved]');
+  assert.equal(await page.locator(preview).count(),0);
 }));
+
+for(const scenario of ['回执先丢失','原生消息先到','刷新时已在历史']){
+  test(`${scenario}：仅原生用户消息的相同提交 ID 能消除本地待确认`,{skip},()=>withChat('desktop','idle',async({page,context,publish})=>{
+    let release,calls=0;
+    const gate=new Promise(resolve=>{release=resolve;});
+    try{
+      await context.route(path+'send?*',async route=>{
+        calls++;
+        await gate;
+        await route.fulfill({status:409,json:{error:'测试：回执不可用'}});
+      });
+      await page.fill('#message',text);
+      const request=page.waitForRequest(path+'send?*');
+      await page.click('#send');
+      const body=(await request).postDataJSON();
+      const pending=()=>page.evaluate(id=>window.BridgePendingCommands.records('pending:local|chat-web').some(row=>row.payload.id===id),body.id);
+      const card=page.locator('#queued .queue-card').filter({hasText:'发送结果待确认'});
+      if(scenario!=='原生消息先到'){
+        release();
+        await card.waitFor();
+        if(process.env.SEND_FEEDBACK_SCREENSHOT&&scenario==='回执先丢失')await page.screenshot({path:process.env.SEND_FEEDBACK_SCREENSHOT+'-unconfirmed.png'});
+      }
+      publish({...body,id:'another-id'},'same-text');
+      publish(body,'optimistic',{syntheticInput:true});
+      await page.waitForSelector('#messages [data-key=optimistic]');
+      assert.equal(await pending(),true);
+      if(scenario==='回执先丢失')await page.fill('#message','后来写的新草稿');
+      publish(body,'observed');
+      if(scenario==='刷新时已在历史')await page.reload();
+      await page.waitForSelector('#messages [data-key=observed]');
+      await card.waitFor({state:'detached'});
+      release();
+      await page.waitForSelector('#send[aria-busy=false]');
+      assert.equal(await pending(),false);
+      assert.equal(await page.inputValue('#message'),scenario==='回执先丢失'?'后来写的新草稿':'');
+      assert.equal(await page.locator('#send-error').textContent(),'');
+      assert.equal(calls,1);
+      if(process.env.SEND_FEEDBACK_SCREENSHOT&&scenario==='回执先丢失')await page.screenshot({path:process.env.SEND_FEEDBACK_SCREENSHOT+'-confirmed.png'});
+    }finally{release();}
+  }));
+}

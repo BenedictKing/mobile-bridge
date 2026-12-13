@@ -118,6 +118,9 @@ func TestNormalizeStateKeepsDistinctSendsUntilTheirReplay(t *testing.T) {
 	if len(users) != 3 || users[1].MustGet("requestId") != "send-2" || users[1].MustGet("id") == users[2].MustGet("id") {
 		t.Fatalf("unreplayed identical sends must keep distinct identities: %v", users)
 	}
+	if users[0].MustGet("syntheticInput") != nil || users[1].MustGet("syntheticInput") != true || users[2].MustGet("syntheticInput") != true {
+		t.Fatalf("only synthesized inputs may be marked: %v", users)
+	}
 	if len(arr(users[1].MustGet("attachments")).Items) != 1 {
 		t.Fatal("pending input lost its image")
 	}

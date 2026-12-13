@@ -1980,19 +1980,53 @@ function finishLocalSend(target,host,id,result){
     if(currentId===target&&currentHost===host)renderLocalSends();
   }
 }
+let localSendError;
 function reconcileLocalSends(target,host,ids){
   const key=chatKey(target,host),rows=localSends.get(key);
-  if(!rows)return;
-  let changed=false;
-  for(const id of ids){
-    const row=rows.get(id);
+  const observed=new Set(ids);
+  let previewsChanged=false;
+  for(const id of observed){
+    const row=rows?.get(id);
     if(!row||row.observed)continue;
     if(row.label==='正在提交…')row.observed=true;
     else rows.delete(id);
-    changed=true;
+    previewsChanged=true;
   }
-  if(!rows.size)localSends.delete(key);
-  if(changed&&currentId===target&&currentHost===host)renderLocalSends();
+  if(rows&&!rows.size)localSends.delete(key);
+  if(currentId!==target||currentHost!==host)return;
+  if(previewsChanged)renderLocalSends();
+  if(host!=='local'||state?.agent!=='codex'||currentTeam)return;
+  const pending=window.BridgePendingCommands,context='pending:'+key;
+  let reconciled=false;
+  try{
+    for(const record of pending.records(context)){
+      const {payload}=record;
+      if(!observed.has(payload.id)||payload.teamId||payload.workMode==='goal')continue;
+      pending.remove(context,payload.id);
+      const preview=rows?.get(payload.id);
+      if(preview)preview.reconciled=true;
+      reconciled=true;
+      clearAcceptedComposer(target,host,record);
+      attachments.clear(key,(payload.attachments||[]).map(item=>typeof item==='string'?item:item.id));
+      if(localSendError?.key===key&&localSendError.id===payload.id){
+        if($('send-error').textContent===localSendError.text)$('send-error').textContent='';
+        localSendError=null;
+      }
+    }
+  }catch(error){$('send-error').textContent=t(error.message);}
+  if(reconciled){
+    window.BridgeOutbox?.sent();BridgeTransport.expect?.();
+    bumpRecency(target,host);renderQueue(state.submissions||[]);syncSendButton();
+  }
+}
+function finishObservedLocalSend(target,host,id){
+  if(!localSends.get(chatKey(target,host))?.get(id)?.reconciled)return false;
+  finishLocalSend(target,host,id);
+  return true;
+}
+function showLocalSendError(key,id,text){
+  localSendError={key,id,text};
+  $('send-error').textContent=text;
 }
 // waiting_input 任务卡：复用排队消息区域，展示问题、过期时间与恢复状态。
 function renderWaitingInput(card,row,target,host){
@@ -2095,6 +2129,7 @@ async function retryLocalSubmission(row,target,host,{auto=false}={}){
   startLocalSend(target,host,{...payload,attachments:attachments.names(chatKey(target,host),attachmentIds),attachmentIds});
   try{
     const result=await api(sessionUrl(target,'send',host),payload);
+    if(finishObservedLocalSend(target,host,payload.id))return true;
     if(!applySubmissionReceipt(target,host,key,payload,result))return false;
     if(payload.teamId)confirmTeamInputDestination(payload);
     window.BridgeOutbox?.sent();BridgeTransport.expect?.();
@@ -2109,6 +2144,7 @@ async function retryLocalSubmission(row,target,host,{auto=false}={}){
     toast(result.steered?t('已补充到当前任务'):result.desktopQueueId?'已进入桌面队列，等待执行':result.status==='queued'?'已加入待发送队列':auto?'已自动发送待发消息':'已重试发送');
     return true;
   }catch(error){
+    if(finishObservedLocalSend(target,host,payload.id))return true;
     finishLocalSend(target,host,payload.id);
     if(window.BridgeOutbox?.keep(outboxChat(target,host),payload,error)){
       if(!auto)toast('网络中断，已保存，连上后自动发送');
@@ -2261,6 +2297,7 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
   startLocalSend(target,targetHost,{...pending,attachments:attachmentNames,attachmentIds});
   try{
     const result=await api(sessionUrl(target,'send',targetHost),pending);
+    if(finishObservedLocalSend(target,targetHost,pending.id))return;
     if(!applySubmissionReceipt(target,targetHost,key,pending,result))return;
     bumpRecency(target,targetHost);
     if(result.runId)teamChat?.accepted(result);
@@ -2275,11 +2312,12 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
     }
     toast(result.steered?t('已补充到当前任务'):result.desktopQueueId?t('已进入桌面队列，等待执行'):result.runId?t('团队已受理'):workMode==='goal'?(result.activation?.status==='queued'?t('目标已创建，启动已排队'):result.activation?t('目标已创建，正在启动'):t('已提交目标请求，等待桌面确认')):result.status==='queued'?t('已加入待发送队列'):t('已发送到会话'));
   }catch(error){
+    if(finishObservedLocalSend(target,targetHost,pending.id))return;
     finishLocalSend(target,targetHost,pending.id);
     const kept=window.BridgeOutbox?.keep({id:target,host:targetHost,key},pending,error);
     if(currentId!==target||currentHost!==targetHost)return;
     if(kept){
-      $('send-error').textContent=t('网络中断，已保存，连上后自动发送');
+      showLocalSendError(chatKey(target,targetHost),pending.id,t('网络中断，已保存，连上后自动发送'));
       renderQueue(state?.submissions||[]);
       return;
     }
@@ -2290,7 +2328,7 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
       return;
     }
     renderQueue(state?.submissions||[]);
-    $('send-error').textContent=busy?busy[1]+t(' 正在执行。')+t(busy[2]):t(error.message);
+    showLocalSendError(chatKey(target,targetHost),pending.id,busy?busy[1]+t(' 正在执行。')+t(busy[2]):t(error.message));
     window.BridgePresentation?.showError();
   }finally{
     sending=false;attachments.setLocked(false);workModes.render(state,$('send-mode').value,false);syncSendButton();

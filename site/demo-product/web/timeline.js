@@ -394,7 +394,7 @@ class ChatTimeline {
     if(body)this.reasoningResize.unobserve(body);
     old.replaceWith(node);
   }
-  hasUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&row.requestId===id)return true;return false;}
+  hasUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&!row.syntheticInput&&row.requestId===id)return true;return false;}
   atBottom(){return this.viewport.scrollHeight-this.viewport.scrollTop-this.viewport.clientHeight<110;}
   nearTop(){const nodes=[...this.container.children].filter(n=>!n.hidden);return nodes.length>0&&nodes.slice(0,11).some(n=>n.getBoundingClientRect().bottom>=this.viewport.getBoundingClientRect().top);}
   capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&this.nodes.has(n.dataset.key)&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
@@ -619,7 +619,7 @@ class ChatTimeline {
       if(previous&&previous.sequence>page.sequence)continue;
       this.trackSubagentTransition(previous?.row,row);
       this.rows.set(row.key,{row,sequence:page.sequence});
-      if(row.role==='user'&&row.requestId)userSubmissions.push(row.requestId);
+      if(row.role==='user'&&!row.syntheticInput&&row.requestId)userSubmissions.push(row.requestId);
       if(browserNoticeRow(row))this.browserRows.add(row.key);
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;

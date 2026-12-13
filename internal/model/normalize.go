@@ -172,6 +172,7 @@ func normalizeState(state *jsoncompat.Object, connected bool, persist ImagePersi
 					opening.Set("text", openingRow.MustGet("text"))
 					if jsoncompat.Truthy(requestID) {
 						opening.Set("requestId", jsoncompat.PyStr(requestID))
+						opening.Set("syntheticInput", true)
 					}
 					if attachments := openingRow.MustGet("attachments"); attachments != nil {
 						opening.Set("attachments", attachments)

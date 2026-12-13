@@ -158,3 +158,32 @@ test('网关状态提示在浅色和深色主题下使用辅助文字颜色与�
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+for(const layout of ['desktop','compact']){
+  test(`${layout} · 空白思考不占行，短摘要紧跟成功或失败的收起命令`,{skip},async()=>{
+    const rows=[0,1].flatMap((exitCode,index)=>[
+      {key:`command-${index}`,role:'activity',kind:'commandExecution',text:'pwd',exitCode,status:exitCode?'failed':'completed',truncated:true},
+      {key:`empty-${index}`,role:'activity',kind:'reasoning',text:' \n \t',truncated:false},
+      {key:`short-${index}`,role:'activity',kind:'reasoning',text:index?'Inspecting projection definitions':'Adding selective snapshot tests\nInspecting send behavior',truncated:false},
+    ]).map((row,order)=>({...row,order,version:'1',turnId:'same-turn'}));
+    const {page,context,errors}=await openApp(browser,{layout,hash:'#chat-web~local',gateway:createGateway({rows})});
+    try{
+      const gaps=[];
+      for(const index of [0,1]){
+        await page.waitForSelector(ROW(`short-${index}`));
+        assert.equal(await page.locator(ROW(`empty-${index}`)).isVisible(),false);
+        assert.equal(await page.locator(ROW(`short-${index}`)+' .reasoning-toggle').count(),0);
+        const gap=await page.evaluate(index=>{
+          const command=document.querySelector(`[data-key="command-${index}"]`);
+          const thought=document.querySelector(`[data-key="short-${index}"] .reasoning-heading`);
+          return thought.getBoundingClientRect().top-command.getBoundingClientRect().bottom;
+        },index);
+        assert.ok(gap>=0&&gap<=8,`命令与摘要间距 ${gap}px`);
+        gaps.push(gap);
+      }
+      assert.equal(gaps[0],gaps[1]);
+      if(process.env.REASONING_SPACING_SCREENSHOT)await page.screenshot({path:`${process.env.REASONING_SPACING_SCREENSHOT}-${layout}.png`});
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
+  });
+}

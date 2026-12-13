@@ -35,7 +35,7 @@ const (
 var rowWhitelist = [...]string{
 	"role", "kind", "toolKind", "status", "title", "phase", "requestId",
 	"subagentId", "subagentType", "subagentDescription", "subagentPrompt", "stopReason",
-	"backgroundTask", "backgroundTaskSummary", "slashCommand",
+	"backgroundTask", "backgroundTaskSummary", "slashCommand", "syntheticInput",
 }
 
 // rowFingerprint covers every view input a row's record derives from, in
@@ -268,6 +268,9 @@ func (t *Timeline) Update(view *jsoncompat.Object) {
 				}
 				record.Set("text", runeSlice(text, 0, previewLimit))
 				truncated := (activity && text != "") || runeLen(text) > TextPreview
+				if kind := message.MustGet("kind"); activity && (kind == "reasoning" || kind == "agentThought") {
+					truncated = strings.TrimSpace(text) != "" && runeLen(text) > previewLimit
+				}
 				record.Set("truncated", truncated)
 				record.Set("turnStatus", jsoncompat.Clone(turn.MustGet("status")))
 				record.Set("editable", jsoncompat.Clone(editableValue(turn, index == firstUser, message)))

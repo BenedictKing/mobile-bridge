@@ -191,8 +191,8 @@ main{background:var(--page);overflow:hidden}
 .notice .plain{min-height:0;padding:2px 4px;margin-left:4px;font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px}
 .timeline-row{margin-bottom:var(--message-gap)}
 .timeline-row.activity{margin:0 0 12px}
-/* 收起的命令与思考紧邻时以同样的节奏分隔，两者仍可独立展开。 */
-.activity.timeline-row[data-command]:not([open]):has(+.activity:is([data-kind=reasoning],[data-kind=agentThought]):not([hidden])),
+/* 收起命令没有正文，后面是空白帧或分组时也不额外拉开。 */
+.activity.timeline-row[data-command]:not([open]){margin-bottom:6px}
 .activity.timeline-row:is([data-kind=reasoning],[data-kind=agentThought]):has(+.activity[data-command]:not([open],[hidden])){margin-bottom:8px}
 .message{font-size:var(--message-size);line-height:var(--message-leading);margin:var(--message-gap) 0}
 .message-body{min-width:0}
@@ -214,7 +214,8 @@ main{background:var(--page);overflow:hidden}
 .activity>.activity-body{color:var(--text);font-size:14px;font-weight:400}
 .activity summary,.activity>.reasoning-heading{font-size:13px;font-weight:550;color:var(--text)}
 .activity>span:not(.who){font-size:13px;font-weight:550;color:var(--text)}
-.activity summary,.reasoning-heading{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
+.activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
+.reasoning-heading{padding:2px 0 4px;border-radius:var(--r-sm)}
 .activity.timeline-row:has(>.reasoning-heading){padding-left:0}
 .reasoning-toggle{display:block;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
 .reasoning-toggle::before{content:'';display:inline-block;border-block:.34em solid transparent;border-inline-start:.5em solid currentColor;margin-inline-end:.4em}
@@ -524,7 +525,9 @@ main{background:var(--page);overflow:hidden}
   .markdown-body th,.markdown-body td{min-width:72px;padding:8px;font-size:12px}
   .message.user{margin-left:24px;padding:11px 14px}
   .message .who{font-size:12px}
-  .activity summary,.reasoning-heading{min-height:40px;padding:9px 0}
+  .activity summary{min-height:40px;padding:9px 0}
+  .reasoning-toggle{position:relative}
+  .reasoning-toggle::after{content:"";position:absolute;inset:-7px 0}
   /* 气泡左侧只剩 24px，图标改落在气泡下方的间距里，右对齐。 */
   .message.user>.message-actions{top:100%;bottom:auto;right:0;margin:2px 0 0}
   .message.user:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}
