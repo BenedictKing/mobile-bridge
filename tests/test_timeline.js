@@ -818,7 +818,7 @@ test('collaboration tools and subagents stay outside tool batches',()=>{
   ].map((row,index)=>({...row,version:'v1',turnId:'turn-1',turnStatus:'inProgress',order:index}));
   timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
 
-  assert.equal(timeline.toolBatches.size,0);assert.equal(timeline.subagentBatches.size,0);
+  assert.equal(timeline.toolBatches.size,0);
   assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['read','spawn','child']);
   assert.equal(timeline.nodes.get('spawn').node.children[0].textContent,'创建子 Agent');
   const child=timeline.nodes.get('child').node;
@@ -832,28 +832,22 @@ test('collaboration tools and subagents stay outside tool batches',()=>{
   timeline.dispose();
 });
 
-test('open subagents stay grouped at the bottom and closed results keep their close position',()=>{
+test('open subagents stay individually at the bottom and closed results keep their close position',()=>{
   const{timeline,ids}=setup();timeline.fillRecent=()=>{};
   const message=(key,order)=>({key,role:'assistant',kind:'agentMessage',text:key,version:'v1',turnId:'turn-1',turnStatus:'inProgress',order});
   const child=(key,order,status='open')=>({key,role:'activity',kind:'subagent',title:'子 Agent · '+key,subagentId:key,status,text:key+' 结果',version:'v1',turnId:'turn-1',turnStatus:'inProgress',order});
   timeline.apply({epoch:'e',sequence:1,meta:{},rows:[message('message',0),child('a',1),child('b',2)]},true);
 
-  assert.equal(timeline.toolBatches.size,0);assert.equal(timeline.subagentBatches.size,1);
-  const batch=timeline.subagentBatches.values().next().value;
-  assert.equal(batch.toggle.textContent,'处理中（2 个子 Agent）');assert.equal(batch.items.hidden,true);assert.equal(batch.items.children.length,2);
-  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','b']);
-  assert.equal(batch.items.children[0].open,false);assert.equal(batch.items.children[1].open,false);
-  batch.toggle.onclick();assert.equal(batch.items.hidden,false);assert.equal(batch.toggle.attributes['aria-expanded'],'true');
-  batch.items.children[0].open=true;assert.equal(batch.items.children[0].open,true);assert.equal(batch.items.children[1].open,false);
+  assert.equal(timeline.toolBatches.size,0);
+  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','a','b']);
+  assert.equal(ids.messages.children[1].open,false);assert.equal(ids.messages.children[2].open,false);
 
   timeline.apply({epoch:'e',sequence:2,meta:{},rows:[message('progress',3)]});
-  assert.equal(timeline.subagentBatches.values().next().value,batch);assert.equal(batch.items.hidden,false);
-  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','progress','b']);
+  assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['message','progress','a','b']);
 
   timeline.apply({epoch:'e',sequence:2,meta:{},rows:[message('older',-1)]},false,true);
 
   timeline.apply({epoch:'e',sequence:3,meta:{},rows:[{...child('a',1,'closed'),version:'v2'},message('after-close',4)]});
-  assert.equal(timeline.subagentBatches.size,0,'one running child remains ungrouped');
   assert.deepEqual(ids.messages.children.map(node=>node.dataset.key),['older','message','progress','a','after-close','b']);
   assert.equal(timeline.nodes.get('a').node.children[0].textContent,'子 Agent · a · 已完成');
 
@@ -903,6 +897,19 @@ test('collapsed subagents omit a task already in the heading and show subsequent
   timeline.dispose();
 });
 
+test('completed subagent keeps a compact task, status and result summary in the message flow',()=>{
+  const{timeline}=setup({renderText(node,text){node.textContent=text;}});
+  const task='Desktop 接入检查',result='发现 3 项问题，已附文件与行号';
+  const row={key:'desktop-check',role:'activity',kind:'subagent',title:'子 Agent · '+task,status:'completed',subagentDescription:task,subagentPrompt:task,text:'[任务]\n'+task+'\n\n[Agent]\n'+result,version:'v1',order:1};
+  timeline.fillRecent=()=>{};timeline.apply({epoch:'e',sequence:1,meta:{},rows:[row]},true);
+  const [heading,preview]=timeline.nodes.get(row.key).node.children;
+  assert.equal(heading.textContent,'子 Agent · '+task+' · 已完成');
+  assert.equal(preview.children[0].hidden,true,'the title already names the task');
+  assert.equal(preview.children[1].textContent,result);
+  assert.equal(timeline.container.children[0].dataset.key,row.key,'completion stays at its message-flow position');
+  timeline.dispose();
+});
+
 test('collapsed subagents hide the async launch receipt but keep real results',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',
@@ -928,21 +935,18 @@ test('collapsed subagents hide the async launch receipt but keep real results',(
   timeline.dispose();
 });
 
-test('expanding a subagent group loads complete non-prompt content on demand',async()=>{
+test('visible subagents load complete non-prompt content individually',async()=>{
   const requests=[],full='[任务]\n提示\n\n[Agent]\n'+'完整结果'.repeat(80);
   const{timeline}=setup({renderText(node,text){node.textContent=text;},request:async url=>{requests.push(url);return{version:'v1',offset:0,next:null,text:full};}});timeline.fillRecent=()=>{};
   const create=document.createElement;document.createElement=tag=>{const node=create(tag);node.isConnected=true;return node;};
   const rows=['a','b'].map((key,index)=>({key,role:'activity',kind:'subagent',title:'子 Agent · '+key,status:'open',subagentPrompt:'提示',text:'[任务]\n提示',truncated:true,version:'v1',turnId:'turn-1',turnStatus:'inProgress',order:index}));
   timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
-  assert.equal(requests.length,0,'a collapsed group does not fetch child details');
-  const batch=timeline.subagentBatches.values().next().value;batch.toggle.onclick();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2);
-  for(const node of batch.items.children){
+  for(const node of ['a','b'].map(key=>timeline.nodes.get(key).node)){
     assert.equal(node.children[1].children[1].textContent,'完整结果'.repeat(80));
     assert.equal(node.children[2].textContent,'**任务**\n\n提示\n\n**结果**\n\n'+'完整结果'.repeat(80));
   }
-  batch.toggle.onclick();batch.toggle.onclick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,2,'loaded details are not fetched again');
   timeline.dispose();
 });
@@ -1113,7 +1117,6 @@ test('tool-call batch toggle keeps its desktop hit area stable while pressed',()
 test('tool-call batches and activities use typography without vertical rails',()=>{
   const css=readFileSync(require.resolve('../web/presentation.css'),'utf8');
   assert.match(css,/\.tool-call-batch\{[^}]*border-left:0/);
-  assert.match(css,/\.subagent-batch\{[^}]*border-left:0/);
   assert.match(css,/\.tool-call-batch-previous,\.tool-call-batch-latest\{margin-left:8px;padding-left:0;border-left:0\}/);
   assert.match(css,/\.activity\.timeline-row:has\(summary:first-child\)\{border-left:0;padding-left:0\}/);
 });

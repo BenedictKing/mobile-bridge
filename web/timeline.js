@@ -353,7 +353,7 @@ class ChatTimeline {
     this.userIndex=null;
     this.initialTurnId=initialTurnId;
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();this.browserRows=new Set();
-    this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentBatches=new Set();this.subagentBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
+    this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
     this.detailReads=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
@@ -423,13 +423,13 @@ class ChatTimeline {
     this.showReasoning=showReasoning;this.showProcess=showProcess;
     const anchor=this.capture(node=>{const entry=this.rows.get(node.dataset.key);return entry&&this.rowVisible(entry.row);}),bottom=this.following;
     for(const [key,{node}] of this.nodes)node.hidden=!this.rowVisible(this.rows.get(key).row);
-    for(const batch of [...this.toolBatches,...this.subagentBatches])batch.node.hidden=!this.showProcess;
+    for(const batch of this.toolBatches)batch.node.hidden=!this.showProcess;
     if(this.showProcess)this.ensureSubagentDetails([...this.rows.values()].map(entry=>entry.row));
     this.restore(anchor,bottom);this.fillRecent();
   }
   syncNewer(){this.newer.hidden=this.following;if(this.following)this.newer.textContent=timelineText('跳转到最后 ↓');}
   jumpBottom(){this.viewport.scrollTop=this.viewport.scrollHeight;this.following=true;this.syncNewer();}
-  batchForRow(key){return this.toolBatchByRow.get(key)||this.subagentBatchByRow.get(key);}
+  batchForRow(key){return this.toolBatchByRow.get(key);}
   arrangeRows(rows){
     const flow=[],active=[],closed=new Map();
     for(const row of rows){
@@ -595,7 +595,7 @@ class ChatTimeline {
     if(reset){this.deltaRecoveryState=null;this.deltaRecovery=null;}
     else if(!history&&this.deltaRecoveryState&&!this.deltaRecoveryState.applying)return this.recoverDelta({after:this.sequence,epoch:this.epoch,start:this.before||''},page.sequence);
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.browserRows.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentBatches.clear();this.subagentBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.reasoningResize.disconnect();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.browserRows.clear();this.files.clear();this.toolBatches.clear();this.toolBatchByRow.clear();this.subagentAfter.clear();this.subagentLoaders.clear();this.reasoningResize.disconnect();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
     // 只有当作最新状态的 meta 才驱动 ! 命令卡；补页带回的旧 meta 不算。缺 shellRuns 键即没有运行中的命令。
     const fresh=(!history&&page.sequence>=this.sequence)||reset;
@@ -941,12 +941,11 @@ class ChatTimeline {
     const status={inProgress:'处理中',completed:'已完成',failed:'运行失败',interrupted:'已中断'}[turnStatus]||'工具调用';
     return timelineText(status)+'（'+rows.length+' '+timelineText('次工具调用')+'）';
   }
-  subagentBatchLabel(rows){return timelineText('处理中')+'（'+rows.length+' '+timelineText('个子 Agent')+'）';}
   syncActivityBatches(ordered){
-    const oldTools=this.toolBatchByRow,oldSubagents=this.subagentBatchByRow;
-    this.toolBatchByRow=new Map();this.subagentBatchByRow=new Map();
-    const toolBatches=new Set(),subagentBatches=new Set();
-    let toolRun=[],subagentRun=[];
+    const oldTools=this.toolBatchByRow;
+    this.toolBatchByRow=new Map();
+    const toolBatches=new Set();
+    let toolRun=[];
     const flushTools=()=>{
       if(toolRun.length>=3){
         // 用任一重叠行找回原批次，向前补历史和向后追加都能保留展开状态。
@@ -962,33 +961,20 @@ class ChatTimeline {
       }
       toolRun=[];
     };
-    const flushSubagents=()=>{
-      if(subagentRun.length>=2){
-        const existing=subagentRun.map(row=>oldSubagents.get(row.key)).find(batch=>batch&&!subagentBatches.has(batch));
-        const batch=existing||this.createSubagentBatch(),latest=subagentRun[subagentRun.length-1];
-        const nodes=subagentRun.map(row=>this.nodes.get(row.key).node);
-        if(batch.items.children.length!==nodes.length||nodes.some((node,i)=>batch.items.children[i]!==node))batch.items.replaceChildren(...nodes);
-        batch.rows=subagentRun;batch.toggle.textContent=this.subagentBatchLabel(subagentRun);batch.node.dataset.key=latest.key;batch.node.hidden=!this.showProcess;
-        for(const row of subagentRun)this.subagentBatchByRow.set(row.key,batch);
-        subagentBatches.add(batch);
-      }
-      subagentRun=[];
-    };
-    const flush=()=>{flushTools();flushSubagents();};
+    const flush=()=>flushTools();
     for(const row of ordered){
-      if(toolRun.length&&toolRun[0].turnId!==row.turnId||subagentRun.length&&subagentRun[0].turnId!==row.turnId)flush();
+      if(toolRun.length&&toolRun[0].turnId!==row.turnId)flushTools();
       if(reasoningRow(row)&&!row.text?.trim()&&!row.truncated)continue;
       if(row.turnId&&!row.backgroundTask&&activeSubagentRow(row)){
-        flushTools();subagentRun.push(row);
-      }else if(subagentRow(row))flush();
+        flushTools();
+      }else if(subagentRow(row))flushTools();
       else if(row.turnId&&!row.backgroundTask&&(toolRow(row)||row.role==='activity'&&row.kind==='fileChange')){
-        flushSubagents();toolRun.push(row);
+        toolRun.push(row);
       }else flush();
     }
     flush();
     for(const batch of this.toolBatches)if(!toolBatches.has(batch))batch.node.remove();
-    for(const batch of this.subagentBatches)if(!subagentBatches.has(batch))batch.node.remove();
-    this.toolBatches=toolBatches;this.subagentBatches=subagentBatches;
+    this.toolBatches=toolBatches;
     let position=this.container.firstChild;
     for(const row of ordered){
       const batch=this.batchForRow(row.key);
@@ -1017,22 +1003,13 @@ class ChatTimeline {
     node.append(toggle,previous,latest);
     return {node,toggle,previous,latest,rows:[]};
   }
-  createSubagentBatch(){
-    const node=document.createElement('section');node.className='subagent-batch';
-    const toggle=document.createElement('button');toggle.type='button';toggle.className='subagent-batch-toggle';toggle.setAttribute('aria-expanded','false');
-    const items=document.createElement('div');items.className='subagent-batch-items';items.hidden=true;
-    const batch={node,toggle,items,rows:[]};
-    toggle.onclick=()=>{items.hidden=!items.hidden;toggle.setAttribute('aria-expanded',String(!items.hidden));if(!items.hidden)this.ensureSubagentDetails(batch.rows);};
-    node.append(toggle,items);
-    return batch;
-  }
   ensureSubagentDetails(rows){
     for(const row of rows){
       if(!subagentRow(row)||!row.truncated||!this.subagentDetailsVisible(row))continue;
       this.subagentLoaders.get(row.key)?.();
     }
   }
-  subagentDetailsVisible(row){return this.showProcess&&!this.subagentBatchByRow.get(row.key)?.items.hidden;}
+  subagentDetailsVisible(){return this.showProcess;}
   readRowDetail(key,offset,version){
     const query={key:this.epoch+'.'+key,offset,version},id=JSON.stringify(query);
     if(!this.detailReads.has(id)){
@@ -1086,7 +1063,6 @@ class ChatTimeline {
     }
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
     for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch.rows);
-    for(const batch of this.subagentBatches)batch.toggle.textContent=this.subagentBatchLabel(batch.rows);
     this.shellCards?.relabel();
     this.renderTurnSummaries(ordered);this.renderUserJump(ordered,this.following);
     this.newer.textContent=timelineText(this.pendingRequests?'有待确认请求 ↓':'有新内容 ↓');
