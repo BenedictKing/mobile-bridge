@@ -207,3 +207,19 @@ func TestNormalizeUserMessageSplitsMentionedFiles(t *testing.T) {
 		t.Fatalf("普通正文被误判: %s", jsoncompat.EncodeCompact(prose))
 	}
 }
+
+// MCP and image tools return content blocks; the timeline shows their text and
+// an image placeholder, not the JSON envelope. Unknown shapes keep the encoding.
+func TestToolOutputTextReadsContentBlocks(t *testing.T) {
+	cases := map[string]string{
+		`{"output":[{"type":"input_text","text":"Wall time: 0.2s"},{"type":"input_text","text":"found 3"}]}`: "Wall time: 0.2s\nfound 3",
+		`{"output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}`:                     "[图片]",
+		`{"output":"plain"}`:                       "plain",
+		`{"output":[{"type":"resource","uri":"x"}]}`: `[{"type": "resource", "uri": "x"}]`,
+	}
+	for input, want := range cases {
+		if got := toolOutputText(normalizeFixture(t, input)); got != want {
+			t.Fatalf("%s: got %q want %q", input, got, want)
+		}
+	}
+}

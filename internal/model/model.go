@@ -443,7 +443,41 @@ func toolOutputText(item *jsoncompat.Object) string {
 	if text, ok := value.(string); ok {
 		return text
 	}
+	if text, ok := contentBlocksText(value); ok {
+		return text
+	}
 	return string(jsoncompat.EncodePythonDefault(value))
+}
+
+// contentBlocksText reads a tool output written as content blocks
+// ([{"type":"input_text","text":…},{"type":"input_image",…}]): text joins in
+// order and images become a placeholder instead of a JSON envelope. Any other
+// shape reports false and keeps the encoded fallback.
+func contentBlocksText(value any) (string, bool) {
+	blocks, _ := value.(*jsoncompat.Array)
+	if blocks == nil || len(blocks.Items) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(blocks.Items))
+	for _, raw := range blocks.Items {
+		block := obj(raw)
+		if block == nil {
+			return "", false
+		}
+		switch block.MustGet("type") {
+		case "input_text", "output_text", "text":
+			text, ok := block.MustGet("text").(string)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, text)
+		case "input_image", "output_image", "image":
+			parts = append(parts, "[图片]")
+		default:
+			return "", false
+		}
+	}
+	return strings.Join(parts, "\n"), true
 }
 
 // Extract the action before the timeline takes its bounded activity preview.
