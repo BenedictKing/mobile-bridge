@@ -223,6 +223,14 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			settleForkedSkill(builder, acpview.Text(event.MustGet("content")), forks)
 			continue
 		}
+		if kind == "attachment" {
+			// A message typed while the turn was running reaches the model as a
+			// queued_command attachment, never as a user record.
+			if text := steeredPrompt(event); text != "" {
+				builder.SteerUser(text)
+			}
+			continue
+		}
 		if kind == "summary" {
 			if title, _ := event.MustGet("summary").(string); title != "" {
 				builder.SetTitle(title)
@@ -327,6 +335,20 @@ func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
 		}
 	}
 	return false
+}
+
+// steeredPrompt returns the text of a person's mid-turn message. Agent peers
+// and task notifications use the same attachment type and stay hidden.
+func steeredPrompt(event *jsoncompat.Object) string {
+	attachment, _ := event.MustGet("attachment").(*jsoncompat.Object)
+	if attachment == nil || attachment.MustGet("type") != "queued_command" || attachment.MustGet("commandMode") != "prompt" {
+		return ""
+	}
+	origin, _ := attachment.MustGet("origin").(*jsoncompat.Object)
+	if origin == nil || origin.MustGet("kind") != "human" {
+		return ""
+	}
+	return acpview.Text(attachment.MustGet("prompt"))
 }
 
 func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks map[string]string) string {

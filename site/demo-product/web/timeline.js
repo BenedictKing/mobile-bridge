@@ -320,7 +320,7 @@ const rowLabel=(row,text=row.text)=>{
   if(notice)return timelineText(notice.scheduled?'定时触发':'后台任务通知')+(notice.title?' · '+notice.title:'');
   if(row.backgroundTask)return timelineText('后台任务')+' · '+timelineText(({inProgress:'进行中',completed:'已完成',failed:'失败',cancelled:'已取消',outcome_unknown:'结果待确认'})[row.status]||'状态待同步');
   if(shell)return timelineText('执行命令')+' · ! '+toolLabel(shell.command);
-  if(row.role!=='activity')return row.role==='user'?timelineText('你'):timelineText('执行错误');
+  if(row.role!=='activity')return row.role==='user'?timelineText(row.steered?'运行中补充':'你'):timelineText('执行错误');
   if(maintenanceRow(row))return row.text;
   if(steeredRow(row))return timelineText('已向进行中的对话补充指示');
   if(row.kind==='webSearch')return webSearchContent(row,text).label;
@@ -741,6 +741,8 @@ class ChatTimeline {
     // CSS 以 data-tool（而非具体 kind）区分工具行：所有管线的工具调用折叠态一致。
     if(toolRow(row)&&!row.backgroundTask)node.dataset.tool='';
     if(slashCommand(row))node.dataset.slashCommand='';
+    // 运行中插入的消息显示来源标签，与回合开头的提问区分。
+    if(row.role==='user'&&row.steered)node.dataset.steered='';
     if(commandRow(row)&&!row.backgroundTask){node.dataset.command='';node.dataset.commandStatus=commandState(row);}
     const heading=document.createElement(reasoning?'div':collapsible?'summary':'span');
     heading.className=reasoning?'reasoning-heading':activity?'':'who';

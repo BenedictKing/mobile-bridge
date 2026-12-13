@@ -32,6 +32,28 @@ func (b *NativeBuilder) User(text string, attachments ...*jsoncompat.Object) {
 	b.awaiting = true
 }
 
+// SteerUser records a message the person typed while the turn was running.
+// The agent delivered it inside the current turn, so the row joins that turn
+// at its arrival position instead of ending it and starting a new one.
+func (b *NativeBuilder) SteerUser(text string) {
+	if text == "" {
+		return
+	}
+	turn := b.view.currentTurn()
+	if turn == nil {
+		b.User(text)
+		return
+	}
+	message := jsoncompat.NewObject()
+	message.Set("id", b.view.nextID("user"))
+	message.Set("kind", "userMessage")
+	message.Set("role", "user")
+	message.Set("text", text)
+	message.Set("steered", true)
+	messages(turn).Items = append(messages(turn).Items, message)
+	b.hasTurn = true
+}
+
 // UserCommand starts a turn for a slash command the user ran in the agent's
 // own client. The text stays the command as typed for clients that only read
 // text; slashCommand carries name and args so the timeline can style it.

@@ -410,3 +410,54 @@ func TestReadHistoryDerivesContextUsage(t *testing.T) {
 		})
 	}
 }
+
+// A message typed while the turn runs is stored as a queued_command
+// attachment. It joins the running turn as a steered user row; agent peers and
+// task notifications using the same attachment type stay hidden.
+func TestTranscriptReaderShowsSteeredPromptInRunningTurn(t *testing.T) {
+	root := t.TempDir()
+	const id = "session-steer"
+	path := filepath.Join(root, "project", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"user","message":{"role":"user","content":"检查问题"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"queue-operation","operation":"enqueue","content":"发送会重复"}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"发送会重复"}],"commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"来自其他会话","commandMode":"prompt","origin":{"kind":"peer"}}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","commandMode":"task-notification"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"a.txt"},{"type":"text","text":"The user sent a new message while you were working:\n发送会重复"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"收到"}]}}
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := TranscriptReader(root)(id)
+	if err != nil || snapshot == nil {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	if len(snapshot.Turns) != 1 {
+		t.Fatalf("turns=%d, want the steer to stay inside the running turn", len(snapshot.Turns))
+	}
+	messages, _ := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	var users []string
+	steered := 0
+	for _, value := range messages.Items {
+		message, _ := value.(*jsoncompat.Object)
+		if message.MustGet("role") != "user" {
+			continue
+		}
+		text, _ := message.MustGet("text").(string)
+		users = append(users, text)
+		if message.MustGet("steered") == true {
+			steered++
+		}
+	}
+	if strings.Join(users, "|") != "检查问题|发送会重复" || steered != 1 {
+		t.Fatalf("users=%q steered=%d", users, steered)
+	}
+	if encoded := string(jsoncompat.EncodeCompact(messages)); strings.Contains(encoded, "来自其他会话") || strings.Contains(encoded, "task-notification") {
+		t.Fatalf("hidden attachments leaked: %s", encoded)
+	}
+}

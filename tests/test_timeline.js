@@ -1487,3 +1487,14 @@ test('blank assistant rows take no space until a live delta adds visible text',(
   assert.equal(copies('blank'),1);
   timeline.dispose();
 });
+
+test('messages added while a turn runs keep a source label inside the bubble',()=>{
+  const{timeline}=setup();
+  const plain=timeline.renderRow({key:'ask',role:'user',text:'检查问题',version:'v1'},false);
+  const steered=timeline.renderRow({key:'steer',role:'user',text:'发送会重复',steered:true,version:'v1'},false);
+  assert.equal(plain.dataset.steered,undefined);
+  assert.equal(plain.children[0].textContent,'你');
+  assert.equal(steered.dataset.steered,'');
+  assert.equal(steered.children[0].textContent,'运行中补充');
+  timeline.dispose();
+});
