@@ -4,13 +4,38 @@ package httpd
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BenedictKing/mobile-bridge/internal/command"
 )
+
+func TestNativeCompactionNeverEntersDesktopQueue(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	for _, text := range []string{"/compact", "/compact 保留主要历史\n\n继续实现"} {
+		id := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		if text != "/compact" {
+			id = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		}
+		body, err := json.Marshal(map[string]string{"id": id, "text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := f.env.request(http.MethodPost, "/api/sessions/"+f.env.threadID+"/send", string(body))
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "原生压缩需要实时执行连接") || f.sends.Load() != 0 || f.resumes.Load() != 0 {
+			t.Fatalf("native compaction acquired a writer or entered the desktop queue: %d %s", response.Code, response.Body.String())
+		}
+		receipt, err := f.env.server.sendCodexInput(true, f.env.threadID, "id", text, "send", "default", nil, nil)
+		if receipt != nil || !command.IsRejected(err) {
+			t.Fatalf("native compaction without a live writer was not rejected: %v %v", receipt, err)
+		}
+	}
+}
 
 func TestDesktopQueueKeepsOwnerAndSubmissionIdentity(t *testing.T) {
 	python, err := exec.LookPath("python3")

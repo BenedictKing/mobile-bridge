@@ -222,7 +222,7 @@ test('chat details allow transcript operations while only native compaction wait
   const methods=[node()],nativeScopes=[node()],gatewayScopes=[node()];
   const context={
     currentId:'source',currentHost:'local',state:{id:'source',status:'active',connected:true,readOnly:false,requests:[{id:'approval'}]},compactMethod:'gateway',compactScope:'main',currentTeam:null,teamCompactOpen:false,
-    compactChat:{busy:false},migrateControl:{busy:false,render(){}},$:id=>nodes[id],
+    compactChat:{busy:false},migrateControl:{busy:false,render(){}},$:id=>nodes[id],t:value=>value,
     document:{querySelectorAll:selector=>selector==='[data-compact-method]'?methods:selector==='[data-compact]'?nativeScopes:gatewayScopes},
   };
   vm.runInNewContext(source.slice(start,end)+'\nthis.renderCompactState=renderCompactState;',context);
@@ -283,7 +283,7 @@ test('loaded disconnected and read-only history can migrate from details and com
   for(const view of [{connected:false},{connected:false,readOnly:true},{connected:true,readOnly:true}]){
     const {context,root,requests,notices}=loadMigrationCommands(view);
     assert(root.querySelectorAll('button').every(button=>!button.disabled));
-    assert.equal(context.compactAvailable(),false,'native compaction still needs a writable connection');
+    assert.equal(context.compactAvailable(),!view.readOnly,'disconnected writable history can reconnect for native compaction');
     find(root,button=>button.dataset.agent==='kimi').onclick();
     await find(root,button=>button.dataset.scope==='main').onclick();
     assert.equal(byClass(root,'migrate-start')[0].disabled,false);

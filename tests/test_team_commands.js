@@ -14,7 +14,7 @@ function extract({team=false,defaultCompact}={}){
   const end=source.indexOf('function compactGateway',start);
   assert.ok(start>=0&&end>start,'composer command block not found in app.js');
   const context={t:value=>value,currentId:'chat',compactChat:{busy:false},currentTeam:team,state:{id:'chat',agent:'kimi',agents:[{kind:'kimi'}]},compactDefault:defaultCompact||''};
-  vm.runInNewContext(source.slice(start,end)+'\nthis.composerCommandRows=composerCommandRows;this.parseTeamCommand=parseTeamCommand;this.parseCompactCommand=parseCompactCommand;this.parsePlainCommand=parsePlainCommand;this.parseMigrateCommand=parseMigrateCommand;this.runMigrateCommand=runMigrateCommand;this.runGatewayCompact=runGatewayCompact;this.transcriptMaintenanceAvailable=transcriptMaintenanceAvailable;this.compactAvailable=compactAvailable;this.resolveDefaultCompact=resolveDefaultCompact;this.defaultCompactPreference=defaultCompactPreference;this.nativeCompactPrompt=nativeCompactPrompt;this.nativeCompactionDetails=nativeCompactionDetails;this.recoverNativeCompaction=recoverNativeCompaction;',context);
+  vm.runInNewContext(source.slice(start,end)+'\nthis.composerCommandRows=composerCommandRows;this.parseTeamCommand=parseTeamCommand;this.parseCompactCommand=parseCompactCommand;this.parsePlainCommand=parsePlainCommand;this.parseMigrateCommand=parseMigrateCommand;this.runMigrateCommand=runMigrateCommand;this.runGatewayCompact=runGatewayCompact;this.transcriptMaintenanceAvailable=transcriptMaintenanceAvailable;this.compactAvailable=compactAvailable;this.nativeCompactBlockReason=nativeCompactBlockReason;this.resolveDefaultCompact=resolveDefaultCompact;this.defaultCompactPreference=defaultCompactPreference;this.nativeCompactPrompt=nativeCompactPrompt;this.nativeCompactionDetails=nativeCompactionDetails;this.recoverNativeCompaction=recoverNativeCompaction;',context);
   return context;
 }
 const same=(actual,expected)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected);
@@ -171,7 +171,7 @@ test('transcript migration and gateway compaction allow an active source with pe
   assert.equal(flow.compactAvailable(),true);
   flow.state.connected=false;
   assert.equal(flow.transcriptMaintenanceAvailable(),true);
-  assert.equal(flow.compactAvailable(),false);
+  assert.equal(flow.compactAvailable(),true,'native compaction can reconnect the selected execution target');
   flow.state.connected=true;flow.state.readOnly=true;
   assert.equal(flow.transcriptMaintenanceAvailable(),true);
   assert.equal(flow.compactAvailable(),false);
@@ -182,6 +182,22 @@ test('transcript migration and gateway compaction allow an active source with pe
   flow.state.readOnly=false;flow.state.status='active';flow.state.requests=[{id:'approval'}];
   assert.equal(await flow.runGatewayCompact('main','继续实现'),true);
   same(calls,[['kimi','main','compact',{instructions:'继续实现'}]]);
+});
+
+test('native compaction explains each blocker and allows reconnecting loaded history',()=>{
+  const flow=extract();
+  for(const [patch,reason] of [
+    [{},''],[{status:'notLoaded'},''],[{loadingHistory:true},'会话历史尚未就绪，暂时无法压缩'],
+    [{readOnly:true},'当前会话为只读，无法执行原生压缩'],
+    [{readOnly:true,readOnlyHint:'此聊天已归档'},'此聊天已归档'],
+    [{requests:[{id:'approval'}]},'当前会话有待处理请求，请先处理后再压缩'],
+    [{status:'active'},'当前会话正在运行，请等待本轮结束后再压缩'],
+    [{connected:true,status:'notLoaded'},'会话状态尚未就绪，暂时无法原生压缩'],
+  ]){
+    flow.state={agent:'codex',connected:false,status:'idle',requests:[],...patch};
+    assert.equal(flow.nativeCompactBlockReason(),reason);
+    assert.equal(flow.compactAvailable(),!reason);
+  }
 });
 
 test('migrate command validates the target and delegates with instructions',async()=>{

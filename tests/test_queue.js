@@ -185,7 +185,7 @@ test('desktop recovery is limited to failed ordinary messages with a confirmed C
   Object.assign(context,{$:()=>queued,el:element,t:value=>value,currentId:'thread',currentHost:'local',state,
     renderQueueAttachments:()=>null,bindQueueDrag(){},sessionUrl:()=>'',toast(){},openQueueEditor(){},ignoreSubmission(){}});
   const row={id:'failed',status:'failed',workMode:'default',text:'继续'};
-  for(const patch of [{},{row:{status:'unknown'}},{row:{status:'queued'}},{row:{workMode:'plan'}},{state:{writerConflict:false}},
+  for(const patch of [{},{row:{status:'unknown'}},{row:{status:'queued'}},{row:{workMode:'plan'}},{row:{text:'/compact'}},{row:{text:'/compact 保留历史'}},{state:{writerConflict:false}},
     {state:{executionSwitchSupported:false}},{state:{executionTarget:'desktop'}},{host:'ssh'},{team:{id:'team'}}]){
     context.state={...state,...patch.state};context.currentHost=patch.host||'local';context.currentTeam=patch.team||null;
     renderQueue([{...row,...patch.row}]);

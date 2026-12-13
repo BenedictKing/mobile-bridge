@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
+	"github.com/BenedictKing/mobile-bridge/internal/command"
 	"github.com/BenedictKing/mobile-bridge/internal/ipc"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
@@ -91,6 +92,9 @@ func (s *Server) codexInputRoute(id string) (desktopQueue bool, err error) {
 
 func (s *Server) sendCodexInput(desktopQueue bool, id, submissionID, text, mode, workMode string, skills []codex.SkillInput, files []codex.AttachmentInput) (*jsoncompat.Object, error) {
 	if desktopQueue {
+		if nativeCompactionPrompt(text) {
+			return nil, command.Rejected(errors.New("原生压缩需要实时执行连接，桌面消息队列无法执行此操作。请连接当前执行方后重试。"))
+		}
 		return s.Codex.QueueDesktopInput(id, submissionID, text, mode, workMode, skills, files)
 	}
 	return s.Codex.StartTurnWithOptions(id, submissionID, text, mode, workMode, skills, files)
