@@ -750,7 +750,7 @@ function setChatStatus(text,offline=false){
 }
 function syncChatStatus(view){
   if(view?.archived){setChatStatus('已归档');return;}
-  const text=!view?'':view.loadingHistory?'读取历史中':view.activating?'恢复会话中':view.connecting?'连接中':view.requests?.length?'等待回应':view.status==='active'?'运行中':view.connected?'已连接':view.recordedTurnOpen?'最近回合尚无结束记录':'未连接';
+  const text=!view?'':view.loadingHistory?'读取历史中':view.activating?'恢复会话中':view.connecting?'连接中':view.requests?.length?'等待回应':view.status==='active'?'运行中':view.connected?'已连接':view.connectionError?'连接失败':view.recordedTurnOpen?'最近回合尚无结束记录':'未连接';
   setChatStatus(text,!!view&&!view.connected&&!view.loadingHistory);
 }
 // 网关建过但从未发过消息的空聊天：Agent 没写转录，网关重启或空闲回收后既读不到
@@ -1467,7 +1467,7 @@ $('open-desktop-chat').hidden=!desktopQueue;
 $('reconnect').querySelector('span').textContent=t(desktopQueue||terminal?'接入实时控制':'重新连接');
 // 团队视图复用主控会话：空闲回收后历史照常可读、发送会自动重连，不再提示“暂未连接”。
 const idleTeamLead=!!currentTeam&&!view.connected&&!view.activating&&!view.connecting&&!view.connectionError&&!desktopQueue&&!terminal&&!readOnly;
-const migrationText=migrationNotice(view.migration);$('notice').hidden=!!view.archived||(view.connected||idleTeamLead)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):t(view.connectionError)||(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t('暂未连接，可先阅读历史。')));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
+const migrationText=migrationNotice(view.migration);$('notice').hidden=!!view.archived||(view.connected||idleTeamLead)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):t(view.connectionError)||(desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t(view.executionTarget==='cli'?'发送时会自动连接网关 CLI，可先阅读历史。':'暂未连接，可先阅读历史。'))));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   renderExecutionState(view);
   $('composer').classList.toggle('archived',view.archived===true);
   $('archive-notice').hidden=view.archived!==true;
@@ -2284,10 +2284,12 @@ function renderExecutionState(view){
   const label=t(target==='terminal'?'终端 Codex CLI':target==='cli'?'网关 Codex CLI':'桌面 Codex App');
   if(codex&&!view.loadingHistory){
     $('chat-context').textContent=chatProjectLabel(view)+' · '+label;
-    const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':'未连接';
+    const connection=view.executionTransport==='sharedDaemon'?'已连接共享运行时':view.executionOwner?'已连接':view.connectionError?'连接失败':'未连接';
     $('execution-status').textContent=t('执行方：')+label+' · '+t(connection);
   }
   $('execution-control').hidden=!codex||view.host!=='local'||view.readOnly||!view.executionSwitchSupported;
+  $('execution-connection-error').textContent=t(view.connectionError||'');
+  $('choose-execution').hidden=$('execution-control').hidden||view.connected||!view.connectionError;
   const button=$('execution-switch');
   button.textContent=t(target==='cli'?'交给桌面执行':'交给网关执行');
   button.disabled=switchingExecution||sending||chatTransferBlocked(view);
@@ -2301,6 +2303,7 @@ function renderExecutionState(view){
 function chatTransferBlocked(view){
   return view.status==='active'||(view.requests||[]).length>0||(view.submissions||[]).some(row=>row.status==='queued'||row.status==='unknown');
 }
+$('choose-execution').onclick=()=>$('chat-details-button').click();
 $('execution-switch').onclick=()=>switchExecution((state.executionTarget||state.executionOwner)==='cli'?'desktop':'cli');
 $('execution-desktop').onclick=()=>switchExecution('desktop');
 $('execution-terminal').onclick=()=>switchExecution('terminal');

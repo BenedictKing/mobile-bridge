@@ -152,6 +152,16 @@ func (b *Bridge) View(id string) (*jsoncompat.Object, bool) {
 	return result, true
 }
 
+// ConnectionError reads the last connection failure without copying history.
+func (b *Bridge) ConnectionError(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if session := b.sessions[id]; session != nil {
+		return session.Error
+	}
+	return ""
+}
+
 // Snapshot returns a copied state and the monotonic stream sequence.
 func (b *Bridge) Snapshot(id string) (*jsoncompat.Object, int, bool, string) {
 	b.mu.Lock()

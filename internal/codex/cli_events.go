@@ -75,8 +75,10 @@ func (c *cliRuntime) applyThread(thread, settings *jsoncompat.Object, connected 
 			state.Set(target, value)
 		}
 	}
-	session.Owner, session.Connected, session.Error = "", connected, ""
+	session.Owner, session.Connected = "", connected
+	// Reading history cannot establish that a failed writer connection recovered.
 	if connected {
+		session.Error = ""
 		session.Owner = c.ownerName()
 		state.Set("writerReleased", false)
 	}

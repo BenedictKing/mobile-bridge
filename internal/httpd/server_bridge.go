@@ -487,6 +487,9 @@ func (s *Server) codexHistoryView(id string, history *jsoncompat.Object) *jsonco
 			view.Set("writerReleased", state.MustGet("writerReleased"))
 		}
 	}
+	if s.Codex != nil {
+		view.Set("connectionError", s.Codex.ConnectionError(id))
+	}
 	return view
 }
 

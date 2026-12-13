@@ -3,6 +3,7 @@
 package codex
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -203,6 +204,43 @@ func TestCLIRejectsMismatchedCwdBeforeResume(t *testing.T) {
 	}
 	if len(f.operations("thread/resume")) != 0 {
 		t.Fatal("identity check must precede resume")
+	}
+}
+
+func TestCLIWriterConflictSurvivesHistoryUntilReconnect(t *testing.T) {
+	b, f := newCLIFixture(t)
+	f.onCall = func(message *jsoncompat.Object) *jsoncompat.Object {
+		if message.MustGet("method") != "thread/resume" {
+			return nil
+		}
+		return object(map[string]any{"id": message.MustGet("id"), "error": object(map[string]any{
+			"code": -32000, "message": "already has an active writer",
+		})})
+	}
+	if _, err := b.WatchForWrite("cli-thread", time.Second); !errors.Is(err, errNativeWriterBusy) {
+		t.Fatalf("missing writer conflict: %v", err)
+	}
+	if len(f.operations("thread/resume")) != 4 || len(f.operations("turn/start")) != 0 {
+		t.Fatal("writer conflict must retry acquisition only within the bounded window")
+	}
+	for range 2 {
+		if _, err := b.Watch("cli-thread", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		_, _, connected, failure := b.Snapshot("cli-thread")
+		if connected || failure != errNativeWriterBusy.Error() {
+			t.Fatalf("history lost the failed connection: connected=%v error=%q", connected, failure)
+		}
+	}
+	f.mu.Lock()
+	f.onCall = nil
+	f.mu.Unlock()
+	if _, err := b.WatchForWrite("cli-thread", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	_, _, connected, failure := b.Snapshot("cli-thread")
+	if !connected || failure != "" || len(f.operations("turn/start")) != 0 {
+		t.Fatalf("reconnect retained an error or replayed a message: connected=%v error=%q", connected, failure)
 	}
 }
 

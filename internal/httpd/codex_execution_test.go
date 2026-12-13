@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 )
@@ -161,11 +162,44 @@ func TestCLIWriterConflictKeepsDesktopRoute(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
 	f.writerBusy.Store(true)
 	response := f.env.request("POST", "/api/sessions/"+f.env.threadID+"/execution", `{"target":"cli"}`)
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "另一个 Codex 应用占用") {
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "其他 Codex 客户端仍保持写入连接") {
 		t.Fatalf("missing writer conflict: %d %s", response.Code, response.Body.String())
 	}
 	if f.env.bridge.IsCLI(f.env.threadID) || f.env.server.codexExecutionTarget(f.env.threadID, nil) != "desktop" || f.sends.Load() != 0 {
 		t.Fatal("failed handoff changed execution routing or sent a message")
+	}
+}
+
+func TestCLIConnectionFailureReachesSavedHistoryAndTimeline(t *testing.T) {
+	f := newOrdinaryCLIFixture(t, false, false)
+	f.env.bridge.RegisterCLI(f.env.threadID, f.cwd)
+	f.writerBusy.Store(true)
+	base := "/api/sessions/" + f.env.threadID
+	response := f.env.request("POST", base+"/reconnect", `{"activate":true}`)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("writer conflict returned %d %s", response.Code, response.Body.String())
+	}
+	for range 2 {
+		for _, suffix := range []string{"", "/timeline"} {
+			view := f.env.request("GET", base+suffix, "")
+			if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), `"connectionError": "无法接入此聊天`) {
+				t.Fatalf("saved history lost the connection failure: %s %d %s", suffix, view.Code, view.Body.String())
+			}
+		}
+		if _, err := f.env.bridge.Watch(f.env.threadID, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.resumes.Load() != 4 || f.sends.Load() != 0 {
+		t.Fatal("history retried a write or replayed a failed message")
+	}
+	f.writerBusy.Store(false)
+	if retry := f.env.request("POST", base+"/reconnect", `{"activate":true}`); retry.Code != http.StatusOK {
+		t.Fatalf("released writer could not reconnect: %d %s", retry.Code, retry.Body.String())
+	}
+	view := f.env.request("GET", base+"/timeline", "")
+	if view.Code != http.StatusOK || strings.Contains(view.Body.String(), "其他 Codex 客户端仍保持写入连接") || f.sends.Load() != 0 {
+		t.Fatalf("reconnect retained the conflict or replayed a message: %d %s", view.Code, view.Body.String())
 	}
 }
 

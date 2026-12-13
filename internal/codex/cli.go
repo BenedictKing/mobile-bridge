@@ -12,6 +12,8 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
+var errNativeWriterBusy = errors.New("无法接入此聊天，其他 Codex 客户端仍保持写入连接。长时间未操作也可能保持占用，请在原客户端关闭此聊天后重试，或在聊天详情切换执行方。")
+
 // Only explicitly selected threads use this runtime. Merely listing desktop
 // history never resumes a thread or starts a second execution owner.
 type cliRuntime struct {
@@ -93,6 +95,10 @@ func (b *Bridge) watchCLILocked(id string, c *cliRuntime, cwd string) (*Session,
 	}
 	loaded, resumed, err := c.resumeForWrite(id, cwd, false)
 	if err != nil {
+		b.mu.Lock()
+		session.Error = err.Error()
+		c.changedLocked(session)
+		b.mu.Unlock()
 		return session, err
 	}
 	if !c.applyThread(loaded, resumed, true, sequence) {
@@ -113,7 +119,7 @@ func (c *cliRuntime) resumeForWrite(id, cwd string, handoff bool) (*jsoncompat.O
 	const attempts = 4
 	for attempt := 0; ; attempt++ {
 		loaded, resumed, err := c.resumeThread(id, cwd, handoff)
-		if err == nil || !strings.Contains(err.Error(), "原生写入锁尚未释放") || attempt == attempts-1 {
+		if !errors.Is(err, errNativeWriterBusy) || attempt == attempts-1 {
 			return loaded, resumed, err
 		}
 		timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
@@ -179,7 +185,7 @@ func (c *cliRuntime) resumeThread(id, cwd string, handoff bool) (*jsoncompat.Obj
 	resumed, err := c.request("thread/resume", params, 60*time.Second)
 	if err != nil {
 		if strings.Contains(err.Error(), "already has an active writer") {
-			err = errors.New("此聊天仍由另一个 Codex 应用占用；已短暂等待，原生写入锁尚未释放。请稍后重试或在原应用关闭此聊天")
+			err = errNativeWriterBusy
 		}
 		return nil, nil, err
 	}

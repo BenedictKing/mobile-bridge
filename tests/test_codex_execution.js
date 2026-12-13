@@ -25,6 +25,35 @@ test('execution target stays visible without implying a connected writer',()=>{
   assert.equal(nodes.get('execution-switch').textContent,'交给桌面执行');
 });
 
+test('connection failure explains the blocked writer and offers execution details without sending',()=>{
+  const {context,nodes,calls}=fixture();
+  const failure='其他 Codex 客户端仍占用此聊天';
+  context.state={...context.state,executionTarget:'cli',connected:false,connectionError:failure};
+  context.renderExecutionState(context.state);
+  assert.match(nodes.get('execution-status').textContent,/网关 Codex CLI.*连接失败/);
+  assert.equal(nodes.get('execution-connection-error').textContent,failure);
+  assert.equal(nodes.get('choose-execution').hidden,false);
+  let opened=0;context.$('chat-details-button').click=()=>opened++;
+  nodes.get('choose-execution').onclick();
+  assert.equal(opened,1);assert.equal(calls.length,0);
+  for(const patch of [{connected:true,connectionError:''},{connected:false,connectionError:''},{agent:'kimi'},{host:'ssh'},{executionSwitchSupported:false}]){
+    context.renderExecutionState({...context.state,...patch});
+    assert.equal(nodes.get('choose-execution').hidden,true);
+  }
+});
+
+test('chat status distinguishes a failed connection from a chat not connected yet',()=>{
+  const source=readFileSync(require.resolve('../web/app.js'),'utf8');
+  const start=source.indexOf('function syncChatStatus('),end=source.indexOf('\n}',start)+2;
+  let label;
+  const context={setChatStatus:value=>{label=value;}};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+  context.syncChatStatus({connected:false,connectionError:'writer conflict'});
+  assert.equal(label,'连接失败');
+  context.syncChatStatus({connected:false});assert.equal(label,'未连接');
+  context.syncChatStatus({connected:true});assert.equal(label,'已连接');
+});
+
 test('terminal Codex CLI keeps its label and hands off to the gateway',async()=>{
   const {context,nodes,calls}=fixture();
   context.state.executionTarget='terminal';
