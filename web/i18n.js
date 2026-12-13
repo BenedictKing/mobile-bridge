@@ -1563,6 +1563,7 @@ const en={
   "继续原有 Codex 聊天，查看结果并回应待确认操作。": "Continue existing Codex chats, view results and respond to pending requests.",
   "继续电脑上的工作": "Continue work from your computer",
   "继续这条聊天…": "Continue this chat…",
+  "继续这条聊天，发送时自动连接…": "Continue this chat — connects on send…",
   "网关启动超时，请查看运行日志。": "Gateway startup timed out. Check the runtime logs.",
   "网关尚未启动：可以先测试 ntfy 接收，聊天提醒需要启动网关。": "The gateway is stopped. You can test ntfy delivery now; chat reminders require a running gateway.",
   "网关已停止": "Gateway stopped",
