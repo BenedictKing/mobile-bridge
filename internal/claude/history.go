@@ -300,7 +300,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		case "assistant":
 			awaitingToolReply = false
 			flushCompaction()
-			applyClaudeAssistant(builder, message, content)
+			applyClaudeAssistant(builder, message, content, cwd)
 		}
 		if builder.HasTurns() && builder.Title() == "" {
 			if title := textutil.TitleFromText(titleText); title != "" {
@@ -556,7 +556,7 @@ func localCommandOutput(text string) (string, bool, bool) {
 	return "", false, false
 }
 
-func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Object, content any) {
+func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Object, content any, cwd string) {
 	if model, _ := message.MustGet("model").(string); model != "" {
 		builder.SetModel(model)
 	}
@@ -581,7 +581,9 @@ func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Ob
 		case "tool_use", "server_tool_use", "mcp_tool_use":
 			id, _ := block.MustGet("id").(string)
 			name, _ := block.MustGet("name").(string)
-			builder.Tool(id, name, block.MustGet("input"))
+			input := block.MustGet("input")
+			title, toolKind := claudeToolDisplay(name, input, cwd)
+			builder.TypedTool(id, title, toolKind, input)
 		}
 	}
 }

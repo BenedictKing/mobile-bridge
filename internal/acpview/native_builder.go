@@ -121,13 +121,23 @@ func (b *NativeBuilder) Thought(text string) {
 }
 
 func (b *NativeBuilder) Tool(id, name string, input any) {
+	b.TypedTool(id, name, "", input)
+}
+
+// TypedTool records a tool call with the ACP tool kind (execute, read, edit…)
+// that a live adapter would report. Without the kind a rebuilt history row
+// loses the command card, exit badge and file target the live row showed.
+func (b *NativeBuilder) TypedTool(id, title, kind string, input any) {
 	if id == "" {
 		return
 	}
 	update := jsoncompat.NewObject()
 	update.Set("sessionUpdate", "tool_call")
 	update.Set("toolCallId", id)
-	update.Set("title", name)
+	update.Set("title", title)
+	if kind != "" {
+		update.Set("kind", kind)
+	}
 	update.Set("rawInput", input)
 	update.Set("status", "in_progress")
 	b.view.OnUpdate(update)

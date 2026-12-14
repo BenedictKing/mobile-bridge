@@ -515,3 +515,53 @@ func TestTranscriptReaderTreatsMidTurnHumanRecordAsSteer(t *testing.T) {
 		t.Fatalf("turns=%q, want %q", got, want)
 	}
 }
+
+// A conversation rebuilt from the transcript after a gateway restart must keep
+// the ACP tool kind and title claude-agent-acp reported live; otherwise Bash
+// rows lose their command card and Read rows lose their file target.
+func TestTranscriptReaderKeepsLiveToolKindsAndTitles(t *testing.T) {
+	root := t.TempDir()
+	const id = "session-tool-kinds"
+	path := filepath.Join(root, "project", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"user","cwd":"/work","message":{"role":"user","content":"检查"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git status","description":"Show working tree status"}},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/work/web/app.js","offset":10,"limit":5}},{"type":"tool_use","id":"t3","name":"Edit","input":{"file_path":"/tmp/x.css","old_string":"a","new_string":"b"}},{"type":"tool_use","id":"t4","name":"Grep","input":{"pattern":"toolKind","path":"internal"}},{"type":"tool_use","id":"t5","name":"mcp__custom__tool","input":{}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"clean"},{"type":"tool_result","tool_use_id":"t2","content":"code"},{"type":"tool_result","tool_use_id":"t3","content":"ok"},{"type":"tool_result","tool_use_id":"t4","content":"hits"},{"type":"tool_result","tool_use_id":"t5","content":"done"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"好了"}]}}
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := TranscriptReader(root)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	type tool struct{ kind, title string }
+	var got []tool
+	for _, item := range snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array).Items {
+		message := item.(*jsoncompat.Object)
+		if message.MustGet("kind") != "toolCall" {
+			continue
+		}
+		kind, _ := message.MustGet("toolKind").(string)
+		title, _ := message.MustGet("title").(string)
+		got = append(got, tool{kind, title})
+	}
+	want := []tool{
+		{"execute", "Show working tree status"},
+		{"read", "Read web/app.js (10 - 14)"},
+		{"edit", "Edit /tmp/x.css"},
+		{"search", `grep "toolKind" internal`},
+		{"", "mcp__custom__tool"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("tools=%v", got)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("tool %d=%+v, want %+v", index, got[index], want[index])
+		}
+	}
+}
