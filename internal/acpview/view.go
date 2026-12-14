@@ -36,14 +36,17 @@ type View struct {
 	ordinal       int
 	toolIndex     map[string]*jsoncompat.Object
 	questionTools map[string]bool
-	planRevisions planRevisions
-	planStore     *planstore.Store
-	planAgent     string
+	// questionInputs keeps each question call's input: the result update
+	// usually omits it, and the answers are cut out of the result by question.
+	questionInputs map[string]any
+	planRevisions  planRevisions
+	planStore      *planstore.Store
+	planAgent      string
 }
 
 func NewView(sessionID string, title, cwd any, now func() float64) *View {
 	return &View{SessionID: sessionID, Title: title, Cwd: cwd, Status: "idle",
-		Now: now, toolIndex: map[string]*jsoncompat.Object{}, questionTools: map[string]bool{},
+		Now: now, toolIndex: map[string]*jsoncompat.Object{}, questionTools: map[string]bool{}, questionInputs: map[string]any{},
 		planRevisions: planRevisions{}}
 }
 
@@ -743,6 +746,9 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		question := questionTitle(titleInput) || summary != ""
 		if question && callID != "" {
 			v.questionTools[callID] = true
+			if summary != "" {
+				v.questionInputs[callID] = update.MustGet("rawInput")
+			}
 		}
 		text := summary
 		if text == "" {
@@ -753,7 +759,9 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		}
 		message.Set("text", text)
 		output := flattenContentText(update.MustGet("content"))
-		if question || subagentPromptEcho(metadata, output) {
+		if question {
+			output = QuestionAnswers(update.MustGet("rawInput"), output)
+		} else if subagentPromptEcho(metadata, output) {
 			output = ""
 		}
 		message.Set("output", output)
@@ -817,7 +825,14 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 			message.Set("text", prompt)
 		}
 		if v.questionTools[callID] {
-			message.Set("output", "")
+			// 只显示回答本身；结果里给模型的说明不进卡片。
+			input := update.MustGet("rawInput")
+			if QuestionSummary(input) != "" {
+				v.questionInputs[callID] = input
+			} else {
+				input = v.questionInputs[callID]
+			}
+			message.Set("output", QuestionAnswers(input, flattenContentText(update.MustGet("content"))))
 		} else if output := flattenContentText(update.MustGet("content")); output != "" && !subagentPromptEcho(message, output) {
 			message.Set("output", output)
 		}

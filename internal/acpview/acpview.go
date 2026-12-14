@@ -489,6 +489,71 @@ func QuestionSummary(rawInput any) string {
 	return body.String()
 }
 
+// QuestionAnswers pulls the person's answers out of an AskUserQuestion result
+// (Claude writes `… answered: "Q1"="A1", "Q2"="A2". Read the answers …`) and
+// renders one "→ answer" line per question, headed by the question's header
+// when there are several. The raw result also carries instructions meant for
+// the model, so the card shows only the answers; empty when none are found.
+func QuestionAnswers(rawInput any, output string) string {
+	root := obj(rawInput)
+	if root == nil || output == "" {
+		return ""
+	}
+	questions := arr(root.MustGet("questions"))
+	if questions == nil {
+		return ""
+	}
+	type marker struct{ header, key string }
+	var markers []marker
+	for _, value := range questions.Items {
+		question := obj(value)
+		if question == nil {
+			continue
+		}
+		text := jsoncompat.PyStr(question.MustGet("question"))
+		if text == "" {
+			continue
+		}
+		markers = append(markers, marker{strings.TrimSpace(jsoncompat.PyStr(question.MustGet("header"))), `"` + text + `"="`})
+	}
+	var lines []string
+	for index, current := range markers {
+		start := strings.Index(output, current.key)
+		if start < 0 {
+			continue
+		}
+		rest := output[start+len(current.key):]
+		end := -1
+		// The next question's marker bounds this answer; the last one ends at
+		// the closing quote before the trailing sentence.
+		for _, next := range markers[index+1:] {
+			if at := strings.Index(rest, `", `+next.key); at >= 0 {
+				end = at
+				break
+			}
+		}
+		if end < 0 {
+			end = strings.LastIndex(rest, `".`)
+		}
+		if end < 0 {
+			end = strings.LastIndex(rest, `"`)
+		}
+		if end < 0 {
+			continue
+		}
+		answer := strings.TrimSpace(rest[:end])
+		if answer == "" {
+			continue
+		}
+		if len(markers) > 1 && current.header != "" {
+			lines = append(lines, current.header+" → "+answer)
+		} else {
+			lines = append(lines, "→ "+answer)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 var subagentKeys = [...]struct{ source, target string }{
 	{"agent_id", "subagentId"}, {"agentId", "subagentId"}, {"subagent_id", "subagentId"},
 	{"actual_subagent_type", "subagentType"}, {"actualSubagentType", "subagentType"},

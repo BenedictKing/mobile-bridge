@@ -411,6 +411,51 @@ func TestToolCallRendersQuestionSummary(t *testing.T) {
 	}
 }
 
+// The person's answers stay on the question card; the instructions Claude
+// appends for the model do not. The result update carries no rawInput, so
+// the answers are cut out by the questions the call recorded.
+func TestQuestionResultShowsOnlyTheAnswers(t *testing.T) {
+	view := NewView("sess-1", "Demo", "/work", func() float64 { return 1 })
+	view.BeginTurn("问一下")
+	ask := func(header, text string) *jsoncompat.Object {
+		question := jsoncompat.NewObject()
+		question.Set("question", text)
+		question.Set("header", header)
+		question.Set("options", &jsoncompat.Array{Items: []any{optionLabel("A"), optionLabel("B")}})
+		return question
+	}
+	rawInput := jsoncompat.NewObject()
+	rawInput.Set("questions", &jsoncompat.Array{Items: []any{ask("布局", "按钮放哪？"), ask("颜色", "用什么颜色？")}})
+	call := jsoncompat.NewObject()
+	call.Set("sessionUpdate", "tool_call")
+	call.Set("toolCallId", "ask-1")
+	call.Set("title", "AskUserQuestion")
+	call.Set("rawInput", rawInput)
+	view.OnUpdate(call)
+	text := jsoncompat.NewObject()
+	text.Set("type", "text")
+	text.Set("text", `The user answered: "按钮放哪？"="都不怎么样, 换个思路", "用什么颜色？"="A". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`)
+	result := jsoncompat.NewObject()
+	result.Set("sessionUpdate", "tool_call_update")
+	result.Set("toolCallId", "ask-1")
+	result.Set("status", "completed")
+	result.Set("content", &jsoncompat.Array{Items: []any{text}})
+	view.OnUpdate(result)
+	turn := view.Snapshot().MustGet("turns").(*jsoncompat.Array).Items[0].(*jsoncompat.Object)
+	var output string
+	for _, value := range turn.MustGet("messages").(*jsoncompat.Array).Items {
+		if message := value.(*jsoncompat.Object); message.MustGet("kind") == "toolCall" {
+			output, _ = message.MustGet("output").(string)
+		}
+	}
+	if want := "布局 → 都不怎么样, 换个思路\n颜色 → A"; output != want {
+		t.Fatalf("output=%q, want %q", output, want)
+	}
+	if got := QuestionAnswers(rawInput, `User has answered your questions: "按钮放哪？"="左栏". You can now continue with the user's answers in mind.`); got != "布局 → 左栏" {
+		t.Fatalf("older result format=%q", got)
+	}
+}
+
 func TestAddInputSupportsKimiQuestionForms(t *testing.T) {
 	variant := func(value string) *jsoncompat.Object {
 		entry := jsoncompat.NewObject()
