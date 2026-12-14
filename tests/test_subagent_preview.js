@@ -40,14 +40,16 @@ for(const layout of ['desktop','compact']){
           const info=await item.evaluate(node=>{
             const title=node.querySelector('.subagent-title'),status=node.querySelector('.subagent-status');
             const bounds=node.getBoundingClientRect(),state=status.getBoundingClientRect();
-            return {height:bounds.height,statusWidth:state.width,statusRight:state.right,rowRight:bounds.right,
+            // 状态是否完整按「内容不溢出自身盒子」判断，不写死像素：无 CJK 字体的 Linux CI 上「完成」只有约 18px。
+            return {height:bounds.height,statusWidth:state.width,statusContent:status.scrollWidth,statusRight:state.right,rowRight:bounds.right,
               titleLine:getComputedStyle(title).whiteSpace,title:title.textContent,
               body:node.querySelector('.activity-body').textContent,
               summary:node.querySelector('.subagent-rest').textContent,
               statusColor:getComputedStyle(status).color,titleColor:getComputedStyle(title).color};
           });
           assert.ok(info.height<=80,`${key} 收起高度为 ${info.height}px`);
-          assert.ok(info.statusWidth>20&&info.statusRight<=info.rowRight+1,'状态完整留在行内');
+          assert.ok(info.statusWidth>0&&info.statusContent<=Math.ceil(info.statusWidth)+1&&info.statusRight<=info.rowRight+1,
+            `${key} 状态完整留在行内：宽 ${info.statusWidth}px，内容 ${info.statusContent}px`);
           assert.equal(info.titleLine,'nowrap');
           assert.ok(info.title.length<65,'任务名不携带完整任务契约');
           assert.equal(info.body,'','收起时不渲染完整转录');

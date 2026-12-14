@@ -42,19 +42,32 @@ async function openApp(browser,{layout='desktop',hash='',listMode='recent',gatew
   const page=await context.newPage();
   page.setDefaultTimeout(5000);
   page.on('pageerror',error=>errors.push(error.message));
+  trackRequests(page);
   await page.goto(ORIGIN+'/'+hash);
   await page.waitForFunction(()=>!document.getElementById('app').hidden&&document.querySelectorAll('#sessions .session').length>0);
   await settle(page);
   return {page,context,gateway,errors};
 }
 
-// 等异步打开（懒加载、timeline 首读）落地：连续两帧 DOM 观测一致即视为稳定。
+// 在途请求计数：懒加载脚本与 timeline 首读期间 DOM 可能长时间不变，
+// 只看 DOM 会在慢机器（CI）上把「还没打开」误判为稳定。
+const inflight=new WeakMap();
+function trackRequests(page){
+  inflight.set(page,0);
+  const done=()=>inflight.set(page,Math.max(0,inflight.get(page)-1));
+  page.on('request',()=>inflight.set(page,inflight.get(page)+1));
+  page.on('requestfinished',done);page.on('requestfailed',done);
+}
+
+// 等异步打开（懒加载、timeline 首读）落地：主线程空闲、没有在途请求，且连续四次 DOM 观测一致才视为稳定。
 async function settle(page){
-  let last='';
-  for(let i=0;i<40;i++){
+  let last='',same=0;
+  for(let i=0;i<80;i++){
     await page.waitForTimeout(50);
+    await page.evaluate(()=>new Promise(resolve=>requestIdleCallback(resolve,{timeout:500})));
     const now=JSON.stringify(await observe(page));
-    if(now===last)return;
+    same=now===last&&!inflight.get(page)?same+1:0;
+    if(same>=3)return;
     last=now;
   }
 }
