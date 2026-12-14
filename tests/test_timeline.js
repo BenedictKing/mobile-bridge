@@ -1545,6 +1545,11 @@ test('collapsed tool rows name a short, muted target after the tool',()=>{
   assert.equal(target({kind:'toolCall',toolKind:'read',title:'Read /work/web/app.js (1838 - 1867)',text:'/work/web/app.js'})[0],'app.js (1838 - 1867)');
   // 长说明截断，完整命令仍在展开正文里。
   assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(50),text:'ls'})[0],'x'.repeat(32)+'…');
+  // 超长标题本身已截断成名称：不能再把截断点之后的残段当目标（曾吞掉第 61 个字符）。
+  const long='In step 2 of the relay-site wizard, groups can only be checked after a target model is picked';
+  const [longTarget,longHeading]=target({kind:'toolCall',title:long,text:'body'});
+  assert.equal(longTarget,'');
+  assert.equal(longHeading.textContent,[...long].slice(0,60).join('')+'…');
   timeline.dispose();
 });
 

@@ -282,7 +282,8 @@ const toolTarget=(row,text=row.text)=>{
   }
   if(!toolRow(row)||sleepRow(row))return '';
   const label=String(row.title||'').trim(),name=toolLabel(row.title);
-  if(name!==label&&!label.startsWith(name+'…')){
+  // 标题过长时 toolLabel 只截了前段加「…」：这不是「名称 + 目标」，没有可拆出的目标。
+  if(name!==label&&!(name.endsWith('…')&&label.startsWith(name.slice(0,-1)))){
     const rest=label.slice(name.length).replace(/^\s*[:：]\s*/,'').replace(/^\s*[（(]([\s\S]*)[）)]\s*$/,'$1');
     return shortTarget(pathName(rest)||rest);
   }
