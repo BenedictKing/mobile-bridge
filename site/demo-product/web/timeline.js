@@ -428,6 +428,20 @@ class ChatTimeline {
       if(upward&&this.nearTop()&&!this.retryCount)this.loadOlder(100);
     };
     this.viewport.addEventListener('scroll',this.onScroll,{passive:true});
+    // 触屏没有悬停：点按一条消息浮出它的操作工具条，点别处收起。正在选中文字，或点的是
+    // 链接、按钮、图片、折叠块这类自带交互的元素时不切换，免得和原有操作抢点按。
+    this.onMessageTap=event=>{
+      if(typeof window==='undefined'||!window.matchMedia?.('(hover: none)').matches)return;
+      const target=event.target,message=target?.closest?.('.message');
+      const open=this.container.querySelector?.('.message[data-actions-open]');
+      if(target?.closest?.('.message-actions'))return;
+      if(String(window.getSelection?.()||'').trim())return;
+      if(message&&target.closest('a,button,summary,img,input,textarea,select,label,[data-image-preview]'))return;
+      const show=message&&message.querySelector(':scope>.message-actions>button')&&message!==open?message:null;
+      if(open)delete open.dataset.actionsOpen;
+      if(show)show.dataset.actionsOpen='';
+    };
+    document.addEventListener?.('click',this.onMessageTap);
     this.older.onclick=()=>this.sequence<0?this.start():this.loadOlder(this.retryCount||100);
     this.newer.onclick=()=>{this.jumpBottom();this.anchor=this.capture();};
     this.resize=new ResizeObserver(()=>this.restore(this.anchor,this.following));
@@ -439,7 +453,7 @@ class ChatTimeline {
     // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
     this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
-  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.newer.hidden=true;this.userJump.hidden=true;}
+  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);document.removeEventListener?.('click',this.onMessageTap);this.newer.hidden=true;this.userJump.hidden=true;}
   replaceRow(old,node){
     const body=old.querySelector('.reasoning-body');
     if(body)this.reasoningResize.unobserve(body);

@@ -22,8 +22,9 @@ const LAYOUTS={desktop:{width:1280,height:800},compact:{width:390,height:844}};
 
 // 每个用例一个独立上下文（独立 sessionStorage/localStorage/历史栈）和一份假网关；
 // 需要自定义时间线数据时传入自带数据的假网关。
-async function openApp(browser,{layout='desktop',hash='',listMode='recent',gateway=createGateway()}={}){
-  const context=await browser.newContext({viewport:LAYOUTS[layout],locale:'zh-CN'});
+// touch 模拟触屏手机（无悬停、可点按），用于只在触屏上生效的交互。
+async function openApp(browser,{layout='desktop',hash='',listMode='recent',gateway=createGateway(),touch=false}={}){
+  const context=await browser.newContext({viewport:LAYOUTS[layout],locale:'zh-CN',...(touch?{hasTouch:true,isMobile:true}:{})});
   const errors=[];
   await context.addInitScript(mode=>{
     if(!sessionStorage.getItem('nav-test-init')){sessionStorage.setItem('nav-test-init','1');localStorage.setItem('list-mode',mode);localStorage.setItem('bridge-language','zh');}

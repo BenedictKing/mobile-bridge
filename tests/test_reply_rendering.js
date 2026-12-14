@@ -27,13 +27,23 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         assert.equal(await summary.innerText(),'记忆引用 · 1');
         assert.equal(await card.locator('ul').isVisible(),false);
         assert.equal(await reply.locator('.message-copy').count(),1);
-        // 复制按钮在回复开头的左栏，与第一行正文同高，不在正文下面另起一行。
-        const place=await reply.evaluate(node=>{
-          const copy=node.querySelector('.message-copy').getBoundingClientRect(),text=node.querySelector('.message-body').getBoundingClientRect();
-          return {right:copy.right,textLeft:text.left,topGap:Math.abs(copy.top-text.top),below:copy.top>=text.bottom};
+        // 操作按需浮出：平时不可见、不占版面，正文从左缘起排；悬停时浮在回复右上角。
+        const actions=reply.locator('.message-actions');
+        const box=()=>reply.evaluate(node=>{
+          const bar=node.querySelector('.message-actions'),body=node.querySelector('.message-body');
+          const b=bar.getBoundingClientRect(),t=body.getBoundingClientRect(),n=node.getBoundingClientRect();
+          return {opacity:getComputedStyle(bar).opacity,barRight:b.right,barTop:b.top,textLeft:t.left,textTop:t.top,nodeLeft:n.left,nodeRight:n.right,extra:n.height-t.height};
         });
-        assert.ok(place.right<=place.textLeft,`${layout}: 复制按钮应在正文左侧`);
-        assert.ok(place.topGap<=2&&!place.below,`${layout}: 复制按钮应与第一行正文对齐`);
+        await page.mouse.move(0,0);
+        const idle=await box();
+        assert.equal(idle.opacity,'0',`${layout}: 平时不显示操作`);
+        assert.equal(idle.textLeft,idle.nodeLeft,`${layout}: 正文不为按钮让出左栏`);
+        assert.ok(idle.extra<=1,`${layout}: 操作不占版面，多出 ${idle.extra}px`);
+        await reply.locator('.message-body').hover();
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-key=reply] .message-actions')).opacity==='1');
+        const shown=await box();
+        assert.ok(Math.abs(shown.barRight-shown.nodeRight)<=1&&shown.barTop<shown.textTop,`${layout}: 悬停时浮在右上角`);
+        assert.equal(await actions.locator('.message-copy').isVisible(),true);
         assert.equal(await page.locator('[data-key=citation-only] .message-copy').count(),0);
         for(const key of ['first-blank','second-blank']){
           const empty=page.locator(`#messages [data-key=${key}]`);
@@ -50,5 +60,29 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         assert.deepEqual(errors,[]);
       }finally{await context.close();}
     }
+  }finally{await browser.close();}
+});
+
+test('触屏点按回复浮出操作，点别处收起，点折叠块不触发',{skip},async()=>{
+  const browser=await launch();
+  try{
+    const {page,context,errors}=await openApp(browser,{layout:'compact',touch:true,hash:'#chat-web~local',gateway:createGateway({rows})});
+    try{
+      const reply=page.locator('#messages [data-key=reply]'),opacity=()=>reply.locator('.message-actions').evaluate(node=>getComputedStyle(node).opacity);
+      await reply.locator('.message-body').waitFor();
+      assert.equal(await opacity(),'0');
+      await reply.locator('.message-body p').first().tap();
+      assert.equal(await reply.getAttribute('data-actions-open'),'');
+      await page.locator('#timeline').tap({position:{x:5,y:5}});
+      assert.equal(await reply.getAttribute('data-actions-open'),null,'点别处收起');
+      await reply.locator('.memory-citations summary').tap();
+      assert.equal(await reply.getAttribute('data-actions-open'),null,'点折叠块只展开引用');
+      // 点复制会弹出复制选项对话框，挡住后续点按，放在最后。
+      await reply.locator('.message-body p').first().tap();
+      await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-key=reply] .message-actions')).opacity==='1');
+      await reply.locator('.message-copy').tap();
+      assert.equal(await reply.getAttribute('data-actions-open'),'','点工具条里的按钮不收起');
+      assert.deepEqual(errors,[]);
+    }finally{await context.close();}
   }finally{await browser.close();}
 });
