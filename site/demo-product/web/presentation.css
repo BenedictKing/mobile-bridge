@@ -220,11 +220,14 @@ main{background:var(--page);overflow:hidden}
 .activity>span:not(.who){font-size:13px;font-weight:550;color:var(--text)}
 .activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
 /* 思考摘要：左栏一枚大脑图标，正文紧贴右侧，与最终回复一眼区分；可展开时图标下方
-   带一个小箭头，图标和箭头整体是展开按钮。「加载全文」按钮同样落在正文一栏。 */
-.activity.timeline-row:has(>.reasoning-heading){display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;padding-left:0}
+   带一个小箭头，图标和箭头整体是展开按钮。「加载全文」按钮同样落在正文一栏。
+   图标栏宽 16px、间距 10px：图标左缘对齐工具行的 ▸，正文与助手回复（复制按钮让出的
+   同宽左栏）起在同一条线上。图标只占第一行，不能跨行，否则比正文高时会把多余高度
+   摊进空行，在摘要下面留出空白。 */
+.activity.timeline-row:has(>.reasoning-heading){display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;padding-left:0}
 .activity.timeline-row:has(>.reasoning-heading)>:not(.reasoning-heading){grid-column:2}
-.reasoning-heading{grid-row:1/span 3;align-self:start;display:flex;justify-content:center;width:20px;padding:4px 0 0;border-radius:var(--r-sm);line-height:0}
-.reasoning-icon{display:block;flex:none;opacity:.85}
+.reasoning-heading{grid-row:1;align-self:start;display:flex;justify-content:center;width:16px;padding:3px 0 0;border-radius:var(--r-sm);line-height:0}
+.reasoning-icon{display:block;flex:none}
 .reasoning-toggle{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;line-height:0;cursor:pointer;border-radius:var(--r-sm)}
 .reasoning-toggle:hover{color:var(--text)}
 .reasoning-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -270,6 +273,8 @@ main{background:var(--page);overflow:hidden}
 .subagent-status.failed{color:var(--error)}
 .subagent-rest{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:13px;line-height:1.6}
 .activity>.reasoning-heading{color:var(--muted);font-weight:500}
+/* 思考正文用辅助色和舒展的行高，与黑色正文回复拉开层次。 */
+.activity>.reasoning-body{color:var(--muted);line-height:1.6}
 .activity>.reasoning-body strong,.activity>.reasoning-body :is(h1,h2,h3,h4,h5,h6){font-size:1em;font-weight:500}
 .activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
 /* 思考摘要正文是 Markdown 块结构，三行预览不能只靠 line-clamp：标准语义不截断滚动容器
@@ -301,6 +306,11 @@ main{background:var(--page);overflow:hidden}
 .message{position:relative}
 .message:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}
 .message-actions{position:absolute;top:100%;left:-4px;margin:2px 0 0;gap:2px;flex-wrap:nowrap}
+/* 助手回复的操作放在消息开头：与思考摘要的大脑图标同一栏（图标左缘对齐工具行 ▸），
+   复制在第一行，分支等竖排在下面；正文让出 26px 与思考正文对齐，不再单独占一行。 */
+.message.assistant:has(>.message-actions>button){padding-left:26px;margin-bottom:var(--message-gap)}
+.message.assistant:has(>.message-actions>button+button){min-height:58px}
+.message.assistant>.message-actions{top:0;left:-6px;flex-direction:column;margin:0}
 .message-actions button{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:var(--r-sm);color:var(--muted)}
 .message-actions button:hover{color:var(--text);background:var(--surface)}
 .message-actions button>span{display:inline-flex}
@@ -543,6 +553,8 @@ main{background:var(--page);overflow:hidden}
   .message.user:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}
   /* 只扩大触控区，不增加布局高度。 */
   .message-actions button::after{content:"";position:absolute;inset:-10px -4px -2px}
+  /* 助手回复的按钮竖排，触控区只向左右扩，免得上下两颗互相盖住。 */
+  .message.assistant>.message-actions button::after{inset:-1px -8px}
   .notice{padding:10px 16px}
   .approval{padding:16px}
   .approval .actions button{min-height:44px}

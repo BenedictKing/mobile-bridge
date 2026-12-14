@@ -27,6 +27,13 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         assert.equal(await summary.innerText(),'记忆引用 · 1');
         assert.equal(await card.locator('ul').isVisible(),false);
         assert.equal(await reply.locator('.message-copy').count(),1);
+        // 复制按钮在回复开头的左栏，与第一行正文同高，不在正文下面另起一行。
+        const place=await reply.evaluate(node=>{
+          const copy=node.querySelector('.message-copy').getBoundingClientRect(),text=node.querySelector('.message-body').getBoundingClientRect();
+          return {right:copy.right,textLeft:text.left,topGap:Math.abs(copy.top-text.top),below:copy.top>=text.bottom};
+        });
+        assert.ok(place.right<=place.textLeft,`${layout}: 复制按钮应在正文左侧`);
+        assert.ok(place.topGap<=2&&!place.below,`${layout}: 复制按钮应与第一行正文对齐`);
         assert.equal(await page.locator('[data-key=citation-only] .message-copy').count(),0);
         for(const key of ['first-blank','second-blank']){
           const empty=page.locator(`#messages [data-key=${key}]`);
