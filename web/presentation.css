@@ -219,11 +219,17 @@ main{background:var(--page);overflow:hidden}
 .activity summary,.activity>.reasoning-heading{font-size:13px;font-weight:550;color:var(--text)}
 .activity>span:not(.who){font-size:13px;font-weight:550;color:var(--text)}
 .activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
-.reasoning-heading{padding:2px 0 4px;border-radius:var(--r-sm)}
-.activity.timeline-row:has(>.reasoning-heading){padding-left:0}
-.reasoning-toggle{display:block;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
-.reasoning-toggle::before{content:'';display:inline-block;border-block:.34em solid transparent;border-inline-start:.5em solid currentColor;margin-inline-end:.4em}
-.reasoning-toggle[aria-expanded=true]::before{transform:rotate(90deg)}
+/* 思考摘要：左栏一枚大脑图标，正文紧贴右侧，与最终回复一眼区分；可展开时图标下方
+   带一个小箭头，图标和箭头整体是展开按钮。「加载全文」按钮同样落在正文一栏。 */
+.activity.timeline-row:has(>.reasoning-heading){display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px;padding-left:0}
+.activity.timeline-row:has(>.reasoning-heading)>:not(.reasoning-heading){grid-column:2}
+.reasoning-heading{grid-row:1/span 3;align-self:start;display:flex;justify-content:center;width:20px;padding:4px 0 0;border-radius:var(--r-sm);line-height:0}
+.reasoning-icon{display:block;flex:none;opacity:.85}
+.reasoning-toggle{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;line-height:0;cursor:pointer;border-radius:var(--r-sm)}
+.reasoning-toggle:hover{color:var(--text)}
+.reasoning-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.reasoning-chevron{width:6px;height:6px;border-inline-end:1.5px solid currentColor;border-block-end:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg);transition:transform .15s ease}
+.reasoning-toggle[aria-expanded=true] .reasoning-chevron{transform:translateY(1px) rotate(-135deg)}
 .activity[data-kind=webSearch] summary{overflow-wrap:anywhere}
 .activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
@@ -531,7 +537,7 @@ main{background:var(--page);overflow:hidden}
   .message .who{font-size:12px}
   .activity summary{min-height:40px;padding:9px 0}
   .reasoning-toggle{position:relative}
-  .reasoning-toggle::after{content:"";position:absolute;inset:-7px 0}
+  .reasoning-toggle::after{content:"";position:absolute;inset:-8px -10px}
   /* 气泡左侧只剩 24px，图标改落在气泡下方的间距里，右对齐。 */
   .message.user>.message-actions{top:100%;bottom:auto;right:0;margin:2px 0 0}
   .message.user:has(>.message-actions>button){margin-bottom:max(var(--message-gap),32px)}

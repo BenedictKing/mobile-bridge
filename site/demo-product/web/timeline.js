@@ -952,8 +952,16 @@ class ChatTimeline {
       node.append(attachments);
     }
     if(reasoning){
-      const label=heading.textContent,toggle=document.createElement('button');
-      toggle.type='button';toggle.className='reasoning-toggle';toggle.textContent=label;
+      // 标题用大脑图标代替「思考摘要」文字，图标在左栏、正文紧跟其后；文字留作无障碍名称和悬停提示。
+      // 单元测试的假 DOM 没有 SVG，退回文字标题。
+      const label=heading.textContent,toggle=document.createElement('button'),
+            icon=typeof BridgeIcons!=='undefined'&&typeof document.createElementNS==='function'?BridgeIcons.brain():null;
+      toggle.type='button';toggle.className='reasoning-toggle';
+      if(icon){
+        toggle.setAttribute('aria-label',label);toggle.title=label;
+        heading.setAttribute('role','img');heading.setAttribute('aria-label',label);heading.title=label;heading.replaceChildren(icon);
+      }else toggle.textContent=label;
+      const chevron=document.createElement('span');chevron.className='reasoning-chevron';chevron.setAttribute('aria-hidden','true');
       const setOpen=expanded=>{
         node.open=expanded;
         if(expanded)node.setAttribute('open','');else node.removeAttribute('open');
@@ -975,7 +983,11 @@ class ChatTimeline {
         if(!next&&node.open)setOpen(false);
         if(next===expandable)return;
         expandable=next;
-        if(expandable){heading.textContent='';heading.replaceChildren(toggle);}
+        // 可展开时图标连同下方的小箭头整体成为按钮；按钮自带名称，外层去掉 img 角色避免重复朗读。
+        if(expandable){
+          if(icon){heading.removeAttribute('role');heading.removeAttribute('aria-label');heading.removeAttribute('title');toggle.replaceChildren(icon,chevron);}
+          heading.textContent='';heading.replaceChildren(toggle);
+        }else if(icon){heading.setAttribute('role','img');heading.setAttribute('aria-label',label);heading.title=label;heading.replaceChildren(icon);}
         else heading.textContent=label;
       };
       toggle.onclick=()=>{

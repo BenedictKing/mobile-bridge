@@ -102,7 +102,18 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     await row('short').waitFor();
     await toggle('code').waitFor();
     assert.equal(await toggle('short').count(),0);
-    assert.equal(await row('short').locator('.reasoning-heading').innerText(),'思考摘要');
+    // 标题是大脑图标：文字退为无障碍名称，正文紧跟在图标右侧同一行起排。
+    const heading=row('short').locator('.reasoning-heading');
+    assert.equal(await heading.innerText(),'');
+    assert.equal(await heading.getAttribute('aria-label'),'思考摘要');
+    assert.equal(await heading.locator('svg.reasoning-icon').count(),1);
+    const layout=await row('short').evaluate(node=>{
+      const icon=node.querySelector('.reasoning-icon').getBoundingClientRect(),body=node.querySelector('.reasoning-body').getBoundingClientRect();
+      return {gap:body.left-icon.right,top:Math.abs(body.top-node.getBoundingClientRect().top)};
+    });
+    assert.ok(layout.gap>=6&&layout.gap<=14,`图标与正文间距 ${layout.gap}px`);
+    assert.ok(layout.top<=1,'正文与图标同一行起排，不另起一行');
+    assert.equal(await toggle('code').locator('svg.reasoning-icon').count(),1,'可展开时图标就是展开按钮');
     assert.match(await row('short').innerText(),/Checking session routes/);
     assert.equal(await toggle('responsive').count(),0);
     await toggle('truncated').click();
