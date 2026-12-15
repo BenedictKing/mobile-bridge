@@ -254,10 +254,11 @@ const shortTarget=value=>{const chars=[...String(value||'').replace(/\s+/g,' ').
 const pathName=value=>{const text=String(value||'').trim();if(!/[\\/]/.test(text)||/\s/.test(text.replace(/\s+\(.*\)$/,'')))return '';const [path,range='']=text.split(/\s+(?=\()/);return path.replace(/[\\/]+$/,'').split(/[\\/]/).pop()+(range?' '+range:'');};
 // 命令只取程序名和子命令（git status、go test、npm run），跳过 shell 包装和前置的 cd。
 const commandTarget=line=>{
-  let command=String(line||'').split('\n')[0].trim().replace(/^(?:\/\S*\/)?(?:ba|z)?sh\s+-l?c\s+/,'').replace(/^(['"])([\s\S]*)\1$/,'$2');
+  // 多行命令只取首行，shell 包装的引号可能只剩开头那个，单独剥掉，不能要求首尾成对。
+  let command=String(line||'').split('\n')[0].trim().replace(/^(?:\/\S*\/)?(?:ba|z)?sh\s+-l?c\s+/,'').replace(/^(['"])([\s\S]*)\1$/,'$2').replace(/^['"]/,'');
   command=command.replace(/^cd\s+\S+\s*(?:&&|;)\s*/,'').replace(/^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+/,'');
   const words=command.split(/\s+/).filter(Boolean);if(!words.length)return '';
-  const program=words[0].split('/').pop();
+  const program=words[0].replace(/^['"]+|['"]+$/g,'').split('/').pop();if(!program)return '';
   return /^[a-z][\w:.-]*$/i.test(words[1]||'')?program+' '+words[1]:program;
 };
 const GENERIC_COMMAND_TITLES=/^(执行命令|bash|shell|terminal|run command|exec_command|command|命令)$/i;

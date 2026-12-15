@@ -1531,6 +1531,9 @@ test('collapsed tool rows name a short, muted target after the tool',()=>{
   };
   const cases=[
     [{kind:'commandExecution',status:'completed',exitCode:0,title:'执行命令',text:"/bin/zsh -lc rg -n 'x|y' web\n\nout"},'rg'],
+    // 多行脚本首行只剩 shell 包装的左引号：不能把它带进目标。
+    [{kind:'commandExecution',status:'completed',exitCode:0,title:'执行命令',text:"/bin/zsh -lc \"sed -n '1,20p' web/app.js\nsed -n '1,9p' x\"\n\nout"},'sed'],
+    [{kind:'commandExecution',status:'completed',exitCode:0,text:"bash -lc 'cd /work && git status\necho done'"},'git status'],
     [{kind:'commandExecution',status:'completed',exitCode:0,text:'cd /work && git push origin main'},'git push'],
     [{kind:'commandExecution',status:'completed',exitCode:0,text:'FOO=1 go test ./...'},'go test'],
     [{kind:'toolCall',toolKind:'execute',status:'completed',title:'Open real gateway at phone width',text:"ego-browser nodejs <<'EOF'"},'Open real gateway at phone width'],
