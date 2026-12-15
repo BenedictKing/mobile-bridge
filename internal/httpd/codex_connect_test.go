@@ -322,6 +322,7 @@ func TestOrdinaryCodexCLIExplicitHandoffAndRecovery(t *testing.T) {
 			env.bridge.Close()
 			next := codex.New(env.bridge.Home, "unused-desktop")
 			next.CLIPath = env.bridge.CLIPath
+			next.Executable = env.bridge.Executable
 			t.Cleanup(next.Close)
 			env.server.Codex = next
 			env.server.Creations = mustLoadCreations(t, ledgerPath)
@@ -397,6 +398,7 @@ func TestOrdinaryCodexCLIUnknownSendIsNotReplayed(t *testing.T) {
 	f.env.bridge.Close()
 	next := codex.New(f.env.bridge.Home, "unused-desktop")
 	next.CLIPath = f.env.bridge.CLIPath
+	next.Executable = f.env.bridge.Executable
 	t.Cleanup(next.Close)
 	f.env.server.Codex = next
 	f.env.server.Creations = mustLoadCreations(t, f.env.server.Creations.path)

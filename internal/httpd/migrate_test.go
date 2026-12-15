@@ -78,6 +78,11 @@ func counterValue(t *testing.T, path string) int {
 		return 0
 	}
 	value := 0
+	// 假 Agent 用 open(path, "w") 重写计数，截断到写入之间读到空文件属于中间态，
+	// 返回 0 让调用方继续轮询；其他无法解析的内容仍然按失败报告。
+	if strings.TrimSpace(string(raw)) == "" {
+		return 0
+	}
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(raw)), "%d", &value); err != nil {
 		t.Fatalf("bad counter %s: %q", path, raw)
 	}

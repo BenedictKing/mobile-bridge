@@ -160,9 +160,7 @@ for line in sys.stdin:
 	if err := os.WriteFile(f.env.bridge.Executable, []byte("#!"+python+"\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "open"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	stubDesktopOpener(t, dir, "exit 0")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f.env.bridge.RegisterCLI(f.env.threadID, f.cwd)
 	f.writerBusy.Store(true)

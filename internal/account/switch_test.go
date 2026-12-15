@@ -48,7 +48,11 @@ func (f *fakeProcesses) Processes(string) ([]int, error) {
 	return nil, nil
 }
 
-func (f *fakeProcesses) QuitGUI(string, time.Duration) error {
+func (f *fakeProcesses) QuitGUI(string, time.Duration) error { return f.quit() }
+
+// 三个平台的退出方式（macOS QuitGUI、Windows CloseMainWindow、Linux SIGTERM）
+// 共用同一套假退出，否则非 macOS 上的进程永远不退出。
+func (f *fakeProcesses) quit() error {
 	f.mu.Lock()
 	block := f.quitBlock
 	f.mu.Unlock()
@@ -66,9 +70,9 @@ func (f *fakeProcesses) QuitGUI(string, time.Duration) error {
 	return nil
 }
 
-func (f *fakeProcesses) CloseMainWindow(int) error { return nil }
+func (f *fakeProcesses) CloseMainWindow(int) error { return f.quit() }
 
-func (f *fakeProcesses) Terminate(int) error { return nil }
+func (f *fakeProcesses) Terminate(int) error { return f.quit() }
 
 func (f *fakeProcesses) Launch(string, string) error {
 	f.mu.Lock()

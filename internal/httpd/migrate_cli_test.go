@@ -226,6 +226,7 @@ func TestMigrationCLIFallbackAndDurableRecovery(t *testing.T) {
 			env.bridge.Close()
 			next := codex.New(env.bridge.Home, "unused-desktop")
 			next.CLIPath = env.bridge.CLIPath
+			next.Executable = env.bridge.Executable
 			t.Cleanup(next.Close)
 			env.server.Codex = next
 			env.server.Creations = mustLoadCreations(t, ledgerPath)

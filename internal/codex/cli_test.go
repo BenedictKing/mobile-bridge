@@ -45,6 +45,8 @@ func newSocketFixture(t *testing.T, daemon bool) (*Bridge, *cliFixture) {
 	}
 	path := filepath.Join(dir, "cli.sock")
 	b := New(t.TempDir(), "unused-desktop")
+	// 不依赖本机安装的 codex：socket 已在监听，可执行文件不会被启动。
+	b.Executable = filepath.Join(t.TempDir(), "codex-must-not-start")
 	if daemon {
 		b.Home = dir
 		path = b.daemonSocket()

@@ -164,9 +164,7 @@ func TestMigrateCodexDefaultsPersistAndApplyBeforeSend(t *testing.T) {
 	server.Creations = mustLoadCreations(t, filepath.Join(t.TempDir(), "creations.json"))
 
 	openDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(openDir, "open"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	stubDesktopOpener(t, openDir, "exit 0")
 	t.Setenv("PATH", openDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	request := func(method, target, body string) *httptest.ResponseRecorder {
 		t.Helper()

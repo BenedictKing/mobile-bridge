@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,9 @@ type concurrencyHarness struct {
 func newConcurrencyHarness(t *testing.T) *concurrencyHarness {
 	t.Helper()
 	bridge := codex.New(t.TempDir(), "unused-endpoint")
+	// 不依赖本机安装的 codex：夹具预先监听 CLI socket，可执行文件只用于路径解析，
+	// 需要真实启动 app-server 的用例自己覆盖为假运行时。
+	bridge.Executable = filepath.Join(t.TempDir(), "codex-must-not-start")
 	authenticator := auth.NewAuth(auth.Config{Mode: "none"})
 	token, session, err := authenticator.NewSession("127.0.0.1", "", false)
 	if err != nil {

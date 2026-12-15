@@ -20,9 +20,7 @@ func TestNewCodexChatExplicitlySelectsDesktopAndOpensApp(t *testing.T) {
 	f.env.bridge.Executable = codexMigrationAppServer(t, id)
 	openDir := t.TempDir()
 	trace := filepath.Join(openDir, "open-called")
-	if err := os.WriteFile(filepath.Join(openDir, "open"), []byte("#!/bin/sh\ntouch '"+trace+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	stubDesktopOpener(t, openDir, "touch '"+trace+"'")
 	t.Setenv("PATH", openDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	body := `{"agent":"codex","execution":"desktop","cwd":` + jsonText(f.cwd) + `,"title":"空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
 	for range 2 {
@@ -46,6 +44,7 @@ func TestNewCodexChatExplicitlySelectsDesktopAndOpensApp(t *testing.T) {
 
 func TestNewCodexChatDefaultsToGatewayCLI(t *testing.T) {
 	f := newOrdinaryCLIFixture(t, false, false)
+	f.env.bridge.Executable = codexMigrationAppServer(t, "9bbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 	body := `{"agent":"codex","cwd":` + jsonText(f.cwd) + `,"title":"CLI 空聊天","id":"8aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`
 	response := f.env.request("POST", "/api/sessions", body)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"executionTarget": "cli"`) || !strings.Contains(response.Body.String(), `"opened": false`) {
@@ -496,5 +495,16 @@ func TestSharedSubscriptionCanBeReleasedBeforeClaim(t *testing.T) {
 	}
 	if f.unsubscribes.Load() != 1 || f.sends.Load() != 0 || !s.Codex.IsCLI(id) || s.Codex.DesktopDaemonAttached(id) {
 		t.Fatal("shared subscription held during takeover")
+	}
+}
+
+// stubDesktopOpener 写出 macOS 的 open 与 Linux 的 xdg-open 两个假命令，
+// codex.OpenInDesktop 在两个平台上都落到同一段脚本。
+func stubDesktopOpener(t *testing.T, dir, body string) {
+	t.Helper()
+	for _, name := range []string{"open", "xdg-open"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
