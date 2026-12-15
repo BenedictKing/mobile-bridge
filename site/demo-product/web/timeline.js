@@ -461,6 +461,8 @@ class ChatTimeline {
     old.replaceWith(node);
   }
   hasUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&!row.syntheticInput&&row.requestId===id)return true;return false;}
+  // 桌面乐观回合合成的开场行不算送达证据，但已把同一条消息画进时间线；本地预览据此隐藏，避免重复。
+  showsUserSubmission(id){for(const {row} of this.rows.values())if(row.role==='user'&&row.requestId===id)return true;return false;}
   atBottom(){return this.viewport.scrollHeight-this.viewport.scrollTop-this.viewport.clientHeight<110;}
   nearTop(){const nodes=[...this.container.children].filter(n=>!n.hidden);return nodes.length>0&&nodes.slice(0,11).some(n=>n.getBoundingClientRect().bottom>=this.viewport.getBoundingClientRect().top);}
   capture(accept=()=>true){const top=this.viewport.getBoundingClientRect().top;const nodes=[...this.container.children].filter(n=>!n.hidden&&!n.dataset.summary&&this.nodes.has(n.dataset.key)&&accept(n));const node=nodes.find(n=>n.getBoundingClientRect().bottom>top)||nodes[nodes.length-1];return node?{key:node.dataset.key,offset:node.getBoundingClientRect().top-top}:null;}
@@ -679,13 +681,13 @@ class ChatTimeline {
     if(page.meta?.userIndex)this.userIndex=page.meta.userIndex;
     if(!history)this.pendingRequests=!!page.meta.requests?.length;
     let changed=false;
-    const userSubmissions=[];
+    const userSubmissions=[],shownSubmissions=[];
     for(const row of page.rows){
       const previous=this.rows.get(row.key);
       if(previous&&previous.sequence>page.sequence)continue;
       this.trackSubagentTransition(previous?.row,row);
       this.rows.set(row.key,{row,sequence:page.sequence});
-      if(row.role==='user'&&!row.syntheticInput&&row.requestId)userSubmissions.push(row.requestId);
+      if(row.role==='user'&&row.requestId)(row.syntheticInput?shownSubmissions:userSubmissions).push(row.requestId);
       if(browserNoticeRow(row))this.browserRows.add(row.key);
       const stamp=JSON.stringify(row),old=this.nodes.get(row.key);
       if(old?.stamp===stamp)continue;
@@ -702,7 +704,7 @@ class ChatTimeline {
     this.ensureSubagentDetails(ordered);
     this.renderTurnSummaries(ordered);
     this.syncBrowserNotices();
-    if(userSubmissions.length)this.onUserSubmissions?.(userSubmissions);
+    if(userSubmissions.length||shownSubmissions.length||reset)this.onUserSubmissions?.(userSubmissions,shownSubmissions);
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.renderUserJump([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order),bottom);
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}

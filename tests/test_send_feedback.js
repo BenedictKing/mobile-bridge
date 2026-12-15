@@ -188,6 +188,31 @@ test('同 ID 的重试回执已接收时，状态读取失败不移除临时消�
   assert.equal(await page.locator(preview).count(),0);
 }));
 
+// 桌面乐观回合先合成开场行时，时间线已经画出这条消息：本地「正在提交…」预览要让位，
+// 但合成行不算送达证据，待确认记录要等原生消息或回执才结清。
+test('合成开场行出现后本地预览让位，不重复显示同一条消息',{skip},()=>withChat('desktop','idle',async({page,context,publish})=>{
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  try{
+    await context.route(path+'send?*',async route=>{await gate;await route.fulfill({json:{turn:{id:'t'}}});});
+    await page.fill('#message',text);
+    const request=page.waitForRequest(path+'send?*');
+    await page.click('#send');
+    const body=(await request).postDataJSON();
+    await page.waitForSelector(preview);
+    const pending=()=>page.evaluate(id=>window.BridgePendingCommands.records('pending:local|chat-web').some(row=>row.payload.id===id),body.id);
+    publish(body,'optimistic',{syntheticInput:true});
+    await page.waitForSelector('#messages [data-key=optimistic]');
+    await page.locator(preview).waitFor({state:'detached'});
+    assert.equal(await pending(),true);
+    release();
+    await page.waitForSelector('#send[aria-busy=false]');
+    assert.equal(await page.locator(preview).count(),0);
+    assert.equal(await page.locator('#queued .queue-card').count(),0);
+    assert.equal(await page.locator('#messages .message.user').count(),2);
+  }finally{release();}
+}));
+
 for(const scenario of ['回执先丢失','原生消息先到','刷新时已在历史']){
   test(`${scenario}：仅原生用户消息的相同提交 ID 能消除本地待确认`,{skip},()=>withChat('desktop','idle',async({page,context,publish})=>{
     let release,calls=0;
