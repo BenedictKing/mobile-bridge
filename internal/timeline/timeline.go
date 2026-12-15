@@ -20,15 +20,16 @@ import (
 )
 
 const (
-	PageBytes       = 192 * 1024
-	TextPreview     = 8000
-	DetailChars     = 16000
-	activityPreview = 180
-	maxPageLimit    = 100
-	versionWindow   = 16
-	changesMaxRows  = 100
-	deltaMaxAppend  = 4000
-	errStaleCursor  = "这条内容已更新，请重新打开聊天"
+	PageBytes        = 192 * 1024
+	TextPreview      = 8000
+	DetailChars      = 16000
+	activityPreview  = 180
+	reasoningPreview = 600
+	maxPageLimit     = 100
+	versionWindow    = 16
+	changesMaxRows   = 100
+	deltaMaxAppend   = 4000
+	errStaleCursor   = "这条内容已更新，请重新打开聊天"
 )
 
 // rowWhitelist is copied from the source message in this order.
@@ -262,13 +263,20 @@ func (t *Timeline) Update(view *jsoncompat.Object) {
 				record.Set("turnId", jsoncompat.Clone(turnID))
 				record.Set("order", jsoncompat.Num(len(rows)))
 				record.Set("version", version)
+				kind := message.MustGet("kind")
+				reasoning := activity && (kind == "reasoning" || kind == "agentThought")
 				previewLimit := TextPreview
 				if activity {
 					previewLimit = activityPreview
 				}
+				if reasoning {
+					// 三行缩略预览需要足够的初始文本；180 字符在宽屏下经常只有两行，
+					// 展开读取全文后再收起才会变成三行，造成同一种收起态前后不一致。
+					previewLimit = reasoningPreview
+				}
 				record.Set("text", runeSlice(text, 0, previewLimit))
 				truncated := (activity && text != "") || runeLen(text) > TextPreview
-				if kind := message.MustGet("kind"); activity && (kind == "reasoning" || kind == "agentThought") {
+				if reasoning {
 					truncated = strings.TrimSpace(text) != "" && runeLen(text) > previewLimit
 				}
 				record.Set("truncated", truncated)

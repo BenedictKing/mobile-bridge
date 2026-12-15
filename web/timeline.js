@@ -967,23 +967,24 @@ class ChatTimeline {
       node.append(attachments);
     }
     if(reasoning){
-      // 标题用大脑图标代替「思考摘要」文字，图标在左栏、正文紧跟其后；文字留作无障碍名称和悬停提示。
-      // 单元测试的假 DOM 没有 SVG，退回文字标题。
+      // 标题用大脑图标代替「思考摘要」文字，正文紧跟其后；文字留作无障碍名称和悬停提示。
+      // 可展开时同一枚图标用加号/减号表达状态，不再另放一个箭头。
       const label=heading.textContent,toggle=document.createElement('button'),
-            icon=typeof BridgeIcons!=='undefined'&&typeof document.createElementNS==='function'?BridgeIcons.brain():null;
+            makeIcon=state=>typeof BridgeIcons!=='undefined'&&typeof document.createElementNS==='function'?BridgeIcons.brain(16,state):null;
+      let icon=makeIcon('static');
       toggle.type='button';toggle.className='reasoning-toggle';
       if(icon){
         toggle.setAttribute('aria-label',label);toggle.title=label;
         heading.setAttribute('role','img');heading.setAttribute('aria-label',label);heading.title=label;heading.replaceChildren(icon);
       }else toggle.textContent=label;
-      const chevron=document.createElement('span');chevron.className='reasoning-chevron';chevron.setAttribute('aria-hidden','true');
+      const needsDetail=()=>!!row.truncated&&this.details.get(row.key)?.next!==null;
+      let expandable=false;
       const setOpen=expanded=>{
         node.open=expanded;
         if(expanded)node.setAttribute('open','');else node.removeAttribute('open');
         toggle.setAttribute('aria-expanded',String(expanded));
+        if(expandable&&icon){icon=makeIcon(expanded);toggle.replaceChildren(icon);}
       };
-      const needsDetail=()=>!!row.truncated&&this.details.get(row.key)?.next!==null;
-      let expandable=false;
       const measure=()=>{
         if(!body.isConnected&&!needsDetail())return;
         let overflows=false;
@@ -998,11 +999,11 @@ class ChatTimeline {
         if(!next&&node.open)setOpen(false);
         if(next===expandable)return;
         expandable=next;
-        // 可展开时图标连同下方的小箭头整体成为按钮；按钮自带名称，外层去掉 img 角色避免重复朗读。
+        // 按钮自带名称，外层去掉 img 角色避免重复朗读；短摘要仍使用无状态的静态图标。
         if(expandable){
-          if(icon){heading.removeAttribute('role');heading.removeAttribute('aria-label');heading.removeAttribute('title');toggle.replaceChildren(icon,chevron);}
+          if(icon){heading.removeAttribute('role');heading.removeAttribute('aria-label');heading.removeAttribute('title');icon=makeIcon(!!node.open);toggle.replaceChildren(icon);}
           heading.textContent='';heading.replaceChildren(toggle);
-        }else if(icon){heading.setAttribute('role','img');heading.setAttribute('aria-label',label);heading.title=label;heading.replaceChildren(icon);}
+        }else if(icon){icon=makeIcon('static');heading.setAttribute('role','img');heading.setAttribute('aria-label',label);heading.title=label;heading.replaceChildren(icon);}
         else heading.textContent=label;
       };
       toggle.onclick=()=>{

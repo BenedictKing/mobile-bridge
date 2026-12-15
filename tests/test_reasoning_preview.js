@@ -107,6 +107,7 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     assert.equal(await heading.innerText(),'');
     assert.equal(await heading.getAttribute('aria-label'),'思考摘要');
     assert.equal(await heading.locator('svg.reasoning-icon').count(),1);
+    assert.equal(await heading.locator('svg.reasoning-icon').getAttribute('data-reasoning-state'),'static');
     const layout=await row('short').evaluate(node=>{
       const icon=node.querySelector('.reasoning-icon').getBoundingClientRect(),body=node.querySelector('.reasoning-body').getBoundingClientRect();
       return {gap:body.left-icon.right,top:Math.abs(body.top-node.getBoundingClientRect().top)};
@@ -114,6 +115,8 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     assert.ok(layout.gap>=6&&layout.gap<=14,`图标与正文间距 ${layout.gap}px`);
     assert.ok(layout.top<=1,'正文与图标同一行起排，不另起一行');
     assert.equal(await toggle('code').locator('svg.reasoning-icon').count(),1,'可展开时图标就是展开按钮');
+    assert.equal(await toggle('code').locator('svg.reasoning-icon').getAttribute('data-reasoning-state'),'collapsed','收起态使用带加号的图标');
+    assert.equal(await toggle('code').locator('.reasoning-chevron').count(),0,'不再使用独立箭头');
     assert.match(await row('short').innerText(),/Checking session routes/);
     assert.equal(await toggle('responsive').count(),0);
     await toggle('truncated').click();
@@ -129,6 +132,7 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     const previewHeight=await body.evaluate(node=>node.clientHeight);
     await toggle('responsive').press('Enter');
     assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'true');
+    assert.equal(await toggle('responsive').locator('svg.reasoning-icon').getAttribute('data-reasoning-state'),'expanded','展开态使用带减号的图标');
     assert.ok(await body.evaluate(node=>node.clientHeight)>previewHeight);
     await page.evaluate(()=>chatTimeline.applyDelta({epoch:'nav',sequence:2,
       rows:[{key:'responsive',prevVersion:'1',version:'2',append:' Additional context.'}]}));
@@ -141,6 +145,7 @@ test('思考摘要仅在预览未完整显示时提供展开，窗口变窄后�
     await toggle('responsive').press('Enter');
     await toggle('responsive').press('Space');
     assert.equal(await toggle('responsive').getAttribute('aria-expanded'),'false');
+    assert.equal(await toggle('responsive').locator('svg.reasoning-icon').getAttribute('data-reasoning-state'),'collapsed','收回后恢复加号图标');
     assert.equal(await body.evaluate(node=>node.clientHeight),previewHeight);
     await page.setViewportSize({width:1280,height:800});
     await toggle('responsive').waitFor({state:'detached'});

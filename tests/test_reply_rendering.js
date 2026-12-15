@@ -9,6 +9,7 @@ if(missingBrowser&&process.env.CI)throw Error('CI 环境未找到 Chrome/Chromiu
 const skip=missingBrowser&&'环境未就绪：未找到 Chrome/Chromium（可设置 CHROME_PATH）';
 const reference='<oai-mem-citation>\n<citation_entries>\nMEMORY.md:3881-3881|note=[定位网页精炼本地回放及已有验证入口]\n</citation_entries>\n<rollout_ids>\n01a1dfad-fbbc-70b1-ae07-90c23ec83ee2\n</rollout_ids>\n</oai-mem-citation>';
 const rows=[
+  {key:'question',role:'user',text:'这段是问题。',editable:true,forkable:true},
   {key:'first-blank',role:'assistant',text:'\u200b'},
   {key:'reply',role:'assistant',text:'这段是回复正文。\n\n'+reference},
   {key:'second-blank',role:'assistant',text:' '},
@@ -27,12 +28,12 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         assert.equal(await summary.innerText(),'记忆引用 · 1');
         assert.equal(await card.locator('ul').isVisible(),false);
         assert.equal(await reply.locator('.message-copy').count(),1);
-        // 操作按需浮出：平时不可见、不占版面，正文从左缘起排；悬停时浮在回复右上角。
+        // 回复操作按需浮出：平时不可见、不占版面，正文从左缘起排；悬停时浮在回复右下角。
         const actions=reply.locator('.message-actions');
         const box=()=>reply.evaluate(node=>{
           const bar=node.querySelector('.message-actions'),body=node.querySelector('.message-body');
           const b=bar.getBoundingClientRect(),t=body.getBoundingClientRect(),n=node.getBoundingClientRect();
-          return {opacity:getComputedStyle(bar).opacity,barRight:b.right,barTop:b.top,textLeft:t.left,textTop:t.top,nodeLeft:n.left,nodeRight:n.right,extra:n.height-t.height};
+          return {opacity:getComputedStyle(bar).opacity,barRight:b.right,barTop:b.top,barBottom:b.bottom,textLeft:t.left,textTop:t.top,textBottom:t.bottom,nodeLeft:n.left,nodeRight:n.right,nodeBottom:n.bottom,extra:n.height-t.height};
         });
         await page.mouse.move(0,0);
         const idle=await box();
@@ -42,9 +43,21 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         await reply.locator('.message-body').hover();
         await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-key=reply] .message-actions')).opacity==='1');
         const shown=await box();
-        assert.ok(Math.abs(shown.barRight-shown.nodeRight)<=1&&shown.barTop<shown.textTop,`${layout}: 悬停时浮在右上角`);
+        assert.ok(Math.abs(shown.barRight-shown.nodeRight)<=1&&shown.barTop>shown.textTop&&shown.barBottom>shown.nodeBottom,`${layout}: 悬停时浮在右下角`);
         assert.equal(await actions.locator('.message-copy').isVisible(),true);
         assert.equal(await page.locator('[data-key=citation-only] .message-copy').count(),0);
+        const user=page.locator('#messages [data-key=question]'),userBar=user.locator('.message-actions');
+        const userCopy=()=>userBar.locator('.message-copy').evaluate(node=>getComputedStyle(node).display);
+        assert.equal(await userBar.evaluate(node=>getComputedStyle(node).opacity),'1',`${layout}: 用户复制无悬停也常驻`);
+        assert.equal(await userBar.evaluate(node=>getComputedStyle(node).pointerEvents),'auto',`${layout}: 常驻复制可以直接点击`);
+        assert.notEqual(await userCopy(),'none');
+        assert.equal(await userBar.locator('.message-edit').count(),1);
+        assert.equal(await userBar.locator('.message-fork').count(),1);
+        assert.equal(await userBar.locator('.message-edit').evaluate(node=>getComputedStyle(node).display),'none',`${layout}: 编辑仍按需浮出`);
+        assert.equal(await userBar.locator('.message-fork').evaluate(node=>getComputedStyle(node).display),'none',`${layout}: 分支仍按需浮出`);
+        await user.locator('.message-body').hover();
+        assert.notEqual(await userBar.locator('.message-edit').evaluate(node=>getComputedStyle(node).display),'none');
+        assert.notEqual(await userBar.locator('.message-fork').evaluate(node=>getComputedStyle(node).display),'none');
         for(const key of ['first-blank','second-blank']){
           const empty=page.locator(`#messages [data-key=${key}]`);
           assert.equal(await empty.boundingBox(),null,`${layout}: ${key} 不得占行`);

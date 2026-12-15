@@ -219,8 +219,8 @@ main{background:var(--page);overflow:hidden}
 .activity summary,.activity>.reasoning-heading{font-size:13px;font-weight:550;color:var(--text)}
 .activity>span:not(.who){font-size:13px;font-weight:550;color:var(--text)}
 .activity summary{padding:5px 0;min-height:32px;border-radius:var(--r-sm)}
-/* 思考摘要：左栏一枚大脑图标，正文紧贴右侧，与最终回复一眼区分；可展开时图标下方
-   带一个小箭头，图标和箭头整体是展开按钮。「加载全文」按钮同样落在正文一栏。
+/* 思考摘要：左栏一枚大脑图标，正文紧贴右侧，与最终回复一眼区分。可展开时
+   图标右下角用加号表示可展开、减号表示可收起，不再在下方另放箭头。
    图标栏宽 16px、间距 10px：图标左缘对齐工具行的 ▸，正文与助手回复（复制按钮让出的
    同宽左栏）起在同一条线上。图标只占第一行，不能跨行，否则比正文高时会把多余高度
    摊进空行，在摘要下面留出空白。 */
@@ -228,11 +228,9 @@ main{background:var(--page);overflow:hidden}
 .activity.timeline-row:has(>.reasoning-heading)>:not(.reasoning-heading){grid-column:2}
 .reasoning-heading{grid-row:1;align-self:start;display:flex;justify-content:center;width:16px;padding:3px 0 0;border-radius:var(--r-sm);line-height:0}
 .reasoning-icon{display:block;flex:none}
-.reasoning-toggle{display:flex;flex-direction:column;align-items:center;gap:3px;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;line-height:0;cursor:pointer;border-radius:var(--r-sm)}
+.reasoning-toggle{display:flex;align-items:center;justify-content:center;width:100%;border:0;padding:0;background:none;color:inherit;font:inherit;line-height:0;cursor:pointer;border-radius:var(--r-sm)}
 .reasoning-toggle:hover{color:var(--text)}
 .reasoning-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.reasoning-chevron{width:6px;height:6px;border-inline-end:1.5px solid currentColor;border-block-end:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg);transition:transform .15s ease}
-.reasoning-toggle[aria-expanded=true] .reasoning-chevron{transform:translateY(1px) rotate(-135deg)}
 .activity[data-kind=webSearch] summary{overflow-wrap:anywhere}
 .activity[data-kind=webSearch] pre{font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .activity[data-kind=webSearch] a{color:var(--green);text-underline-offset:3px}
@@ -301,23 +299,30 @@ main{background:var(--page);overflow:hidden}
 .reasoning-body{white-space:normal;overflow-wrap:anywhere}
 .activity-body:empty{display:none}
 .activity:not([open]) .detail-more{display:none}
-/* 消息操作按需浮出，平时不显示也不占版面：桌面悬停、键盘聚焦，或触屏点按消息
-   （timeline.js 打上 data-actions-open）时，在消息角上浮出一条小工具条。
-   助手回复浮在右上角，越过上边缘落进与上一行的间距；用户气泡宽屏贴在左侧留白，
-   窄屏落在气泡下方的间距里。 */
+/* 助手回复的操作按需浮在右下角，越过上一条回复之后的间距。用户消息左侧的
+   复制按钮常驻；编辑、分支等其他操作仍在桌面悬停、键盘聚焦或触屏点按时浮出。
+   常驻复制不带卡片底色，完整工具条出现时才恢复边框与背景。 */
 .message{position:relative}
-.message-actions{position:absolute;z-index:2;gap:2px;flex-wrap:nowrap;margin:0;padding:2px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);box-shadow:var(--shadow-2);opacity:0;pointer-events:none;transition:opacity .12s ease}
+.message-actions{position:absolute;z-index:2;display:flex;gap:2px;flex-wrap:nowrap;margin:0;padding:2px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);box-shadow:var(--shadow-2);opacity:0;pointer-events:none;transition:opacity .12s ease}
 .message-actions:not(:has(button)){display:none}
 .message[data-actions-open]>.message-actions,.message:has(>.message-actions :focus-visible)>.message-actions{opacity:1;pointer-events:auto}
 @media (hover:hover){.message:hover>.message-actions{opacity:1;pointer-events:auto}}
-.message.assistant>.message-actions{top:-22px;right:0}
+.message.assistant>.message-actions{bottom:-22px;right:0}
 .message-actions button{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:var(--r-sm);color:var(--muted)}
 .message-actions button:hover{color:var(--text);background:var(--surface)}
 .message-actions button>span{display:inline-flex}
 .message-actions .icon-done,.message-actions .copied .icon-idle{display:none}
 .message-actions .copied .icon-done{display:inline-flex}
 .message-actions .copied{color:var(--green)}
-.message.user>.message-actions{top:auto;bottom:0;right:100%;margin:0 6px 0 0}
+.message.user>.message-actions{top:auto;bottom:0;right:100%;margin:0 6px 0 0;opacity:1;pointer-events:auto;border-color:transparent;background:transparent;box-shadow:none}
+.message.user>.message-actions .message-copy{order:1}
+.message.user>.message-actions button:not(.message-copy){display:none}
+.message.user[data-actions-open]>.message-actions,.message.user:has(>.message-actions :focus-visible)>.message-actions{border-color:var(--line);background:var(--raised);box-shadow:var(--shadow-2)}
+.message.user[data-actions-open]>.message-actions button:not(.message-copy),.message.user:has(>.message-actions :focus-visible)>.message-actions button:not(.message-copy){display:inline-flex}
+@media (hover:hover){
+  .message.user:hover>.message-actions{border-color:var(--line);background:var(--raised);box-shadow:var(--shadow-2)}
+  .message.user:hover>.message-actions button:not(.message-copy){display:inline-flex}
+}
 .markdown-body blockquote{color:var(--muted);border-color:var(--control)}
 .markdown-body code{background:var(--code)}
 .markdown-body pre code{background:none}

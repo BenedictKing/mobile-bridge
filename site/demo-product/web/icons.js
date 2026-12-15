@@ -18,9 +18,17 @@ const BridgeIcons={
   close(){return this.icon('M6 6l12 12M18 6 6 18');},
   plus(){return this.icon('M12 5v14M5 12h14');},
   // 思考摘要的标识：左右脑轮廓加中缝（Lucide brain 线稿，ISC 许可）。
-  brain(width=16){
+  brain(width=16,state='static'){
     const svg=this.icon('M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18ZM12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18ZM15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4M17.599 6.5a3 3 0 0 0 .399-1.375M6.003 5.125A3 3 0 0 0 6.401 6.5M3.477 10.896a4 4 0 0 1 .585-.396M19.938 10.5a4 4 0 0 1 .585.396M6 18a4 4 0 0 1-1.967-.516M19.967 17.484A4 4 0 0 1 18 18',width,1.8);
     svg.setAttribute('stroke-linejoin','round');svg.classList.add('reasoning-icon');
+    svg.setAttribute('data-reasoning-state',state===true?'expanded':state===false?'collapsed':'static');
+    if(typeof state==='boolean'){
+      const badge=document.createElementNS('http://www.w3.org/2000/svg','circle');
+      badge.setAttribute('cx','18');badge.setAttribute('cy','18');badge.setAttribute('r','5');badge.setAttribute('fill','var(--surface)');badge.setAttribute('stroke','none');
+      const mark=document.createElementNS('http://www.w3.org/2000/svg','path');
+      mark.setAttribute('d',state?'M15 18h6':'M15 18h6M18 15v6');mark.setAttribute('stroke-width','2');mark.classList.add('reasoning-state-mark');
+      svg.append(badge,mark);
+    }
     return svg;
   }
 };

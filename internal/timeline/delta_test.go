@@ -254,7 +254,7 @@ func TestIncrementalMatchesColdBuild(t *testing.T) {
 func TestReasoningPreviewTruncationMatchesAvailableText(t *testing.T) {
 	for _, kind := range []string{"reasoning", "agentThought"} {
 		t.Run(kind, func(t *testing.T) {
-			view := deltaView(1, "一行思考摘要", strings.Repeat("思", activityPreview), strings.Repeat("想", activityPreview+1), strings.Repeat(" ", activityPreview+1))
+			view := deltaView(1, "一行思考摘要", strings.Repeat("思", reasoningPreview), strings.Repeat("想", reasoningPreview+1), strings.Repeat(" ", reasoningPreview+1))
 			messages := view.MustGet("turns").(*jsoncompat.Array).Items[0].(*jsoncompat.Object).MustGet("messages").(*jsoncompat.Array)
 			for _, message := range messages.Items {
 				row := message.(*jsoncompat.Object)
@@ -266,7 +266,7 @@ func TestReasoningPreviewTruncationMatchesAvailableText(t *testing.T) {
 			rows := instance.Page(20, "").MustGet("rows").(*jsoncompat.Array).Items
 			for i, want := range []bool{false, false, true, false} {
 				row := rows[i].(*jsoncompat.Object)
-				if row.MustGet("truncated") != want || runeLen(row.MustGet("text").(string)) > activityPreview {
+				if row.MustGet("truncated") != want || runeLen(row.MustGet("text").(string)) > reasoningPreview {
 					t.Fatalf("row %d: truncated=%v want %v, text=%q", i, row.MustGet("truncated"), want, row.MustGet("text"))
 				}
 			}
