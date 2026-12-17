@@ -1347,10 +1347,12 @@ function composerCommandRows(query){
   // 不截断，否则 Agent 一多压缩命令就被挤出列表。
   rows.push(...migrationRows);
   const q=String(query||'').toLocaleLowerCase();
-  // 匹配度分档后稳定排序：命令本身以输入开头 > 别名以输入开头 > 命令包含输入 > 只在说明里命中。
-  // 输入 /compr 时 /compress 系列排在仅靠旧别名命中的 /compact 前面；同档内保持上面的自适应顺序。
+  // 匹配度分档后稳定排序：完整命中命令 > 命令本身以输入开头 > 别名以输入开头 > 命令包含输入 > 只在说明里命中。
+  // 输入 /compr 时 /compress 系列排在仅靠旧别名命中的 /compact 前面；打全 /compact 时回车选中的就是它；
+  // 同档内保持上面的自适应顺序。
   const rank=row=>{
     const token=row.token.toLocaleLowerCase(),aliases=(row.aliases||[]).map(alias=>alias.toLocaleLowerCase());
+    if(q&&token.trim()==='/'+q)return -1;
     if(token.startsWith('/'+q))return 0;
     if(aliases.some(alias=>alias.startsWith('/'+q)))return 1;
     if(token.includes(q)||aliases.some(alias=>alias.includes(q)))return 2;

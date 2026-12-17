@@ -200,7 +200,8 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
     await page.keyboard.type('/');
     await page.waitForSelector(PANEL+' .skill-suggestion');
     const all=await tokens();
-    const compression=['/compact','/compact full','/compact main','/compress',
+    // 默认档 main：/compress 打头，等价的 /compact main 与原生其余档位紧随，网关族在后。
+    const compression=['/compress','/compact main','/compact','/compact full',
       '/compress gateway','/compress gateway full','/compress gateway latest'];
     assert.deepEqual(all.slice(0,8),['/new',...compression],'压缩命令应紧跟 /new');
     assert.deepEqual(all.slice(8),kinds.map(kind=>'/'+kind),'迁移快捷命令跟在后面，一个不少');
@@ -220,7 +221,7 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
 
     // 输入 /compact 只剩原生三档。
     await page.keyboard.type('compact');
-    assert.deepEqual(await tokens(),['/compact','/compact full','/compact main']);
+    assert.deepEqual(await tokens(),['/compact','/compact main','/compact full']);
     assert.deepEqual(app.errors,[],'页面脚本报错');
   }finally{await app.context.close();}
 });

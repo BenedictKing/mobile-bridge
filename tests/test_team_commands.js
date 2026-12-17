@@ -273,7 +273,9 @@ test('command suggestions follow the chat mode',()=>{
   assert.match(gateways[0].description,/并打开/);
   assert.equal(team.composerCommandRows('gateway').length,0);
   // 前缀与别名过滤：输入 compact 只出原生三档；旧写法 /compress full|main|bare 作为别名仍能筛出对应的 /compact 行。
-  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact main','/compact','/compact full']);
+  // 完整命中的命令排第一，其余仍按默认档自适应。
+  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact','/compact main','/compact full']);
+  same(plain.composerCommandRows('compress').map(row=>row.token)[0],'/compress');
   // 命令本身前缀命中优先于旧别名命中：输入 compr / compress 时 /compress 系列排在 /compact 前面。
   for(const query of ['compr','compress'])
     same(plain.composerCommandRows(query).map(row=>row.token),
