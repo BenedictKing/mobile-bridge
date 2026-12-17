@@ -26,6 +26,12 @@ const (
 	MaxFile  = 20 * 1024 * 1024
 	MaxThumb = 1024 * 1024
 
+	// Folder attachments: one dropped directory, stored with its structure.
+	MaxFolder      = 100 * 1024 * 1024
+	MaxFolderFiles = 1000
+	MaxFolderPath  = 1024
+	MaxFolderDepth = 32
+
 	// DefaultRetention is how long an unreferenced phone upload survives
 	// before Collect removes it (Python's uploads.collect default of 7 days).
 	DefaultRetention = 7 * 24 * time.Hour
@@ -128,6 +134,80 @@ func (m *Manager) Put(thread, id, name string, data []byte) (*jsoncompat.Object,
 	return public(row), nil
 }
 
+// PutFolderFile stores one file of a dropped folder under a single attachment
+// id. The files land at internal/<name>/<rel>, and the attachment's localPath
+// is that folder, so agents receive one directory path the way desktop apps
+// pass a dragged folder. Re-sending identical content is idempotent.
+func (m *Manager) PutFolderFile(thread, id, name, rel string, data []byte) (*jsoncompat.Object, error) {
+	if err := validate(thread, id, name); err != nil {
+		return nil, err
+	}
+	segments := strings.Split(rel, "/")
+	if rel == "" || len([]byte(rel)) > MaxFolderPath || len(segments) > MaxFolderDepth {
+		return nil, errors.New("文件夹内路径无效")
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." || len([]byte(segment)) > 200 || !safeName.MatchString(segment) {
+			return nil, errors.New("文件夹内路径无效")
+		}
+	}
+	if len(data) > MaxFile {
+		return nil, errors.New("文件夹中的每个文件不能超过 20 MB")
+	}
+	digest := sha256.Sum256(data)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	root := filepath.Join(m.folder(thread, id), "internal", name)
+	row, err := m.Get(thread, id)
+	if err != nil {
+		if _, statErr := os.Stat(m.metaPath(thread, id)); statErr == nil {
+			return nil, err
+		}
+		row = jsoncompat.NewObject()
+		row.Set("id", id)
+		row.Set("name", name)
+		row.Set("folder", true)
+		row.Set("size", jsoncompat.Num(0))
+		row.Set("files", jsoncompat.Num(0))
+		row.Set("sha256", "")
+		row.Set("createdAt", time.Now().Unix())
+		row.Set("image", "")
+		row.Set("localPath", root)
+	} else if row.MustGet("folder") != true || row.MustGet("name") != name {
+		return nil, errors.New("同一附件标识不能用于不同文件")
+	}
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if !within(root, path) {
+		return nil, errors.New("文件夹内路径无效")
+	}
+	if existing, readErr := os.ReadFile(path); readErr == nil {
+		if sha256.Sum256(existing) != digest {
+			return nil, errors.New("同一附件标识不能用于不同文件")
+		}
+		return public(row), nil
+	}
+	size, _ := numberValue(row.MustGet("size"))
+	files, _ := numberValue(row.MustGet("files"))
+	if files+1 > MaxFolderFiles {
+		return nil, errors.New("文件夹最多包含 1000 个文件")
+	}
+	if size+float64(len(data)) > MaxFolder {
+		return nil, errors.New("文件夹总计不能超过 100 MB")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	if err := atomicfile.WriteWithParents(path, data); err != nil {
+		return nil, errors.New("文件夹内路径无效")
+	}
+	row.Set("size", jsoncompat.Num(int(size)+len(data)))
+	row.Set("files", jsoncompat.Num(int(files)+1))
+	if err := m.writeMeta(thread, id, row); err != nil {
+		return nil, err
+	}
+	return public(row), nil
+}
+
 func (m *Manager) Get(thread, id string) (*jsoncompat.Object, error) {
 	if !safeThread.MatchString(thread) {
 		return nil, errors.New("会话标识无效")
@@ -149,7 +229,7 @@ func (m *Manager) Get(thread, id string) (*jsoncompat.Object, error) {
 	if err != nil || !within(filepath.Join(m.folder(thread, id), "internal"), resolved) {
 		return nil, errors.New("附件路径无效")
 	}
-	if info, statErr := os.Stat(resolved); statErr != nil || !info.Mode().IsRegular() {
+	if info, statErr := os.Stat(resolved); statErr != nil || (row.MustGet("folder") == true) != info.IsDir() || (!info.IsDir() && !info.Mode().IsRegular()) {
 		return nil, errors.New("附件已不可用，请重新上传")
 	}
 	return row, nil
@@ -384,7 +464,7 @@ func numberValue(value any) (float64, bool) {
 
 func public(row *jsoncompat.Object) *jsoncompat.Object {
 	result := jsoncompat.NewObject()
-	for _, key := range []string{"id", "name", "size", "image", "thumb", "thumbWidth", "thumbHeight"} {
+	for _, key := range []string{"id", "name", "size", "image", "thumb", "thumbWidth", "thumbHeight", "folder", "files"} {
 		if value, ok := row.Get(key); ok {
 			result.Set(key, value)
 		}

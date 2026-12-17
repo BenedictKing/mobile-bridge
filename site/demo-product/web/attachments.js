@@ -1,4 +1,6 @@
 'use strict';
+// 与网关 uploads.MaxFolderFiles 保持一致。
+const MAX_FOLDER_FILES=1000;
 class ChatAttachments {
   constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail}){
     Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail,drop});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
@@ -23,35 +25,49 @@ class ChatAttachments {
       if(files.length)this.add(files);
     });
   }
-  // 递归展开拖入的文件夹：跳过隐藏项与空文件；收集数超过单条消息上限就停止遍历，交给 add 统一报错。
+  // 文件夹整体作为一个附件：保留目录结构逐个上传，Agent 收到的是网关上这个文件夹的路径。
+  // 跳过以 . 开头的隐藏项；文件数超过上限即停止遍历，交给 add 统一报错。
   async addEntries(entries){
     if(!this.key||this.locked)return;
-    const key=this.key,limit=10-this.rows.length,files=[];
+    const key=this.key,items=[];
     const file=entry=>new Promise((resolve,reject)=>entry.file(resolve,reject));
     const batch=reader=>new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
-    const walk=async(entry,nested)=>{
-      if(files.length>limit||(nested&&entry.name.startsWith('.')))return;
-      if(entry.isFile){const value=await file(entry);if(value.size||!nested)files.push(value);return;}
+    const walk=async(entry,prefix,folder)=>{
+      if(folder.items.length>MAX_FOLDER_FILES||entry.name.startsWith('.'))return;
+      if(entry.isFile){const value=await file(entry);folder.items.push({file:value,path:prefix+entry.name});folder.size+=value.size;return;}
       if(!entry.isDirectory)return;
       const reader=entry.createReader(),children=[];
       for(let rows=await batch(reader);rows.length;rows=await batch(reader))children.push(...rows);
-      for(const child of children.sort((a,b)=>a.name.localeCompare(b.name)))await walk(child,true);
+      for(const child of children.sort((a,b)=>a.name.localeCompare(b.name)))await walk(child,prefix+entry.name+'/',folder);
     };
-    try{for(const entry of entries)await walk(entry,false);}
-    catch{if(this.key===key){this.error='无法读取拖入的文件夹';this.render();}return;}
-    if(this.key!==key)return;
-    if(!files.length){this.error='文件夹中没有可添加的文件';this.render();return;}
-    this.add(files);
+    try{
+      for(const entry of entries){
+        if(entry.isFile)items.push(await file(entry));
+        else if(entry.isDirectory){
+          const folder={folder:true,name:entry.name,size:0,items:[]};
+          const reader=entry.createReader(),children=[];
+          for(let rows=await batch(reader);rows.length;rows=await batch(reader))children.push(...rows);
+          for(const child of children.sort((a,b)=>a.name.localeCompare(b.name)))await walk(child,'',folder);
+          items.push(folder);
+        }
+      }
+    }catch{if(this.key===key){this.error='无法读取拖入的文件夹';this.render();}return;}
+    if(this.key===key)this.add(items);
   }
   open(key){this.key=key;this.error='';if(!this.drafts.has(key)){let saved=[];try{saved=JSON.parse(sessionStorage.getItem('attachments:'+key)||'[]');}catch{}this.drafts.set(key,saved.map(row=>({...row,status:'ready'})));}this.rows=this.drafts.get(key);this.render();}
-  save(key,rows){try{sessionStorage.setItem('attachments:'+key,JSON.stringify(rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight})=>({id,name,size,image,thumb,thumbWidth,thumbHeight}))));}catch{}}
+  save(key,rows){try{sessionStorage.setItem('attachments:'+key,JSON.stringify(rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files})=>({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files}))));}catch{}}
   add(files){
     if(!this.key||this.locked)return;
+    const folders=files.filter(f=>f.folder),plain=files.filter(f=>!f.folder);
     if(this.rows.length+files.length>10){this.error='每条消息最多添加 10 个不同附件';this.render();return;}
-    if(files.some(f=>!f.size||f.size>20*1024*1024)){this.error='每个附件需为 1 字节至 20 MB';this.render();return;}
+    if(plain.some(f=>!f.size||f.size>20*1024*1024)){this.error='每个附件需为 1 字节至 20 MB';this.render();return;}
+    if(folders.some(f=>!f.items.length)){this.error='文件夹中没有可添加的文件';this.render();return;}
+    if(folders.some(f=>f.items.length>MAX_FOLDER_FILES)){this.error='文件夹最多包含 1000 个文件';this.render();return;}
+    if(folders.some(f=>f.items.some(item=>item.file.size>20*1024*1024))){this.error='文件夹中的每个文件不能超过 20 MB';this.render();return;}
     if([...this.rows,...files].reduce((n,f)=>n+f.size,0)>100*1024*1024){this.error='每条消息的附件总计不能超过 100 MB';this.render();return;}
     this.error='';const key=this.key,rows=this.rows;
     for(const file of files){
+      if(file.folder){rows.push({id:uuid(),name:file.name,size:file.size,folder:true,files:file.items.length,items:file.items,done:0,status:'pending'});continue;}
       const row={id:uuid(),name:file.name,size:file.size,file,status:'pending'};
       if(typeof File!=='undefined'&&file instanceof File&&typeof URL?.createObjectURL==='function')row.objectUrl=URL.createObjectURL(file);
       rows.push(row);
@@ -63,7 +79,20 @@ class ChatAttachments {
       if(row.status!=='pending'||!rows.includes(row))continue;
       row.status='uploading';if(this.key===key)this.render();
       try{
-        const result=await this.upload(key,row.id,row.file);Object.assign(row,result,{status:'ready'});
+        if(row.folder){
+          // 逐个上传并记录进度；重试从未完成处继续，服务端对相同内容幂等。
+          let result;
+          while(row.done<row.items.length){
+            const item=row.items[row.done];
+            result=await this.upload(key,row.id,item.file,{name:row.name,path:item.path});
+            row.done++;
+            if(!rows.includes(row))break;
+            if(this.key===key)this.render();
+          }
+          Object.assign(row,result||{},{status:'ready'});delete row.items;
+        }else{
+          const result=await this.upload(key,row.id,row.file);Object.assign(row,result,{status:'ready'});
+        }
         if(row.image&&this.thumbnail){
           try{
             const thumb=await this.thumbnail(key,row.id,row.file);
@@ -129,9 +158,11 @@ class ChatAttachments {
         }
         image.onerror=()=>{if(!image.dataset.publicFallback)image.remove();};card.append(image);
       }
-      info.append(node('strong',row.name));
-      const status=row.status==='ready'?t('已上传'):row.status==='failed'?t(row.error):t('正在上传…');
-      info.append(node('small',(row.size/1024/1024>=1?(row.size/1024/1024).toFixed(1)+' MB':Math.ceil(row.size/1024)+' KB')+' · '+status,row.status==='failed'?'error':''));card.append(info);
+      info.append(node('strong',row.folder?row.name+'/':row.name));
+      const progress=row.folder&&row.status==='uploading'?' '+row.done+'/'+row.files:'';
+      const status=row.status==='ready'?t('已上传'):row.status==='failed'?t(row.error):t('正在上传…')+progress;
+      const size=(row.size/1024/1024>=1?(row.size/1024/1024).toFixed(1)+' MB':Math.ceil(row.size/1024)+' KB');
+      info.append(node('small',(row.folder?row.files+' '+t('个文件 · 文件夹')+' · ':'')+size+' · '+status,row.status==='failed'?'error':''));card.append(info);
       if(row.status==='failed'){
         const retry=node('button',t('重试'),'plain');retry.type='button';retry.disabled=this.locked;
         retry.onclick=()=>{row.status='pending';this.uploadPending(this.key,this.rows);};card.append(retry);

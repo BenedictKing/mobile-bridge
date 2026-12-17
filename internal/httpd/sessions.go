@@ -322,7 +322,12 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 			h.fail(http.StatusBadRequest, errorBody(err.Error()))
 			return true
 		}
-		result, putErr := h.server.Uploads.Put(threadID, id, name, data)
+		result, putErr := (*jsoncompat.Object)(nil), error(nil)
+		if rel := queryValue(query, "path", ""); rel != "" {
+			result, putErr = h.server.Uploads.PutFolderFile(threadID, id, name, rel, data)
+		} else {
+			result, putErr = h.server.Uploads.Put(threadID, id, name, data)
+		}
 		if putErr != nil {
 			h.fail(http.StatusBadRequest, errorBody(putErr.Error()))
 		} else {
