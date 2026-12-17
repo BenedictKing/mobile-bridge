@@ -941,6 +941,11 @@ func runGateway(args []string) {
 			return codebuddy.ListSessions(home)
 		}
 		manager.NativeListExclusive = true
+		// WorkBuddy 桌面 App 的会话在 ~/.workbuddy，网关拉起的 codebuddy --acp
+		// 用 ~/.codebuddy，无法 session/load 它们：按桌面会话只读跟随转录。
+		manager.OwnerProbe = func(sessionID string) (owned, known bool) {
+			return codebuddy.DesktopOwned(home, sessionID)
+		}
 		cbReader := codebuddy.NewTranscriptReader(home)
 		manager.NativeTranscript = cbReader.Load
 		manager.NativeReset = cbReader.Reset

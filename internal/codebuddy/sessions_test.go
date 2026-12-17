@@ -127,8 +127,8 @@ func TestMetaReaderUsesLastMessageTime(t *testing.T) {
 	// Session with tool events
 	writeTranscript(t, filepath.Join(dir, "sess-3.jsonl"),
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"run test"}],"timestamp":1792378700000}
-{"type":"tool-use","timestamp":1792378710000}
-{"type":"tool-result","timestamp":1792378720000}
+{"type":"function_call","callId":"c1","name":"Bash","timestamp":1792378710000}
+{"type":"function_call_result","callId":"c1","status":"completed","timestamp":1792378720000}
 {"type":"session-meta","sessionId":"sess-3","timestamp":1792378800000}
 `)
 
@@ -262,5 +262,38 @@ func TestMetaReaderIgnoresParasiticMetaOnlyCopy(t *testing.T) {
 	_, ms := MetaReader(home)("sess-live")
 	if ms != 1793340600000 {
 		t.Fatalf("time = %d, want 1793340600000 (real copy's last message, not the parasite's load stamps)", ms)
+	}
+}
+
+func TestListSessionsIncludesWorkBuddyDesktopStore(t *testing.T) {
+	home := t.TempDir()
+	writeTranscript(t, filepath.Join(ProjectsDir(home), "Users-test-cli", "cli-1.jsonl"),
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"cli chat"}],"sessionId":"cli-1","cwd":"/work/cli"}
+`)
+	writeTranscript(t, filepath.Join(DesktopProjectsDir(home), "Users-test-app", "app-1.jsonl"),
+		`{"type":"ai-title","aiTitle":"桌面对话","sessionId":"app-1","cwd":"/work/app"}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}],"sessionId":"app-1","cwd":"/work/app"}
+`)
+	rows := ListSessions(home)
+	titles := map[string]string{}
+	for _, row := range rows {
+		id, _ := row.MustGet("sessionId").(string)
+		title, _ := row.MustGet("title").(string)
+		titles[id] = title
+	}
+	if len(rows) != 2 || titles["cli-1"] != "cli chat" || titles["app-1"] != "桌面对话" {
+		t.Fatalf("rows = %v", titles)
+	}
+	if owned, known := DesktopOwned(home, "app-1"); !owned || !known {
+		t.Fatalf("app-1 owned=%v known=%v", owned, known)
+	}
+	if owned, known := DesktopOwned(home, "cli-1"); owned || !known {
+		t.Fatalf("cli-1 owned=%v known=%v", owned, known)
+	}
+	if _, known := DesktopOwned(home, "missing"); known {
+		t.Fatal("missing session must be unknown")
+	}
+	if snapshot, err := TranscriptReader(home)("app-1"); err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("desktop transcript snapshot=%v err=%v", snapshot, err)
 	}
 }

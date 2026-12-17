@@ -39,7 +39,7 @@ func TranscriptReader(home string) func(string) (*acpview.NativeSnapshot, error)
 // NewTranscriptReader returns a reader whose Load and Reset methods can be
 // wired to manager.NativeTranscript and manager.NativeReset respectively.
 func NewTranscriptReader(home string) *historyReader {
-	return &historyReader{index: &transcriptIndex{root: ProjectsDir(home)},
+	return &historyReader{index: &transcriptIndex{roots: Roots(home)},
 		signatures: map[string]string{}, pending: map[string]bool{}}
 }
 
@@ -141,7 +141,24 @@ func readHistory(path string, stale bool) (*acpview.NativeSnapshot, error) {
 			}
 			continue
 		}
-		if kind != "message" {
+		switch kind {
+		case "reasoning":
+			// CodeBuddy CLI / WorkBuddy 把思考、工具调用与结果写成独立记录，
+			// 不是 message 内的 thinking/tool_use 块。
+			builder.Thought(reasoningText(event))
+			continue
+		case "function_call":
+			id, _ := event.MustGet("callId").(string)
+			name, _ := event.MustGet("name").(string)
+			builder.Tool(id, name, toolArguments(event.MustGet("arguments")))
+			continue
+		case "function_call_result":
+			id, _ := event.MustGet("callId").(string)
+			status, _ := event.MustGet("status").(string)
+			builder.ToolResult(id, toolOutput(event.MustGet("output")), status != "" && status != "completed")
+			continue
+		case "message":
+		default:
 			continue
 		}
 		role, _ := event.MustGet("role").(string)
@@ -230,4 +247,56 @@ func applyAssistant(builder *acpview.NativeBuilder, content any) {
 			builder.Tool(id, name, block.MustGet("input"))
 		}
 	}
+}
+
+// reasoningText joins a reasoning record's text parts; rawContent carries the
+// model's reasoning_text blocks, content the (often empty) summary blocks.
+func reasoningText(event *jsoncompat.Object) string {
+	parts := []string{}
+	for _, key := range []string{"rawContent", "content"} {
+		blocks, _ := event.MustGet(key).(*jsoncompat.Array)
+		if blocks == nil {
+			continue
+		}
+		for _, item := range blocks.Items {
+			block, _ := item.(*jsoncompat.Object)
+			if block == nil {
+				continue
+			}
+			if text, _ := block.MustGet("text").(string); strings.TrimSpace(text) != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			break
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// toolArguments decodes the JSON-string arguments of a function_call so the
+// tool card can show its command/path; undecodable text stays as-is.
+func toolArguments(value any) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	if decoded, err := jsoncompat.Unmarshal([]byte(text)); err == nil {
+		return decoded
+	}
+	return text
+}
+
+// toolOutput flattens a function_call_result output ({type:text,text} or a
+// list of such blocks) to the text the tool card shows.
+func toolOutput(value any) any {
+	switch typed := value.(type) {
+	case *jsoncompat.Object:
+		if text, ok := typed.MustGet("text").(string); ok {
+			return text
+		}
+	case *jsoncompat.Array:
+		return acpview.Text(typed)
+	}
+	return value
 }

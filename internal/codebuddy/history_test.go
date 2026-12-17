@@ -103,3 +103,42 @@ func TestReadHistoryDerivesContextUsage(t *testing.T) {
 		t.Fatalf("usage=%s", jsoncompat.EncodeCompact(snapshot.Usage))
 	}
 }
+
+// CodeBuddy CLI / WorkBuddy 的真实转录把思考、工具调用与结果写成独立记录。
+func TestTranscriptReaderReadsStandaloneToolAndReasoningRecords(t *testing.T) {
+	home := t.TempDir()
+	const id = "sess-real"
+	writeTranscript(t, filepath.Join(DesktopProjectsDir(home), "Users-test-work", id+".jsonl"),
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"看看目录"}],"cwd":"/work","timestamp":1000}
+{"type":"reasoning","content":[],"rawContent":[{"type":"reasoning_text","text":"先列目录"}],"timestamp":1100}
+{"type":"function_call","callId":"c1","name":"Bash","arguments":"{\"command\":\"ls -la\"}","timestamp":1200}
+{"type":"function_call_result","callId":"c1","name":"Bash","status":"completed","output":{"type":"text","text":"3 files"},"timestamp":1300}
+{"type":"function_call","callId":"c2","name":"Write","arguments":"{\"file_path\":\"/work/a.md\"}","timestamp":1400}
+{"type":"function_call_result","callId":"c2","name":"Write","status":"incomplete","output":{"type":"text","text":"Error: File has not been read yet"},"timestamp":1500}
+{"type":"message","role":"assistant","content":[{"type":"output_text","text":"目录里有 3 个文件"}],"timestamp":1600}
+`)
+	snapshot, err := TranscriptReader(home)(id)
+	if err != nil || snapshot == nil || len(snapshot.Turns) != 1 {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	messages, _ := snapshot.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	kinds := []string{}
+	for _, item := range messages.Items {
+		row := item.(*jsoncompat.Object)
+		kind, _ := row.MustGet("kind").(string)
+		kinds = append(kinds, kind)
+	}
+	if got := strings.Join(kinds, ","); got != "userMessage,agentThought,toolCall,toolCall,agentMessage" {
+		t.Fatalf("kinds = %s\n%s", got, jsoncompat.EncodeCompact(messages))
+	}
+	encoded := string(jsoncompat.EncodeCompact(messages))
+	for _, want := range []string{"先列目录", "ls -la", "3 files", "File has not been read yet", "目录里有 3 个文件"} {
+		if !strings.Contains(encoded, want) {
+			t.Fatalf("missing %q in %s", want, encoded)
+		}
+	}
+	failed := messages.Items[3].(*jsoncompat.Object)
+	if status, _ := failed.MustGet("status").(string); status != "failed" {
+		t.Fatalf("incomplete tool result status = %q", status)
+	}
+}

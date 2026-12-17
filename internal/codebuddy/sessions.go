@@ -32,6 +32,39 @@ func ProjectsDir(home string) string {
 	return filepath.Join(home, ".codebuddy", "projects")
 }
 
+// DesktopProjectsDir is the WorkBuddy desktop app's transcript root. The app
+// embeds the same CodeBuddy agent with ~/.workbuddy as its config dir, so its
+// chats use the same JSONL layout but never appear under ~/.codebuddy.
+func DesktopProjectsDir(home string) string {
+	return filepath.Join(home, ".workbuddy", "projects")
+}
+
+// Roots lists every transcript root the gateway reads, CLI store first.
+func Roots(home string) []string {
+	return []string{ProjectsDir(home), DesktopProjectsDir(home)}
+}
+
+// DesktopOwned reports whether a session lives only in the desktop app's
+// store. The gateway's codebuddy --acp uses ~/.codebuddy and cannot
+// session/load such a chat, so it is followed read-only from its transcript.
+// known=false when neither store holds the id.
+func DesktopOwned(home, sessionID string) (owned, known bool) {
+	if sessionID == "" || strings.ContainsAny(sessionID, `/\`) {
+		return false, false
+	}
+	inRoot := func(root string) bool {
+		matches, _ := filepath.Glob(filepath.Join(root, "*", sessionID+".jsonl"))
+		return len(matches) > 0
+	}
+	if inRoot(ProjectsDir(home)) {
+		return false, true
+	}
+	if inRoot(DesktopProjectsDir(home)) {
+		return true, true
+	}
+	return false, false
+}
+
 // transcriptLine is the subset of the JSONL row shapes a list row needs.
 type transcriptLine struct {
 	Type      string `json:"type"`
@@ -52,10 +85,43 @@ type transcriptLine struct {
 // are skipped: session/load needs a cwd, so they could never be opened. A
 // missing store yields nil.
 func ListSessions(home string) []*jsoncompat.Object {
-	projectsDir := ProjectsDir(home)
+	rows := []*jsoncompat.Object{}
+	seen := map[string]int{}
+	found := false
+	for _, root := range Roots(home) {
+		rootRows, ok := listRoot(root)
+		if !ok {
+			continue
+		}
+		found = true
+		// One id can sit in both stores (or in several project slugs); keep
+		// the most recently written copy.
+		for _, row := range rootRows {
+			id, _ := row.MustGet("sessionId").(string)
+			if index, ok := seen[id]; ok {
+				if updatedAt(row) > updatedAt(rows[index]) {
+					rows[index] = row
+				}
+				continue
+			}
+			seen[id] = len(rows)
+			rows = append(rows, row)
+		}
+	}
+	if !found {
+		return nil
+	}
+	return rows
+}
+
+func updatedAt(row *jsoncompat.Object) int64 {
+	return parseTranscriptTime(row.MustGet("updatedAt"))
+}
+
+func listRoot(projectsDir string) ([]*jsoncompat.Object, bool) {
 	projects, err := os.ReadDir(projectsDir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	rows := []*jsoncompat.Object{}
 	for _, project := range projects {
@@ -77,7 +143,7 @@ func ListSessions(home string) []*jsoncompat.Object {
 			}
 		}
 	}
-	return rows
+	return rows, true
 }
 
 // readSessionRow scans one transcript's head for the list-row facts; nil when
@@ -157,7 +223,7 @@ const transcriptIndexTTL = 30 * time.Second
 // parasitic meta-only copies a load answered under a foreign cwd leaves in
 // that project's slug. Titles stay empty: ListSessions already carries them.
 func MetaReader(home string) func(sessionID string) (string, int64) {
-	index := &transcriptIndex{root: ProjectsDir(home)}
+	index := &transcriptIndex{roots: Roots(home)}
 	return func(sessionID string) (string, int64) {
 		if sessionID == "" || strings.ContainsAny(sessionID, `/\`) {
 			return "", 0
@@ -173,7 +239,7 @@ func MetaReader(home string) func(sessionID string) (string, int64) {
 // is the max across them all, not the newest-mtime one (the parasitic copy is
 // exactly the one the preload keeps touching).
 type transcriptIndex struct {
-	root  string
+	roots []string
 	mu    sync.Mutex
 	at    time.Time
 	files map[string][]string
@@ -191,7 +257,13 @@ func (i *transcriptIndex) resolve(sessionID string) []string {
 func (i *transcriptIndex) rebuild() {
 	i.files = map[string][]string{}
 	i.at = time.Now()
-	projects, err := os.ReadDir(i.root)
+	for _, root := range i.roots {
+		i.scan(root)
+	}
+}
+
+func (i *transcriptIndex) scan(root string) {
+	projects, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
@@ -199,7 +271,7 @@ func (i *transcriptIndex) rebuild() {
 		if !project.IsDir() {
 			continue
 		}
-		dir := filepath.Join(i.root, project.Name())
+		dir := filepath.Join(root, project.Name())
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -302,7 +374,7 @@ func scanLastTranscriptTime(buffer []byte, partialFirst bool) int64 {
 			continue
 		}
 		// Prefer message events (user interaction) over session-meta (loads)
-		if record.Type == "message" || record.Type == "tool-result" || record.Type == "tool-use" {
+		if record.Type == "message" || record.Type == "function_call" || record.Type == "function_call_result" {
 			if ms := parseTranscriptTime(record.Timestamp); ms > 0 {
 				return ms
 			}
