@@ -3,6 +3,7 @@ package uploads
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -63,5 +64,21 @@ func TestFolderUploadRejectsUnsafePathsAndConflicts(t *testing.T) {
 	}
 	if _, err := manager.PutFolderFile("thread-1", file, "a.txt", "b.txt", []byte("x")); err == nil {
 		t.Fatal("a single-file id cannot become a folder")
+	}
+}
+
+func TestFolderUploadCapsFileCount(t *testing.T) {
+	manager := New(t.TempDir())
+	id := uuid.NewString()
+	for i := 0; i < MaxFolderFiles; i++ {
+		if _, err := manager.PutFolderFile("thread-1", id, "src", "f"+strconv.Itoa(i), []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := manager.PutFolderFile("thread-1", id, "src", "one-more", []byte("x")); err == nil {
+		t.Fatalf("file %d must be rejected", MaxFolderFiles+1)
+	}
+	if _, err := manager.PutFolderFile("thread-1", id, "src", "f0", []byte("x")); err != nil {
+		t.Fatalf("resending a stored file stays idempotent at the cap: %v", err)
 	}
 }

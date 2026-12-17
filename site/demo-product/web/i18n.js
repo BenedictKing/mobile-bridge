@@ -1970,7 +1970,7 @@ const en={
   "松开以添加附件": "Drop to attach",
   "无法读取拖入的文件夹": "Couldn’t read the dropped folder",
   "文件夹中没有可添加的文件": "The folder has no files to attach",
-  "文件夹最多包含 1000 个文件": "A folder can contain up to 1,000 files",
+  "文件夹最多包含 20 个文件": "A folder can contain up to 20 files",
   "文件夹中的每个文件不能超过 20 MB": "Each file in a folder must be 20 MB or smaller",
   "文件夹总计不能超过 100 MB": "A folder must total no more than 100 MB",
   "文件夹内路径无效": "Invalid path inside the folder",

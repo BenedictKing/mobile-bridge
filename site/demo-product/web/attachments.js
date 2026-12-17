@@ -1,6 +1,6 @@
 'use strict';
 // 与网关 uploads.MaxFolderFiles 保持一致。
-const MAX_FOLDER_FILES=1000;
+const MAX_FOLDER_FILES=20;
 class ChatAttachments {
   constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail}){
     Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail,drop});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
@@ -62,7 +62,7 @@ class ChatAttachments {
     if(this.rows.length+files.length>10){this.error='每条消息最多添加 10 个不同附件';this.render();return;}
     if(plain.some(f=>!f.size||f.size>20*1024*1024)){this.error='每个附件需为 1 字节至 20 MB';this.render();return;}
     if(folders.some(f=>!f.items.length)){this.error='文件夹中没有可添加的文件';this.render();return;}
-    if(folders.some(f=>f.items.length>MAX_FOLDER_FILES)){this.error='文件夹最多包含 1000 个文件';this.render();return;}
+    if(folders.some(f=>f.items.length>MAX_FOLDER_FILES)){this.error='文件夹最多包含 20 个文件';this.render();return;}
     if(folders.some(f=>f.items.some(item=>item.file.size>20*1024*1024))){this.error='文件夹中的每个文件不能超过 20 MB';this.render();return;}
     if([...this.rows,...files].reduce((n,f)=>n+f.size,0)>100*1024*1024){this.error='每条消息的附件总计不能超过 100 MB';this.render();return;}
     this.error='';const key=this.key,rows=this.rows;

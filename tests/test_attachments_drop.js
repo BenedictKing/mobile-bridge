@@ -78,7 +78,7 @@ test('a failed folder upload resumes from the first missing file on retry',async
 test('folder limits and empty folders are reported without adding anything',async()=>{
   for(const [children,error] of [
     [[],'文件夹中没有可添加的文件'],
-    [Array.from({length:1001},(_,i)=>fileEntry('f'+i)),'文件夹最多包含 1000 个文件'],
+    [Array.from({length:21},(_,i)=>fileEntry('f'+i)),'文件夹最多包含 20 个文件'],
     [[fileEntry('huge.bin',21*1024*1024)],'文件夹中的每个文件不能超过 20 MB'],
   ]){
     const {attachments,fire}=setup();

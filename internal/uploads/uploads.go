@@ -28,7 +28,7 @@ const (
 
 	// Folder attachments: one dropped directory, stored with its structure.
 	MaxFolder      = 100 * 1024 * 1024
-	MaxFolderFiles = 1000
+	MaxFolderFiles = 20
 	MaxFolderPath  = 1024
 	MaxFolderDepth = 32
 
@@ -189,7 +189,7 @@ func (m *Manager) PutFolderFile(thread, id, name, rel string, data []byte) (*jso
 	size, _ := numberValue(row.MustGet("size"))
 	files, _ := numberValue(row.MustGet("files"))
 	if files+1 > MaxFolderFiles {
-		return nil, errors.New("文件夹最多包含 1000 个文件")
+		return nil, errors.New("文件夹最多包含 20 个文件")
 	}
 	if size+float64(len(data)) > MaxFolder {
 		return nil, errors.New("文件夹总计不能超过 100 MB")
