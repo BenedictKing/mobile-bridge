@@ -6,9 +6,11 @@
 // 2. 关闭后不再弹出：Esc 或点击输入区外部关闭后，还在同一个斜杠词里时视图刷新、
 //    继续输入都不弹出（「没有匹配」提示也一样）；输入框仍有焦点时点击它、换一个词
 //    或重新打开聊天才重新出现。失焦后点回输入框继续输入不算重新请求。
+// 3. 命令完整列出：启用的 Agent 再多，压缩命令也排在最前，不被迁移快捷命令挤出列表。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {browserPath,launch,openApp,settle}=require('./helpers/nav-browser');
+const {createGateway}=require('./helpers/nav-gateway');
 
 const missingBrowser=!browserPath();
 if(missingBrowser&&process.env.CI)throw Error('CI 环境未找到 Chrome/Chromium：设置 CHROME_PATH');
@@ -176,6 +178,48 @@ test('「没有匹配」提示关闭后继续输入不再弹出',{skip},async()=
     await pollsAfter(page,3);
     await page.keyboard.type('z');
     assert.equal(await shown(page),false,'关闭后继续输入不应再弹出');
+    assert.deepEqual(app.errors,[],'页面脚本报错');
+  }finally{await app.context.close();}
+});
+
+// 启用的 Agent 再多，固定不变的压缩命令也排在最前、完整列出；迁移快捷命令跟在后面。
+test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},async()=>{
+  const kinds=['acpagent','acpagent-review','claude','codex','dsh','kimi','mcode','opencode','workbuddy','zcode'];
+  const base=createGateway(),agents=kinds.map(kind=>({kind,label:kind}));
+  const gateway={handle(method,pathname,url){
+    const {status,body}=base.handle(method,pathname,url);
+    if(body?.meta)body.meta={...body.meta,agents};
+    return {status,body};
+  }};
+  const app=await openApp(browser,{hash:'#chat-web~local',gateway});
+  const {page}=app;
+  const tokens=()=>page.evaluate(()=>[...document.querySelectorAll('#skill-suggestions .skill-suggestion strong')].map(node=>node.textContent));
+  try{
+    await page.focus('#message');
+    await page.keyboard.type('/');
+    await page.waitForSelector(PANEL+' .skill-suggestion');
+    const all=await tokens();
+    const compression=['/compress','/compress bare','/compress full','/compress main','/compress latest',
+      '/compress gateway','/compress gateway full','/compress gateway latest'];
+    assert.deepEqual(all.slice(0,9),['/new',...compression],'压缩命令应紧跟 /new');
+    assert.deepEqual(all.slice(9),kinds.map(kind=>'/'+kind),'迁移快捷命令跟在后面，一个不少');
+
+    // 只输入 / 时不用滚动就能看到原生压缩的几档。
+    const onScreen=await page.evaluate(selector=>{
+      const panel=document.querySelector(selector),top=panel.getBoundingClientRect().top+panel.clientTop,bottom=top+panel.clientHeight;
+      return [...panel.querySelectorAll('.skill-suggestion')].filter(item=>{const rect=item.getBoundingClientRect();return rect.top>=top-1&&rect.bottom<=bottom+1;}).map(item=>item.querySelector('strong').textContent);
+    },PANEL);
+    assert.ok(onScreen.includes('/compress main')&&onScreen.includes('/compress latest'),'首屏应能看到原生压缩的档位：'+onScreen.join(' | '));
+
+    // 从首项上移绕到末项（最后一个迁移命令）：列表滚到底，末项完整可见。
+    await page.keyboard.press('ArrowUp');
+    const last=await activeRow(page);
+    assert.equal(last.index,all.length-1);
+    visible(last,'绕到末项');
+
+    // /compact 是同一组命令的别名，照样筛得出来。
+    await page.keyboard.type('compact');
+    assert.deepEqual(await tokens(),compression);
     assert.deepEqual(app.errors,[],'页面脚本报错');
   }finally{await app.context.close();}
 });

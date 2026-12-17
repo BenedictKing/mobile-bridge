@@ -222,11 +222,12 @@ test('command suggestions follow the chat mode',()=>{
   const team=extract({team:true}),plain=extract({team:false});
   const teamRows=team.composerCommandRows(''),plainRows=plain.composerCommandRows('');
   assert.equal(teamRows.length,0);
+  // /new、8 个压缩命令和当前 Agent 的迁移行，共 10 行。
   assert.equal(plainRows.length,10);
   assert.equal(plainRows[0].token,'/new');
   assert.match(plainRows[0].label,/新建会话/);
   // 默认档行展示当前生效档位。
-  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[2];
+  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[1];
   assert.equal(customized.token,'/compress');
   assert.match(customized.description,/网关 · 完整/);
   // 网关三档齐全，描述按模式区分「换绑主控/并打开」。
@@ -242,6 +243,20 @@ test('command suggestions follow the chat mode',()=>{
   assert.equal(plain.composerCommandRows('bare').length,1);
   assert.equal(plain.composerCommandRows('nothing').length,0);
   assert.ok(plainRows.every(row=>row.label&&row.description),'rows need visible label and description');
+});
+
+test('enabled agents never push compression commands out of the suggestions',()=>{
+  const flow=extract();
+  flow.state={id:'chat',agent:'kimi',host:'local',capabilities:['goals'],goalRuntimeAvailable:true,
+    agents:['acpagent','acpagent-review','claude','codex','dsh','kimi','mcode','opencode','workbuddy','zcode'].map(kind=>({kind,label:kind}))};
+  // 固定不变的命令在前：/new、/goal 和 8 个压缩命令；随启用 Agent 增多的迁移快捷命令跟在后面。
+  // 此前整表截断在 10 行，启用的 Agent 一多，压缩命令就被迁移行整个挤出列表。
+  const tokens=flow.composerCommandRows('').map(row=>row.token);
+  same(tokens.slice(0,10),[
+    '/new','/goal ','/compress','/compress bare','/compress full','/compress main','/compress latest',
+    '/compress gateway','/compress gateway full','/compress gateway latest',
+  ]);
+  same(tokens.slice(10),['/acpagent','/acpagent-review','/claude','/codex','/dsh','/kimi','/mcode','/opencode','/workbuddy','/zcode']);
 });
 
 function extractNewContext({runs=[],confirm=true,cancelError}={}){

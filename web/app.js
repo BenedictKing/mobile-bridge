@@ -1326,9 +1326,11 @@ function composerCommandRows(query){
     const current=agent.kind===state?.agent;
     migrationRows.push({command:true,token:'/'+agent.kind,aliases:['/migrate '+agent.kind],label:current?t('当前 Agent 压缩并新建会话'):t('迁移到 ')+(agent.label||agent.kind),description:(current?gatewayDescription+'；':'')+t('默认复制主要历史；可追加范围与后续指示')});
   }
-  rows.splice(1,0,...migrationRows);
+  // 迁移快捷命令随启用的 Agent 增多，排在固定不变的压缩命令之后；命令完整列出、
+  // 不截断，否则 Agent 一多压缩命令就被挤出列表。
+  rows.push(...migrationRows);
   const q=String(query||'').toLocaleLowerCase();
-  return rows.filter(row=>[row.token,...(row.aliases||[]),row.token.replace('/compress','/compact'),row.label,row.description].join(' ').toLocaleLowerCase().includes(q)).slice(0,10);
+  return rows.filter(row=>[row.token,...(row.aliases||[]),row.token.replace('/compress','/compact'),row.label,row.description].join(' ').toLocaleLowerCase().includes(q));
 }
 // parseCompactCommand 识别压缩命令（所有会话）：范围后的附加文字是交给
 // 后续 Agent 的指示。网关压缩缺省 main；裸 /compress 执行设置的默认档。
