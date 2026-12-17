@@ -120,7 +120,7 @@ function chatKey(id=currentId,host=currentHost){return host+'|'+id;}
 function sessionUrl(id,action='',host=currentHost){return '/api/sessions/'+id+(action?'/'+action:'')+'?host='+encodeURIComponent(host);}
 function hostUrl(path,host=currentHost){return /^\/api\/sessions\/[\w.-]+/.test(path)&&!/[?&]host=/.test(path)?path+(path.includes('?')?'&':'?')+'host='+encodeURIComponent(host):path;}
 let catalogData={models:null,skills:null};let catalogResults={models:null,skills:null};let catalogTasks={models:null,skills:null};let selectedSkills=new Set(),invalidSkills=new Set(),skillIndex=new Map(),skillTotal=0,skillPages=[],skillQuery={q:'',offset:0,limit:200},skillSearchTimer,skillRequest=0;
-let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='';
+let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='',skillSuggestionRendered=-1;
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
 function toast(text){text=t(text);$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4200);}
 // 页面过期时重试同一地址无济于事，直接提示刷新，不附带「重新打开重试」的引导。
@@ -2600,11 +2600,15 @@ function updateSkillSuggestions(){
   // 命令建议排在 Skill 之前；团队聊天隐藏 Skill，与 syncTeamComposer 同一判定。
   const commands=composerCommandRows(query);
   const skills=$('skills-button').hidden?[]:(Array.isArray(catalogData?.skills)?catalogData.skills:[]).filter(skill=>!selectedSkills.has(skill.id)&&[skill.name,skill.displayName,skill.description].join(' ').toLocaleLowerCase().includes(query)).slice(0,Math.max(0,10-commands.length));
-  const rows=[...commands,...skills];
+  const rows=[...commands,...skills],panel=$('skill-suggestions');
   skillSuggestionRange={start:match.index+match[0].indexOf('/'),end:caret};skillSuggestionRows=rows;
   if(skillSuggestionQuery!==query)skillSuggestionIndex=0;skillSuggestionQuery=query;
   skillSuggestionIndex=Math.min(skillSuggestionIndex,Math.max(0,rows.length-1));
-  const panel=$('skill-suggestions');panel.replaceChildren();
+  // 高亮换了位置（方向键、换查询、列表变短、重新打开）才滚动跟随；视图刷新、目录加载
+  // 带来的例行重绘保持滚动位置，不抢用户手动滚动。
+  const follow=panel.hidden||skillSuggestionRendered!==skillSuggestionIndex;
+  skillSuggestionRendered=skillSuggestionIndex;
+  panel.replaceChildren();
   if(!rows.length){panel.append(el('p','skill-suggestion-empty',t($('skills-button').hidden?'没有匹配的命令':'没有匹配的命令或 Skill')));}
   rows.forEach((row,index)=>{
     const button=el('button','skill-suggestion'+(index===skillSuggestionIndex?' active':''));button.type='button';button.id='skill-suggestion-'+index;button.setAttribute('role','option');button.setAttribute('aria-selected',String(index===skillSuggestionIndex));
@@ -2616,6 +2620,16 @@ function updateSkillSuggestions(){
   panel.hidden=false;input.setAttribute('aria-expanded','true');
   if(rows.length)input.setAttribute('aria-activedescendant','skill-suggestion-'+skillSuggestionIndex);
   else input.removeAttribute('aria-activedescendant');
+  if(follow)revealSkillSuggestion();
+}
+// 把高亮项滚进列表可视区，上下各留出列表内边距。只改列表自己的 scrollTop：
+// scrollIntoView 会连带外层容器一起滚。
+function revealSkillSuggestion(){
+  const panel=$('skill-suggestions'),item=panel.children[skillSuggestionIndex];
+  if(!item)return;
+  const pad=parseFloat(getComputedStyle(panel).paddingTop)||0,view=panel.clientHeight;
+  if(item.offsetTop<panel.scrollTop)panel.scrollTop=item.offsetTop-pad;
+  else if(item.offsetTop+item.offsetHeight>panel.scrollTop+view)panel.scrollTop=item.offsetTop+item.offsetHeight+pad-view;
 }
 function chooseSkillSuggestion(index){
   const row=skillSuggestionRows[index],range=skillSuggestionRange,input=$('message');if(!row||!range)return;
