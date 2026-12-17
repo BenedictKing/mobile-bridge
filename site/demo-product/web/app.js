@@ -120,7 +120,7 @@ function chatKey(id=currentId,host=currentHost){return host+'|'+id;}
 function sessionUrl(id,action='',host=currentHost){return '/api/sessions/'+id+(action?'/'+action:'')+'?host='+encodeURIComponent(host);}
 function hostUrl(path,host=currentHost){return /^\/api\/sessions\/[\w.-]+/.test(path)&&!/[?&]host=/.test(path)?path+(path.includes('?')?'&':'?')+'host='+encodeURIComponent(host):path;}
 let catalogData={models:null,skills:null};let catalogResults={models:null,skills:null};let catalogTasks={models:null,skills:null};let selectedSkills=new Set(),invalidSkills=new Set(),skillIndex=new Map(),skillTotal=0,skillPages=[],skillQuery={q:'',offset:0,limit:200},skillSearchTimer,skillRequest=0;
-let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='',skillSuggestionRendered=-1;
+let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='',skillSuggestionRendered=-1,skillSuggestionDismissed='';
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
 function toast(text){text=t(text);$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4200);}
 // 页面过期时重试同一地址无济于事，直接提示刷新，不附带「重新打开重试」的引导。
@@ -832,7 +832,7 @@ async function openChat(id,host="local",teamId="",refresh=false){
 // 收起 Run 页（停订阅、隐藏区块），否则两块 height:100% 的 section 叠层破版
 // 且 Run 页在后台继续轮询。
 if(typeof teamRunScreen!=='undefined'&&teamRunScreen)teamRunScreen.close();$('team-run').hidden=true;openRunRoute='';syncWorkspaceNavigation();
-messageActions.dialog.close();saveDraft();rememberChatPosition();closeSkillSuggestions();chatTimeline?.dispose();currentId=id;currentHost=host;state=null;renderAPKDownload([]);syncDocumentTitle();workModes.open(chatKey(id,host));const draft=loadComposerDraft(id,host);if(draft&&['default','plan','goal'].includes(draft.workMode))workModes.selection=draft.workMode;attachments.open(chatKey(id,host));catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();$('permission-dialog').close();permissionState={supported:false,options:[],current:null};renderPermissionState();$('rename-dialog').close();$('chat-details-dialog').close();compactMethod='';renderCompactState();$('notify-button').disabled=true;renderNotificationState();try{selectedSkills=new Set(draft?draft.skills:JSON.parse(sessionStorage.getItem('skills:'+chatKey(id,host))||'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('message').value=draft?.text||'';if(draft)requestAnimationFrame(()=>{if(currentId===id&&currentHost===host)$('message').setSelectionRange(draft.selectionStart,draft.selectionEnd);});$('send-error').textContent='';$('chat-title').textContent=currentTeam?currentTeam.name:t('正在连接…');setChatStatus('');$('chat-meta').textContent='';$('chat-context').textContent='';$('chat-context').removeAttribute('title');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');syncSendButton();showDetailRoute(currentTeam?'#team='+encodeURIComponent(currentTeam.id):'#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.teamId?currentTeam?.id===n.dataset.teamId:n.dataset.id===id&&n.dataset.host===host));const timeline=chatTimeline=new ChatTimeline({url:action=>sessionUrl(id,action,host),request:api,initialTurnId:chatRunSource(id,host)?.turnId,renderMeta:renderState,onUserSubmissions:(ids,shown)=>reconcileLocalSends(id,host,ids,shown),renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>sessionUrl(id,'files/'+file.id,host),{fullText,followup:composeFollowup,threadUrl:thread=>'#'+thread+'~'+encodeURIComponent(host)}),onAction:(action,row,timeline)=>{const pendingKey='fork-edit:'+host+'|'+id;let pending;try{pending=JSON.parse(sessionStorage.getItem(pendingKey));}catch{}if(pending&&pending.sourceTurnId===row.turnId&&action==='edit'){sessionStorage.setItem('message-edit:'+timeline.url('message-action')+':'+row.key,pending.text);sessionStorage.removeItem(pendingKey);}return messageActions.open(action,row,timeline);},status:(text,error)=>{
+messageActions.dialog.close();saveDraft();rememberChatPosition();closeSkillSuggestions();skillSuggestionDismissed='';chatTimeline?.dispose();currentId=id;currentHost=host;state=null;renderAPKDownload([]);syncDocumentTitle();workModes.open(chatKey(id,host));const draft=loadComposerDraft(id,host);if(draft&&['default','plan','goal'].includes(draft.workMode))workModes.selection=draft.workMode;attachments.open(chatKey(id,host));catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();$('permission-dialog').close();permissionState={supported:false,options:[],current:null};renderPermissionState();$('rename-dialog').close();$('chat-details-dialog').close();compactMethod='';renderCompactState();$('notify-button').disabled=true;renderNotificationState();try{selectedSkills=new Set(draft?draft.skills:JSON.parse(sessionStorage.getItem('skills:'+chatKey(id,host))||'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('message').value=draft?.text||'';if(draft)requestAnimationFrame(()=>{if(currentId===id&&currentHost===host)$('message').setSelectionRange(draft.selectionStart,draft.selectionEnd);});$('send-error').textContent='';$('chat-title').textContent=currentTeam?currentTeam.name:t('正在连接…');setChatStatus('');$('chat-meta').textContent='';$('chat-context').textContent='';$('chat-context').removeAttribute('title');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');syncSendButton();showDetailRoute(currentTeam?'#team='+encodeURIComponent(currentTeam.id):'#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.teamId?currentTeam?.id===n.dataset.teamId:n.dataset.id===id&&n.dataset.host===host));const timeline=chatTimeline=new ChatTimeline({url:action=>sessionUrl(id,action,host),request:api,initialTurnId:chatRunSource(id,host)?.turnId,renderMeta:renderState,onUserSubmissions:(ids,shown)=>reconcileLocalSends(id,host,ids,shown),renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>sessionUrl(id,'files/'+file.id,host),{fullText,followup:composeFollowup,threadUrl:thread=>'#'+thread+'~'+encodeURIComponent(host)}),onAction:(action,row,timeline)=>{const pendingKey='fork-edit:'+host+'|'+id;let pending;try{pending=JSON.parse(sessionStorage.getItem(pendingKey));}catch{}if(pending&&pending.sourceTurnId===row.turnId&&action==='edit'){sessionStorage.setItem('message-edit:'+timeline.url('message-action')+':'+row.key,pending.text);sessionStorage.removeItem(pendingKey);}return messageActions.open(action,row,timeline);},status:(text,error)=>{
   if(text==='unauthorized'){showLogin();return;}
   if(error?.code==='stale_empty_chat'){recreateStaleChat(id,host,error.body);return;}
   if(request!==openChatRequest||currentId!==id||currentHost!==host)return;
@@ -2585,9 +2585,13 @@ function selectSkill(id){
   else if(selectedSkills.size>=limit){toast('最多选择 8 个 Skill');return false;}
   selectedSkills.add(id);invalidSkills.delete(id);renderSkillPills();renderSkills();return true;
 }
-function closeSkillSuggestions(){
-  const panel=$('skill-suggestions');panel.hidden=true;skillSuggestionRange=null;skillSuggestionQuery='';skillSuggestionRows=[];
-  $('message').setAttribute('aria-expanded','false');$('message').removeAttribute('aria-activedescendant');
+// dismiss=true 是用户主动关闭（Esc、点击输入区外部）：记下从开头到这个「/」的正文，
+// 还在这个斜杠词里时就不再弹出。
+function closeSkillSuggestions(dismiss=false){
+  const panel=$('skill-suggestions'),input=$('message'),range=skillSuggestionRange;
+  panel.hidden=true;skillSuggestionRange=null;skillSuggestionQuery='';skillSuggestionRows=[];skillSuggestionIndex=0;
+  if(dismiss&&range)skillSuggestionDismissed=input.value.slice(0,range.start+1);
+  input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');
 }
 function updateSkillSuggestions(){
   const input=$('message');
@@ -2595,13 +2599,17 @@ function updateSkillSuggestions(){
   const caret=input.selectionStart;
   if(caret!==input.selectionEnd){closeSkillSuggestions();return;}
   const match=/(?:^|\n)\/([^\s/]*)$/.exec(input.value.slice(0,caret));
-  if(!match){closeSkillSuggestions();return;}
-  const query=match[1].toLocaleLowerCase();
+  if(!match){closeSkillSuggestions();skillSuggestionDismissed='';return;}
+  const start=match.index+match[0].indexOf('/'),query=match[1].toLocaleLowerCase();
+  // 用户关掉过这个斜杠词的建议：视图刷新、继续输入都不再弹出；点击输入框、换一个词或
+// 重新打开聊天才重新评估。
+  if(skillSuggestionDismissed===input.value.slice(0,start+1))return;
+  skillSuggestionDismissed='';
   // 命令建议排在 Skill 之前；团队聊天隐藏 Skill，与 syncTeamComposer 同一判定。
   const commands=composerCommandRows(query);
   const skills=$('skills-button').hidden?[]:(Array.isArray(catalogData?.skills)?catalogData.skills:[]).filter(skill=>!selectedSkills.has(skill.id)&&[skill.name,skill.displayName,skill.description].join(' ').toLocaleLowerCase().includes(query)).slice(0,Math.max(0,10-commands.length));
   const rows=[...commands,...skills],panel=$('skill-suggestions');
-  skillSuggestionRange={start:match.index+match[0].indexOf('/'),end:caret};skillSuggestionRows=rows;
+  skillSuggestionRange={start,end:caret};skillSuggestionRows=rows;
   if(skillSuggestionQuery!==query)skillSuggestionIndex=0;skillSuggestionQuery=query;
   skillSuggestionIndex=Math.min(skillSuggestionIndex,Math.max(0,rows.length-1));
   // 高亮换了位置（方向键、换查询、列表变短、重新打开）才滚动跟随；视图刷新、目录加载
@@ -2644,7 +2652,7 @@ function chooseSkillSuggestion(index){
 }
 function handleSkillKeydown(event){
   if($('skill-suggestions').hidden||event.isComposing||event.keyCode===229)return false;
-  if(event.key==='Escape'){event.preventDefault();closeSkillSuggestions();return true;}
+  if(event.key==='Escape'){event.preventDefault();closeSkillSuggestions(true);return true;}
   if(!skillSuggestionRows.length)return false;
   if(event.key==='ArrowDown'||event.key==='ArrowUp'){
     event.preventDefault();const delta=event.key==='ArrowDown'?1:-1;skillSuggestionIndex=(skillSuggestionIndex+delta+skillSuggestionRows.length)%skillSuggestionRows.length;updateSkillSuggestions();return true;
@@ -2699,8 +2707,12 @@ function skillScroll(){
 $('skills-button').onclick=()=>openSkills();$('skills-refresh').onclick=()=>openSkills(true);
 $('skill-list').onscroll=skillScroll;
 $('skill-search').oninput=()=>{clearTimeout(skillSearchTimer);skillSearchTimer=setTimeout(()=>{skillRequest++;skillQuery.q=$('skill-search').value;skillQuery.offset=0;skillPages=[];catalogData.skills=[];catalogResults.skills=null;catalogTasks.skills=null;$('skill-list').scrollTop=0;renderSkills();loadSkills().catch(e=>{$('skills-error').textContent=t(e.message);});},200);};
-$('message').onclick=updateSkillSuggestions;
-document.addEventListener('pointerdown',event=>{if(!event.target.closest('.composer-input'))closeSkillSuggestions();});
+// 输入框已有焦点时再点它，是明确要看被关掉的建议列表；失焦后点回来继续输入不算
+// （手机上点输入区外部关闭会收起键盘，点回来时不应又弹出来）。
+let messageHadFocus=true;
+$('message').addEventListener('pointerdown',()=>{messageHadFocus=document.activeElement===$('message');});
+$('message').onclick=()=>{if(messageHadFocus)skillSuggestionDismissed='';updateSkillSuggestions();};
+document.addEventListener('pointerdown',event=>{if(!event.target.closest('.composer-input'))closeSkillSuggestions(true);});
 window.addEventListener('pagehide',saveDraft);
 function startFromLink(){return start().catch(error=>{showLogin();$('login-error').textContent=loginErrorText(error);});}
 startFromLink();
