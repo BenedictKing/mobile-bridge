@@ -299,7 +299,8 @@ main{background:var(--page);overflow:hidden}
 .reasoning-body{white-space:normal;overflow-wrap:anywhere}
 .activity-body:empty{display:none}
 .activity:not([open]) .detail-more{display:none}
-/* 助手回复的操作按需浮在右下角，越过上一条回复之后的间距。用户消息左侧的
+/* 助手回复的操作按需浮在底部居中，越过本条回复之后的间距，并上移自身高度的 1/4
+   贴近正文，鼠标从正文下移即可够到。用户消息左侧的
    复制按钮常驻；编辑、分支等其他操作仍在桌面悬停、键盘聚焦或触屏点按时浮出。
    常驻复制不带卡片底色，完整工具条出现时才恢复边框与背景。 */
 .message{position:relative}
@@ -307,7 +308,7 @@ main{background:var(--page);overflow:hidden}
 .message-actions:not(:has(button)){display:none}
 .message[data-actions-open]>.message-actions,.message:has(>.message-actions :focus-visible)>.message-actions{opacity:1;pointer-events:auto}
 @media (hover:hover){.message:hover>.message-actions{opacity:1;pointer-events:auto}}
-.message.assistant>.message-actions{bottom:-22px;right:0}
+.message.assistant>.message-actions{bottom:-22px;left:50%;transform:translate(-50%,-25%)}
 .message-actions button{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:var(--r-sm);color:var(--muted)}
 .message-actions button:hover{color:var(--text);background:var(--surface)}
 .message-actions button>span{display:inline-flex}
