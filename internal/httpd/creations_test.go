@@ -1,11 +1,14 @@
 package httpd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acp"
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 )
 
@@ -234,5 +237,21 @@ func TestTeamWorkAliasesLookupsDoNotScaleWithRows(t *testing.T) {
 	}
 	if limit := len(teamWork) + 512 + 2; perRefresh > limit {
 		t.Fatalf("一次刷新解析 %d 次别名，超过 %d", perRefresh, limit)
+	}
+}
+
+// 握手失败或超时发生在 session/new 之前，不可能已建出会话：应释放创建占用，
+// 而不是把请求永久留在「结果不确定」。其他 ACP 超时仍按不确定处理。
+func TestDefiniteCreateFailureTreatsUnsentCreateAsDefinite(t *testing.T) {
+	timeout := &acp.Error{Message: "Agent 请求超时：initialize", Kind: acp.KindTimeout}
+	if definiteCreateFailure(timeout) {
+		t.Fatal("a bare ACP timeout must stay uncertain")
+	}
+	notSent := &acpruntime.CreateNotSentError{Err: timeout}
+	if !definiteCreateFailure(fmt.Errorf("wrapped: %w", notSent)) {
+		t.Fatal("a create that never sent session/new is a definite failure")
+	}
+	if !strings.Contains(notSent.Error(), "会话尚未创建") {
+		t.Fatalf("message = %q", notSent.Error())
 	}
 }

@@ -1099,6 +1099,23 @@ func (m *Manager) Reconcile(id, cwd string, timeout time.Duration) (*Session, er
 	return fresh, nil
 }
 
+// CreateNotSentError marks a Create that failed before session/new was sent
+// (the initialize handshake failed or timed out): no conversation can exist,
+// so callers may release their idempotency claim instead of leaving the
+// request in an uncertain state. A first launch that is still downloading
+// its runtime lands here.
+type CreateNotSentError struct{ Err error }
+
+func (e *CreateNotSentError) Error() string {
+	var acpErr *acp.Error
+	if errors.As(e.Err, &acpErr) && acpErr.Kind == acp.KindTimeout {
+		return "Agent 启动超时，会话尚未创建；首次启动可能仍在下载运行时，请稍后重试"
+	}
+	return e.Err.Error() + "（会话尚未创建）"
+}
+
+func (e *CreateNotSentError) Unwrap() error { return e.Err }
+
 // Create is the lifecycle entry for a new ACP conversation. Providers that
 // support session/load use Open for existing ids; creation keeps the same
 // process ownership and sends session/new. The returned session's ID is the
@@ -1129,7 +1146,7 @@ func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session
 	initializeResult, err := process.Initialize(timeout)
 	if err != nil {
 		session.Close()
-		return nil, err
+		return nil, &CreateNotSentError{Err: err}
 	}
 	params := jsoncompat.NewObject()
 	params.Set("cwd", cwd)

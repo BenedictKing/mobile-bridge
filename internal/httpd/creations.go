@@ -287,6 +287,10 @@ func (c *creations) release(requestID string) error {
 // transport error at all (e.g. the wrapper install failed before launch).
 // Timeouts and mid-request process exits keep the claim — the outcome is unknown.
 func definiteCreateFailure(err error) bool {
+	var notSent *acpruntime.CreateNotSentError
+	if errors.As(err, &notSent) {
+		return true
+	}
 	var acpErr *acp.Error
 	return !errors.As(err, &acpErr) || acpErr.Kind == acp.KindError || acpErr.Kind == acp.KindAuthRequired
 }
