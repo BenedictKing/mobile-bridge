@@ -35,10 +35,23 @@ test('bare /compress follows the configured default level',()=>{
   same(extract().parseCompactCommand('/compress'),{kind:'native',scope:'main'});
   same(extract({defaultCompact:'bare'}).parseCompactCommand('/compress'),{kind:'native',scope:'bare'});
   same(extract({defaultCompact:'gateway-full'}).parseCompactCommand('/compress'),{kind:'gateway',scope:'full'});
-  same(extract({defaultCompact:'latest'}).parseCompactCommand('/compact'),{kind:'native',scope:'latest'});
   // 显式范围始终覆盖默认档；未知默认档回退 main。
   same(extract({defaultCompact:'bare'}).parseCompactCommand('/compress full'),{kind:'native',scope:'full'});
   same(extract({defaultCompact:'nope'}).defaultCompactPreference(),'main');
+});
+
+test('bare /compact always lets the current agent compact itself',()=>{
+  // 不跟随默认档：默认档是网关或带说明的原生档时，/compact 仍原样交给 Agent。
+  for(const defaultCompact of ['','main','latest','gateway','gateway-full'])
+    same(extract({defaultCompact}).parseCompactCommand('/compact'),{kind:'native',scope:'bare'});
+  const flow=extract({defaultCompact:'gateway'});
+  same(flow.parseCompactCommand('/compact  先跑完测试'),{kind:'native',scope:'bare',instructions:'先跑完测试'});
+  assert.equal(flow.nativeCompactPrompt('bare',''),'/compact');
+  // 显式范围与 gateway 前缀照旧可用；/compactness 之类不是命令。
+  same(flow.parseCompactCommand('/compact latest'),{kind:'native',scope:'latest'});
+  same(flow.parseCompactCommand('/compact gateway full'),{kind:'gateway',scope:'full'});
+  assert.equal(flow.parseCompactCommand('/compactness'),null);
+  same(flow.parsePlainCommand('/compact'),{kind:'native',scope:'bare'});
 });
 
 test('encrypted native compaction automatically recovers once with equivalent gateway settings',async()=>{
@@ -222,12 +235,14 @@ test('command suggestions follow the chat mode',()=>{
   const team=extract({team:true}),plain=extract({team:false});
   const teamRows=team.composerCommandRows(''),plainRows=plain.composerCommandRows('');
   assert.equal(teamRows.length,0);
-  // /new、8 个压缩命令和当前 Agent 的迁移行，共 10 行。
+  // /new、/compact、7 个 /compress 档位和当前 Agent 的迁移行，共 10 行。
   assert.equal(plainRows.length,10);
   assert.equal(plainRows[0].token,'/new');
   assert.match(plainRows[0].label,/新建会话/);
+  assert.equal(plainRows[1].token,'/compact');
+  assert.match(plainRows[1].label,/Agent 自己压缩/);
   // 默认档行展示当前生效档位。
-  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[1];
+  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[2];
   assert.equal(customized.token,'/compress');
   assert.match(customized.description,/网关 · 完整/);
   // 网关三档齐全，描述按模式区分「换绑主控/并打开」。
@@ -237,8 +252,9 @@ test('command suggestions follow the chat mode',()=>{
   assert.match(gateways[0].description,/并打开/);
   assert.equal(team.composerCommandRows('gateway').length,0);
   // 前缀与别名过滤。
+  // /compact 是独立一行（Agent 自己压缩），不再把 /compress 各档都当作它的别名列出。
   assert.equal(plain.composerCommandRows('compress').length,8);
-  assert.equal(plain.composerCommandRows('compact').length,8);
+  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact']);
   assert.equal(plain.composerCommandRows('gateway').length,3);
   assert.equal(plain.composerCommandRows('bare').length,1);
   assert.equal(plain.composerCommandRows('nothing').length,0);
@@ -253,7 +269,7 @@ test('enabled agents never push compression commands out of the suggestions',()=
   // 此前整表截断在 10 行，启用的 Agent 一多，压缩命令就被迁移行整个挤出列表。
   const tokens=flow.composerCommandRows('').map(row=>row.token);
   same(tokens.slice(0,10),[
-    '/new','/goal ','/compress','/compress bare','/compress full','/compress main','/compress latest',
+    '/new','/goal ','/compact','/compress','/compress full','/compress main','/compress latest',
     '/compress gateway','/compress gateway full','/compress gateway latest',
   ]);
   same(tokens.slice(10),['/acpagent','/acpagent-review','/claude','/codex','/dsh','/kimi','/mcode','/opencode','/workbuddy','/zcode']);

@@ -6,7 +6,8 @@
 // 2. 关闭后不再弹出：Esc 或点击输入区外部关闭后，还在同一个斜杠词里时视图刷新、
 //    继续输入都不弹出（「没有匹配」提示也一样）；输入框仍有焦点时点击它、换一个词
 //    或重新打开聊天才重新出现。失焦后点回输入框继续输入不算重新请求。
-// 3. 命令完整列出：启用的 Agent 再多，压缩命令也排在最前，不被迁移快捷命令挤出列表。
+// 3. 命令完整列出：启用的 Agent 再多，压缩命令也排在最前，不被迁移快捷命令挤出列表；
+//    /compact 独立一行，选中发送即原样交给当前 Agent 自己压缩。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {browserPath,launch,openApp,settle}=require('./helpers/nav-browser');
@@ -199,7 +200,7 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
     await page.keyboard.type('/');
     await page.waitForSelector(PANEL+' .skill-suggestion');
     const all=await tokens();
-    const compression=['/compress','/compress bare','/compress full','/compress main','/compress latest',
+    const compression=['/compact','/compress','/compress full','/compress main','/compress latest',
       '/compress gateway','/compress gateway full','/compress gateway latest'];
     assert.deepEqual(all.slice(0,9),['/new',...compression],'压缩命令应紧跟 /new');
     assert.deepEqual(all.slice(9),kinds.map(kind=>'/'+kind),'迁移快捷命令跟在后面，一个不少');
@@ -209,7 +210,7 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
       const panel=document.querySelector(selector),top=panel.getBoundingClientRect().top+panel.clientTop,bottom=top+panel.clientHeight;
       return [...panel.querySelectorAll('.skill-suggestion')].filter(item=>{const rect=item.getBoundingClientRect();return rect.top>=top-1&&rect.bottom<=bottom+1;}).map(item=>item.querySelector('strong').textContent);
     },PANEL);
-    assert.ok(onScreen.includes('/compress main')&&onScreen.includes('/compress latest'),'首屏应能看到原生压缩的档位：'+onScreen.join(' | '));
+    assert.ok(onScreen.includes('/compact')&&onScreen.includes('/compress main'),'首屏应能看到 /compact 和原生压缩的档位：'+onScreen.join(' | '));
 
     // 从首项上移绕到末项（最后一个迁移命令）：列表滚到底，末项完整可见。
     await page.keyboard.press('ArrowUp');
@@ -217,9 +218,30 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
     assert.equal(last.index,all.length-1);
     visible(last,'绕到末项');
 
-    // /compact 是同一组命令的别名，照样筛得出来。
+    // 输入 /compact 只剩这一条独立命令。
     await page.keyboard.type('compact');
-    assert.deepEqual(await tokens(),compression);
+    assert.deepEqual(await tokens(),['/compact']);
+    assert.deepEqual(app.errors,[],'页面脚本报错');
+  }finally{await app.context.close();}
+});
+
+// /compact 原样交给当前 Agent：从建议列表选中后发送，请求正文就是 /compact，不带默认档的说明。
+test('从建议列表选 /compact 发送，原样交给当前 Agent 压缩',{skip},async()=>{
+  const app=await openApp(browser,{hash:'#chat-web~local'});
+  const {page}=app,sent=[];
+  page.on('request',request=>{if(/\/api\/sessions\/[^/]+\/send\?/.test(request.url()))sent.push(request.postDataJSON());});
+  try{
+    await page.focus('#message');
+    await page.keyboard.type('/compact');
+    await page.waitForSelector(PANEL+' .skill-suggestion');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('#message',node=>node.value),'/compact');
+    assert.equal(await shown(page),false);
+    await page.locator('#send').click();
+    await page.waitForFunction(()=>document.getElementById('toast')?.textContent.includes('已发送上下文压缩请求'));
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].text,'/compact');
+    assert.equal(sent[0].workMode,'default');
     assert.deepEqual(app.errors,[],'页面脚本报错');
   }finally{await app.context.close();}
 });

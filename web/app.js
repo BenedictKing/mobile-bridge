@@ -1309,8 +1309,9 @@ function composerCommandRows(query){
   const gatewayDescription=t(currentTeam?'网关创建压缩新会话并换绑主控':'网关创建压缩新会话并打开');
   const rows=[
     {command:true,token:'/new',label:t(currentTeam?'更换空白主控':'新建会话'),description:t(currentTeam?'清空主控上下文；原会话与 Run 历史保留':'用当前配置新建对话并切换过去；可写 /new <agent> 指定 Agent')},
+    // /compact 独立一行：原样交给当前 Agent 自己压缩，等同 /compress bare，不跟随默认档。
+    {command:true,token:'/compact',aliases:['/compress bare'],label:t('Agent 自己压缩'),description:t('原样发送 /compact，由当前 Agent 自带的压缩处理；不跟随默认压缩档')},
     {command:true,token:'/compress',label:t('默认压缩档'),description:t('当前：')+t(COMPACT_PREF_LABELS[defaultCompactPreference()])+t('；在设置中更改')},
-    {command:true,token:'/compress bare',label:t('原生压缩 · 纯净'),description:t('不加说明，交给 Agent 自带的 /compact')},
     {command:true,token:'/compress full',label:t('原生压缩 · 完整'),description:t('保留完整关键历史、决策与结果')},
     {command:true,token:'/compress main',label:t('原生压缩 · 主要'),description:t('保留主要历史、当前目标与最新结果')},
     {command:true,token:'/compress latest',label:t('原生压缩 · 最新'),description:t('只保留最新提问和结果，丢弃最多')},
@@ -1330,10 +1331,11 @@ function composerCommandRows(query){
   // 不截断，否则 Agent 一多压缩命令就被挤出列表。
   rows.push(...migrationRows);
   const q=String(query||'').toLocaleLowerCase();
-  return rows.filter(row=>[row.token,...(row.aliases||[]),row.token.replace('/compress','/compact'),row.label,row.description].join(' ').toLocaleLowerCase().includes(q));
+  return rows.filter(row=>[row.token,...(row.aliases||[]),row.label,row.description].join(' ').toLocaleLowerCase().includes(q));
 }
 // parseCompactCommand 识别压缩命令（所有会话）：范围后的附加文字是交给
-// 后续 Agent 的指示。网关压缩缺省 main；裸 /compress 执行设置的默认档。
+// 后续 Agent 的指示。网关压缩缺省 main；裸 /compress 执行设置的默认档，
+// 裸 /compact 始终原样交给当前 Agent 自己压缩（纯净档），不跟随默认档。
 function compactCommand(kind,scope,instructions){
   const result={kind,scope},text=String(instructions||'').trim();if(text)result.instructions=text;return result;
 }
@@ -1341,10 +1343,10 @@ function parseCompactCommand(raw){
   const text=String(raw||'').trim();
   let match=/^\/(?:compress|compact)\s+gateway(?:\s+(full|main|latest))?(?:\s+([\s\S]+))?$/.exec(text);
   if(match)return compactCommand('gateway',match[1]||'main',match[2]);
-  match=/^\/(?:compress|compact)(?:\s+(bare|full|main|latest))?(?:\s+([\s\S]+))?$/.exec(text);
+  match=/^\/(compress|compact)(?:\s+(bare|full|main|latest))?(?:\s+([\s\S]+))?$/.exec(text);
   if(!match)return null;
-  const fallback=match[1]?{kind:'native',scope:match[1]}:resolveDefaultCompact();
-  return compactCommand(fallback.kind,fallback.scope,match[2]);
+  const fallback=match[2]?{kind:'native',scope:match[2]}:match[1]==='compact'?{kind:'native',scope:'bare'}:resolveDefaultCompact();
+  return compactCommand(fallback.kind,fallback.scope,match[3]);
 }
 function migrationCommand(agent,scope,instructions){
   const command={kind:'migrate',agent:agent||'',scope:scope||'main'},text=String(instructions||'').trim();
