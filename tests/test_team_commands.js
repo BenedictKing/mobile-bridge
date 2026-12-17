@@ -251,13 +251,21 @@ test('command suggestions follow the chat mode',()=>{
   assert.equal(plainRows.length,9);
   assert.equal(plainRows[0].token,'/new');
   assert.match(plainRows[0].label,/新建会话/);
-  same(plainRows.slice(1,4).map(row=>row.token),['/compact','/compact full','/compact main']);
-  assert.match(plainRows[1].label,/Agent 自己压缩/);
+  // 默认档 main：/compress 打头，其后是等价的 /compact main、原生其余档位，网关族排最后。
+  same(plainRows.slice(1,8).map(row=>row.token),
+    ['/compress','/compact main','/compact','/compact full','/compress gateway','/compress gateway full','/compress gateway latest']);
+  assert.match(plainRows.find(row=>row.token==='/compact').label,/Agent 自己压缩/);
   assert.ok(!plainRows.some(row=>/latest/.test(row.token)&&!row.token.startsWith('/compress gateway')),'原生不再列出最新档');
   // 默认档行展示当前生效档位。
-  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[4];
+  const customizedRows=extract({defaultCompact:'gateway-full'}).composerCommandRows('');
+  const customized=customizedRows[1];
   assert.equal(customized.token,'/compress');
   assert.match(customized.description,/网关 · 完整/);
+  // 默认档为网关时网关族前置，与默认档等价的显式写法紧跟 /compress。
+  same(customizedRows.slice(1,8).map(row=>row.token),
+    ['/compress','/compress gateway full','/compress gateway','/compress gateway latest','/compact','/compact full','/compact main']);
+  same(extract({defaultCompact:'bare'}).composerCommandRows('').slice(1,5).map(row=>row.token),
+    ['/compress','/compact','/compact full','/compact main']);
   // 网关三档齐全，描述按模式区分「换绑主控/并打开」。
   const gateways=plainRows.filter(row=>row.token.startsWith('/compress gateway'));
   assert.equal(gateways.length,3);
@@ -265,9 +273,12 @@ test('command suggestions follow the chat mode',()=>{
   assert.match(gateways[0].description,/并打开/);
   assert.equal(team.composerCommandRows('gateway').length,0);
   // 前缀与别名过滤：输入 compact 只出原生三档；旧写法 /compress full|main|bare 作为别名仍能筛出对应的 /compact 行。
-  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact','/compact full','/compact main']);
-  same(plain.composerCommandRows('compress').map(row=>row.token),
-    ['/compact','/compact full','/compact main','/compress','/compress gateway','/compress gateway full','/compress gateway latest']);
+  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact main','/compact','/compact full']);
+  // 命令本身前缀命中优先于旧别名命中：输入 compr / compress 时 /compress 系列排在 /compact 前面。
+  for(const query of ['compr','compress'])
+    same(plain.composerCommandRows(query).map(row=>row.token),
+      ['/compress','/compress gateway','/compress gateway full','/compress gateway latest','/compact main','/compact','/compact full']);
+  same(plain.composerCommandRows('comp').map(row=>row.token).slice(0,2),['/compress','/compact main']);
   same(plain.composerCommandRows('compress main').map(row=>row.token),['/compact main']);
   assert.equal(plain.composerCommandRows('gateway').length,3);
   same(plain.composerCommandRows('bare').map(row=>row.token),['/compact']);
@@ -283,7 +294,7 @@ test('enabled agents never push compression commands out of the suggestions',()=
   // 此前整表截断在 10 行，启用的 Agent 一多，压缩命令就被迁移行整个挤出列表。
   const tokens=flow.composerCommandRows('').map(row=>row.token);
   same(tokens.slice(0,9),[
-    '/new','/goal ','/compact','/compact full','/compact main','/compress',
+    '/new','/goal ','/compress','/compact main','/compact','/compact full',
     '/compress gateway','/compress gateway full','/compress gateway latest',
   ]);
   same(tokens.slice(9),['/acpagent','/acpagent-review','/claude','/codex','/dsh','/kimi','/mcode','/opencode','/workbuddy','/zcode']);

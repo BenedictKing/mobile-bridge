@@ -1311,17 +1311,29 @@ function resolveDefaultCompact(){
 function composerCommandRows(query){
   if(currentTeam)return[];
   const gatewayDescription=t(currentTeam?'网关创建压缩新会话并换绑主控':'网关创建压缩新会话并打开');
+  const pref=defaultCompactPreference();
+  // 原生压缩三档用 /compact 写法：裸 /compact 原样交给当前 Agent，不跟随默认档；
+  // 旧写法 /compress bare|full|main 只作别名参与筛选，不单独成行。pref 标出每行对应的默认档。
+  const nativeRows=[
+    {command:true,token:'/compact',aliases:['/compress bare'],pref:'bare',label:t('Agent 自己压缩'),description:t('原样发送 /compact，由当前 Agent 自带的压缩处理；不跟随默认压缩档')},
+    {command:true,token:'/compact full',aliases:['/compress full'],pref:'full',label:t('原生压缩 · 完整'),description:t('保留完整关键历史、决策与结果')},
+    {command:true,token:'/compact main',aliases:['/compress main'],pref:'main',label:t('原生压缩 · 主要'),description:t('保留主要历史、当前目标与最新结果')},
+  ];
+  const gatewayRows=[
+    {command:true,token:'/compress gateway',pref:'gateway',label:t('网关转录压缩 · 主要'),description:gatewayDescription},
+    {command:true,token:'/compress gateway full',pref:'gateway-full',label:t('网关转录压缩 · 完整'),description:gatewayDescription},
+    {command:true,token:'/compress gateway latest',pref:'gateway-latest',label:t('网关转录压缩 · 最新'),description:gatewayDescription},
+  ];
+  // 压缩命令按默认档自适应排序：默认档 /compress 打头，其后是与默认档等价的显式写法、
+  // 同族（原生/网关）其余档位，另一族排最后。
+  const preferred=pref.startsWith('gateway')?[gatewayRows,nativeRows]:[nativeRows,gatewayRows];
+  const compactRows=[
+    {command:true,token:'/compress',label:t('默认压缩档'),description:t('当前：')+t(COMPACT_PREF_LABELS[pref])+t('；在设置中更改')},
+    ...preferred[0].filter(row=>row.pref===pref),...preferred[0].filter(row=>row.pref!==pref),...preferred[1],
+  ];
   const rows=[
     {command:true,token:'/new',label:t(currentTeam?'更换空白主控':'新建会话'),description:t(currentTeam?'清空主控上下文；原会话与 Run 历史保留':'用当前配置新建对话并切换过去；可写 /new <agent> 指定 Agent')},
-    // 原生压缩三档用 /compact 写法：裸 /compact 原样交给当前 Agent，不跟随默认档；
-    // 旧写法 /compress bare|full|main 只作别名参与筛选，不单独成行。
-    {command:true,token:'/compact',aliases:['/compress bare'],label:t('Agent 自己压缩'),description:t('原样发送 /compact，由当前 Agent 自带的压缩处理；不跟随默认压缩档')},
-    {command:true,token:'/compact full',aliases:['/compress full'],label:t('原生压缩 · 完整'),description:t('保留完整关键历史、决策与结果')},
-    {command:true,token:'/compact main',aliases:['/compress main'],label:t('原生压缩 · 主要'),description:t('保留主要历史、当前目标与最新结果')},
-    {command:true,token:'/compress',label:t('默认压缩档'),description:t('当前：')+t(COMPACT_PREF_LABELS[defaultCompactPreference()])+t('；在设置中更改')},
-    {command:true,token:'/compress gateway',label:t('网关转录压缩 · 主要'),description:gatewayDescription},
-    {command:true,token:'/compress gateway full',label:t('网关转录压缩 · 完整'),description:gatewayDescription},
-    {command:true,token:'/compress gateway latest',label:t('网关转录压缩 · 最新'),description:gatewayDescription},
+    ...compactRows,
   ];
   if(!currentTeam&&state?.goalRuntimeAvailable!==false&&(state?.capabilities||[]).includes('goals'))
     rows.splice(1,0,{command:true,token:'/goal ',label:t('设定目标'),description:t('以目标模式发送，持续执行直到完成、暂停或取消')});
@@ -1335,7 +1347,17 @@ function composerCommandRows(query){
   // 不截断，否则 Agent 一多压缩命令就被挤出列表。
   rows.push(...migrationRows);
   const q=String(query||'').toLocaleLowerCase();
-  return rows.filter(row=>[row.token,...(row.aliases||[]),row.label,row.description].join(' ').toLocaleLowerCase().includes(q));
+  // 匹配度分档后稳定排序：命令本身以输入开头 > 别名以输入开头 > 命令包含输入 > 只在说明里命中。
+  // 输入 /compr 时 /compress 系列排在仅靠旧别名命中的 /compact 前面；同档内保持上面的自适应顺序。
+  const rank=row=>{
+    const token=row.token.toLocaleLowerCase(),aliases=(row.aliases||[]).map(alias=>alias.toLocaleLowerCase());
+    if(token.startsWith('/'+q))return 0;
+    if(aliases.some(alias=>alias.startsWith('/'+q)))return 1;
+    if(token.includes(q)||aliases.some(alias=>alias.includes(q)))return 2;
+    return 3;
+  };
+  return rows.filter(row=>[row.token,...(row.aliases||[]),row.label,row.description].join(' ').toLocaleLowerCase().includes(q))
+    .map((row,index)=>({row,index,rank:rank(row)})).sort((a,b)=>a.rank-b.rank||a.index-b.index).map(item=>item.row);
 }
 // parseCompactCommand 识别压缩命令（所有会话）：范围后的附加文字是交给
 // 后续 Agent 的指示。网关压缩缺省 main；裸 /compress 执行设置的默认档，
