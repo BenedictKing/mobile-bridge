@@ -1968,6 +1968,8 @@ const en={
   "每个附件需为 1 字节至 20 MB": "Each attachment must be between 1 byte and 20 MB",
   "每条消息的附件总计不能超过 100 MB": "Attachments must total no more than 100 MB per message",
   "松开以添加附件": "Drop to attach",
+  "无法读取拖入的文件夹": "Couldn’t read the dropped folder",
+  "文件夹中没有可添加的文件": "The folder has no files to attach",
   "文件名无效": "Invalid file name",
   "同一附件标识不能用于不同文件": "An attachment ID cannot be reused for another file",
   "附件路径无效": "Invalid attachment path",

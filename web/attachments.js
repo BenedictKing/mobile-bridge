@@ -16,9 +16,32 @@ class ChatAttachments {
       drop.classList.remove('drag-target');
       if(!draggingFiles(event))return;
       event.preventDefault();
+      // 拖入文件夹时 files 里只有一个读不出内容的目录占位；条目须在事件内同步取出，事件结束后即失效。
+      const entries=[...event.dataTransfer.items||[]].filter(item=>item.kind==='file').map(item=>item.webkitGetAsEntry?.()).filter(Boolean);
+      if(entries.some(entry=>entry.isDirectory)){this.addEntries(entries);return;}
       const files=[...event.dataTransfer.files];
       if(files.length)this.add(files);
     });
+  }
+  // 递归展开拖入的文件夹：跳过隐藏项与空文件；收集数超过单条消息上限就停止遍历，交给 add 统一报错。
+  async addEntries(entries){
+    if(!this.key||this.locked)return;
+    const key=this.key,limit=10-this.rows.length,files=[];
+    const file=entry=>new Promise((resolve,reject)=>entry.file(resolve,reject));
+    const batch=reader=>new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
+    const walk=async(entry,nested)=>{
+      if(files.length>limit||(nested&&entry.name.startsWith('.')))return;
+      if(entry.isFile){const value=await file(entry);if(value.size||!nested)files.push(value);return;}
+      if(!entry.isDirectory)return;
+      const reader=entry.createReader(),children=[];
+      for(let rows=await batch(reader);rows.length;rows=await batch(reader))children.push(...rows);
+      for(const child of children.sort((a,b)=>a.name.localeCompare(b.name)))await walk(child,true);
+    };
+    try{for(const entry of entries)await walk(entry,false);}
+    catch{if(this.key===key){this.error='无法读取拖入的文件夹';this.render();}return;}
+    if(this.key!==key)return;
+    if(!files.length){this.error='文件夹中没有可添加的文件';this.render();return;}
+    this.add(files);
   }
   open(key){this.key=key;this.error='';if(!this.drafts.has(key)){let saved=[];try{saved=JSON.parse(sessionStorage.getItem('attachments:'+key)||'[]');}catch{}this.drafts.set(key,saved.map(row=>({...row,status:'ready'})));}this.rows=this.drafts.get(key);this.render();}
   save(key,rows){try{sessionStorage.setItem('attachments:'+key,JSON.stringify(rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight})=>({id,name,size,image,thumb,thumbWidth,thumbHeight}))));}catch{}}
