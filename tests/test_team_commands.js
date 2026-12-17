@@ -48,8 +48,18 @@ test('bare /compact always lets the current agent compact itself',()=>{
   same(flow.parseCompactCommand('/compact  先跑完测试'),{kind:'native',scope:'bare',instructions:'先跑完测试'});
   assert.equal(flow.nativeCompactPrompt('bare',''),'/compact');
   // 显式范围与 gateway 前缀照旧可用；/compactness 之类不是命令。
-  same(flow.parseCompactCommand('/compact latest'),{kind:'native',scope:'latest'});
+  same(flow.parseCompactCommand('/compact full'),{kind:'native',scope:'full'});
   same(flow.parseCompactCommand('/compact gateway full'),{kind:'gateway',scope:'full'});
+  same(flow.parseCompactCommand('/compact gateway latest'),{kind:'gateway',scope:'latest'});
+  same(flow.parseCompactCommand('/compact main 接着修'),{kind:'native',scope:'main',instructions:'接着修'});
+  // 旧写法 /compress full|main|bare 仍是原生档。
+  same(flow.parseCompactCommand('/compress main'),{kind:'native',scope:'main'});
+  same(flow.parseCompactCommand('/compress bare'),{kind:'native',scope:'bare'});
+  // 原生「最新」档已取消：不能把 latest 当作后续指示发给 Agent，提示改用网关。
+  for(const text of ['/compact latest','/compress latest 继续','/compact latest\n继续'])
+    assert.equal(flow.parseCompactCommand(text).kind,'unsupported',text);
+  assert.match(flow.parseCompactCommand('/compact latest').message,/gateway latest/);
+  assert.equal(flow.nativeCompactPrompt('latest',''),'');
   assert.equal(flow.parseCompactCommand('/compactness'),null);
   same(flow.parsePlainCommand('/compact'),{kind:'native',scope:'bare'});
 });
@@ -59,6 +69,8 @@ test('encrypted native compaction automatically recovers once with equivalent ga
   const recovery={turnId,requestId:turnId,prompt:flow.nativeCompactPrompt('main','继续补测试')};
   same(flow.nativeCompactionDetails(recovery),{scope:'main',instructions:'继续补测试',id:turnId});
   same(flow.nativeCompactionDetails({...recovery,prompt:'/compact'}),{scope:'main',instructions:'',id:turnId});
+  // 升级前发出的原生「最新」压缩仍能按网关最新档恢复。
+  same(flow.nativeCompactionDetails({...recovery,prompt:'/compact 只保留最新提问和结果，其余历史尽量压缩。'}),{scope:'latest',instructions:'',id:turnId});
 
   const calls=[],messages=[];
   flow.toast=message=>messages.push(message);
@@ -73,7 +85,7 @@ test('encrypted native compaction automatically recovers once with equivalent ga
 test('failed automatic gateway recovery does not retry in a loop',async()=>{
   const flow=extract(),turnId='01a22136-bbbb-7df3-bd8c-e1f08612a78d';
   let calls=0;flow.toast=()=>{};flow.runGatewayCompact=async()=>{calls++;return false;};
-  const view={id:'chat',nativeCompactionRecovery:{turnId,requestId:turnId,prompt:flow.nativeCompactPrompt('latest','')}};
+  const view={id:'chat',nativeCompactionRecovery:{turnId,requestId:turnId,prompt:flow.nativeCompactPrompt('full','')}};
   assert.equal(await flow.recoverNativeCompaction(view),false);
   assert.equal(await flow.recoverNativeCompaction(view),false);
   assert.equal(calls,1);
@@ -235,14 +247,15 @@ test('command suggestions follow the chat mode',()=>{
   const team=extract({team:true}),plain=extract({team:false});
   const teamRows=team.composerCommandRows(''),plainRows=plain.composerCommandRows('');
   assert.equal(teamRows.length,0);
-  // /new、/compact、7 个 /compress 档位和当前 Agent 的迁移行，共 10 行。
-  assert.equal(plainRows.length,10);
+  // /new、原生三档 /compact、默认档 /compress、网关三档和当前 Agent 的迁移行，共 9 行。
+  assert.equal(plainRows.length,9);
   assert.equal(plainRows[0].token,'/new');
   assert.match(plainRows[0].label,/新建会话/);
-  assert.equal(plainRows[1].token,'/compact');
+  same(plainRows.slice(1,4).map(row=>row.token),['/compact','/compact full','/compact main']);
   assert.match(plainRows[1].label,/Agent 自己压缩/);
+  assert.ok(!plainRows.some(row=>/latest/.test(row.token)&&!row.token.startsWith('/compress gateway')),'原生不再列出最新档');
   // 默认档行展示当前生效档位。
-  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[2];
+  const customized=extract({defaultCompact:'gateway-full'}).composerCommandRows('')[4];
   assert.equal(customized.token,'/compress');
   assert.match(customized.description,/网关 · 完整/);
   // 网关三档齐全，描述按模式区分「换绑主控/并打开」。
@@ -251,12 +264,13 @@ test('command suggestions follow the chat mode',()=>{
   assert.match(gateways.find(row=>row.token==='/compress gateway full').label,/完整/);
   assert.match(gateways[0].description,/并打开/);
   assert.equal(team.composerCommandRows('gateway').length,0);
-  // 前缀与别名过滤。
-  // /compact 是独立一行（Agent 自己压缩），不再把 /compress 各档都当作它的别名列出。
-  assert.equal(plain.composerCommandRows('compress').length,8);
-  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact']);
+  // 前缀与别名过滤：输入 compact 只出原生三档；旧写法 /compress full|main|bare 作为别名仍能筛出对应的 /compact 行。
+  same(plain.composerCommandRows('compact').map(row=>row.token),['/compact','/compact full','/compact main']);
+  same(plain.composerCommandRows('compress').map(row=>row.token),
+    ['/compact','/compact full','/compact main','/compress','/compress gateway','/compress gateway full','/compress gateway latest']);
+  same(plain.composerCommandRows('compress main').map(row=>row.token),['/compact main']);
   assert.equal(plain.composerCommandRows('gateway').length,3);
-  assert.equal(plain.composerCommandRows('bare').length,1);
+  same(plain.composerCommandRows('bare').map(row=>row.token),['/compact']);
   assert.equal(plain.composerCommandRows('nothing').length,0);
   assert.ok(plainRows.every(row=>row.label&&row.description),'rows need visible label and description');
 });
@@ -265,14 +279,14 @@ test('enabled agents never push compression commands out of the suggestions',()=
   const flow=extract();
   flow.state={id:'chat',agent:'kimi',host:'local',capabilities:['goals'],goalRuntimeAvailable:true,
     agents:['acpagent','acpagent-review','claude','codex','dsh','kimi','mcode','opencode','workbuddy','zcode'].map(kind=>({kind,label:kind}))};
-  // 固定不变的命令在前：/new、/goal 和 8 个压缩命令；随启用 Agent 增多的迁移快捷命令跟在后面。
+  // 固定不变的命令在前：/new、/goal 和 7 个压缩命令；随启用 Agent 增多的迁移快捷命令跟在后面。
   // 此前整表截断在 10 行，启用的 Agent 一多，压缩命令就被迁移行整个挤出列表。
   const tokens=flow.composerCommandRows('').map(row=>row.token);
-  same(tokens.slice(0,10),[
-    '/new','/goal ','/compact','/compress','/compress full','/compress main','/compress latest',
+  same(tokens.slice(0,9),[
+    '/new','/goal ','/compact','/compact full','/compact main','/compress',
     '/compress gateway','/compress gateway full','/compress gateway latest',
   ]);
-  same(tokens.slice(10),['/acpagent','/acpagent-review','/claude','/codex','/dsh','/kimi','/mcode','/opencode','/workbuddy','/zcode']);
+  same(tokens.slice(9),['/acpagent','/acpagent-review','/claude','/codex','/dsh','/kimi','/mcode','/opencode','/workbuddy','/zcode']);
 });
 
 function extractNewContext({runs=[],confirm=true,cancelError}={}){

@@ -82,12 +82,12 @@ func TestUserSettingsAPI(t *testing.T) {
 	}
 
 	// POST persists each item on its own; a fresh instance sees the saved values.
-	saved := request(http.MethodPost, "/api/user-settings", `{"defaultCompact":"latest"}`)
+	saved := request(http.MethodPost, "/api/user-settings", `{"defaultCompact":"full"}`)
 	view = decodeUserSettings(t, saved)
-	if saved.Code != http.StatusOK || view.DefaultCompact != "latest" || !view.Saved["defaultCompact"] || view.Saved["newChatWorktree"] {
+	if saved.Code != http.StatusOK || view.DefaultCompact != "full" || !view.Saved["defaultCompact"] || view.Saved["newChatWorktree"] {
 		t.Fatalf("save status=%d body=%s", saved.Code, saved.Body.String())
 	}
-	if reloaded := usersettings.New(path); reloaded.Public().MustGet("defaultCompact") != "latest" {
+	if reloaded := usersettings.New(path); reloaded.Public().MustGet("defaultCompact") != "full" {
 		t.Fatalf("POST did not persist user-settings.json: %s", reloaded.Public())
 	}
 	saved = request(http.MethodPost, "/api/user-settings", `{"newChatWorktree":{"enabled":true,"base":"head"}}`)
@@ -97,10 +97,10 @@ func TestUserSettingsAPI(t *testing.T) {
 	}
 	again := request(http.MethodGet, "/api/user-settings", "")
 	view = decodeUserSettings(t, again)
-	if view.DefaultCompact != "latest" || !view.NewChatWorktree.Enabled || view.NewChatWorktree.Base != "head" || !view.Saved["defaultCompact"] || !view.Saved["newChatWorktree"] {
+	if view.DefaultCompact != "full" || !view.NewChatWorktree.Enabled || view.NewChatWorktree.Base != "head" || !view.Saved["defaultCompact"] || !view.Saved["newChatWorktree"] {
 		t.Fatalf("reload status=%d body=%s", again.Code, again.Body.String())
 	}
-	if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), `"defaultCompact": "latest"`) || !strings.Contains(string(raw), `"base": "head"`) {
+	if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), `"defaultCompact": "full"`) || !strings.Contains(string(raw), `"base": "head"`) {
 		t.Fatalf("stored file=%q err=%v", raw, err)
 	}
 
@@ -116,13 +116,13 @@ func TestUserSettingsAPI(t *testing.T) {
 	}
 	// Rejected writes leave the stored values alone.
 	still := decodeUserSettings(t, request(http.MethodGet, "/api/user-settings", ""))
-	if still.DefaultCompact != "latest" || !still.NewChatWorktree.Enabled || still.NewChatWorktree.Base != "head" {
+	if still.DefaultCompact != "full" || !still.NewChatWorktree.Enabled || still.NewChatWorktree.Base != "head" {
 		t.Fatalf("failed write corrupted state: %+v", still)
 	}
 
 	// Writes need the CSRF token.
 	server.UserSettings = usersettings.New(filepath.Join(t.TempDir(), "user-settings.json"))
-	noCSRF := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8793/api/user-settings", strings.NewReader(`{"defaultCompact":"latest"}`))
+	noCSRF := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8793/api/user-settings", strings.NewReader(`{"defaultCompact":"full"}`))
 	noCSRF.Host = "127.0.0.1:8793"
 	noCSRF.Header.Set("Origin", "http://127.0.0.1:8793")
 	noCSRF.Header.Set("Content-Type", "application/json")

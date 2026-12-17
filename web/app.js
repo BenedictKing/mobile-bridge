@@ -1202,12 +1202,16 @@ function renderAPKDownload(files){
   apkDownloadTimer=setTimeout(()=>{card.hidden=true;},5000);
 }
 $('apk-download').onclick=()=>{$('apk-download').hidden=true;};
+// 原生压缩只有三档：纯净（原样 /compact）、完整、主要。「只保留最新」交给网关
+// 转录压缩，按规则确定截断，不靠 Agent 自己的摘要器领会。
 const COMPACT_PROMPTS={
   bare:'/compact',
   full:'/compact 保留完整关键历史、决策与结果，仅压缩冗余表述和工具输出。',
-  main:'/compact 保留主要历史、当前目标、关键决策和最新结果，重点压缩执行过程与工具输出。',
-  latest:'/compact 只保留最新提问和结果，其余历史尽量压缩。'
+  main:'/compact 保留主要历史、当前目标、关键决策和最新结果，重点压缩执行过程与工具输出。'
 };
+const GATEWAY_COMPACT_SCOPES=new Set(['full','main','latest']);
+// 升级前发出的原生「最新」压缩若遇加密上下文失效，仍按网关最新档自动恢复。
+const RETIRED_NATIVE_COMPACT_PROMPTS={latest:'/compact 只保留最新提问和结果，其余历史尽量压缩。'};
 // teamCompactOpen：团队主控的压缩只从团队设置「压缩主控上下文」进入（带 Run/输入
 // 守卫），「···」聊天详情里不重复提供；关闭详情时复位。
 let compactMethod='',compactScope='',teamCompactOpen=false;
@@ -1241,7 +1245,7 @@ function nativeCompactBlockReason(){
 }
 function compactAvailable(){return !nativeCompactBlockReason();}
 function selectCompactMethod(method){if(!['native','gateway'].includes(method))return;if(compactMethod!==method){compactScope='';$('compact-instructions').value='';}compactMethod=method;$('compact-error').textContent='';renderCompactState();}
-function selectCompactScope(scope){if(!COMPACT_PROMPTS[scope]||!compactMethod)return;compactScope=scope;$('compact-error').textContent='';renderCompactState();}
+function selectCompactScope(scope){if(!compactMethod||!(compactMethod==='gateway'?GATEWAY_COMPACT_SCOPES.has(scope):COMPACT_PROMPTS[scope]))return;compactScope=scope;$('compact-error').textContent='';renderCompactState();}
 function renderCompactState(){
   $('compact-control').hidden=!!currentTeam&&!teamCompactOpen;
   const busy=compactChat.busy||migrateControl?.busy,nativeDisabled=busy||!compactAvailable(),gatewayDisabled=busy||!transcriptMaintenanceAvailable();
@@ -1292,7 +1296,7 @@ async function newTeamLeadContext(team,expectedSessionId){
   }catch(error){if(parked)throw Error(t('旧 Run 已取消，但空白主控创建失败：')+error.message);throw error;}
 }
 // 命令面板只服务普通会话；团队输入始终交给 Lead 路由。
-const COMPACT_PREF_LABELS={bare:'原生 · 纯净',full:'原生 · 完整',main:'原生 · 主要',latest:'原生 · 最新',gateway:'网关 · 主要','gateway-full':'网关 · 完整','gateway-latest':'网关 · 最新'};
+const COMPACT_PREF_LABELS={bare:'原生 · 纯净',full:'原生 · 完整',main:'原生 · 主要',gateway:'网关 · 主要','gateway-full':'网关 · 完整','gateway-latest':'网关 · 最新'};
 // compactDefault 来自网关（见 loadUserSettings）；本页还没读到或值未知时按 main。
 function defaultCompactPreference(){
   return COMPACT_PREF_LABELS[compactDefault]?compactDefault:'main';
@@ -1309,12 +1313,12 @@ function composerCommandRows(query){
   const gatewayDescription=t(currentTeam?'网关创建压缩新会话并换绑主控':'网关创建压缩新会话并打开');
   const rows=[
     {command:true,token:'/new',label:t(currentTeam?'更换空白主控':'新建会话'),description:t(currentTeam?'清空主控上下文；原会话与 Run 历史保留':'用当前配置新建对话并切换过去；可写 /new <agent> 指定 Agent')},
-    // /compact 独立一行：原样交给当前 Agent 自己压缩，等同 /compress bare，不跟随默认档。
+    // 原生压缩三档用 /compact 写法：裸 /compact 原样交给当前 Agent，不跟随默认档；
+    // 旧写法 /compress bare|full|main 只作别名参与筛选，不单独成行。
     {command:true,token:'/compact',aliases:['/compress bare'],label:t('Agent 自己压缩'),description:t('原样发送 /compact，由当前 Agent 自带的压缩处理；不跟随默认压缩档')},
+    {command:true,token:'/compact full',aliases:['/compress full'],label:t('原生压缩 · 完整'),description:t('保留完整关键历史、决策与结果')},
+    {command:true,token:'/compact main',aliases:['/compress main'],label:t('原生压缩 · 主要'),description:t('保留主要历史、当前目标与最新结果')},
     {command:true,token:'/compress',label:t('默认压缩档'),description:t('当前：')+t(COMPACT_PREF_LABELS[defaultCompactPreference()])+t('；在设置中更改')},
-    {command:true,token:'/compress full',label:t('原生压缩 · 完整'),description:t('保留完整关键历史、决策与结果')},
-    {command:true,token:'/compress main',label:t('原生压缩 · 主要'),description:t('保留主要历史、当前目标与最新结果')},
-    {command:true,token:'/compress latest',label:t('原生压缩 · 最新'),description:t('只保留最新提问和结果，丢弃最多')},
     {command:true,token:'/compress gateway',label:t('网关转录压缩 · 主要'),description:gatewayDescription},
     {command:true,token:'/compress gateway full',label:t('网关转录压缩 · 完整'),description:gatewayDescription},
     {command:true,token:'/compress gateway latest',label:t('网关转录压缩 · 最新'),description:gatewayDescription},
@@ -1336,6 +1340,8 @@ function composerCommandRows(query){
 // parseCompactCommand 识别压缩命令（所有会话）：范围后的附加文字是交给
 // 后续 Agent 的指示。网关压缩缺省 main；裸 /compress 执行设置的默认档，
 // 裸 /compact 始终原样交给当前 Agent 自己压缩（纯净档），不跟随默认档。
+// 原生档位以 /compact full|main 为准，/compress full|main|bare 作为旧写法保留；
+// 原生「最新」档已取消，写了也不当作后续指示发出去，提示改用网关压缩。
 function compactCommand(kind,scope,instructions){
   const result={kind,scope},text=String(instructions||'').trim();if(text)result.instructions=text;return result;
 }
@@ -1343,7 +1349,9 @@ function parseCompactCommand(raw){
   const text=String(raw||'').trim();
   let match=/^\/(?:compress|compact)\s+gateway(?:\s+(full|main|latest))?(?:\s+([\s\S]+))?$/.exec(text);
   if(match)return compactCommand('gateway',match[1]||'main',match[2]);
-  match=/^\/(compress|compact)(?:\s+(bare|full|main|latest))?(?:\s+([\s\S]+))?$/.exec(text);
+  if(/^\/(?:compress|compact)\s+latest(?:\s|$)/.test(text))
+    return{kind:'unsupported',message:t('原生压缩不再提供「最新」档；只保留最新请用 /compress gateway latest')};
+  match=/^\/(compress|compact)(?:\s+(bare|full|main))?(?:\s+([\s\S]+))?$/.exec(text);
   if(!match)return null;
   const fallback=match[2]?{kind:'native',scope:match[2]}:match[1]==='compact'?{kind:'native',scope:'bare'}:resolveDefaultCompact();
   return compactCommand(fallback.kind,fallback.scope,match[3]);
@@ -1435,7 +1443,7 @@ async function runTranscriptMaintenance(agent,scope,operation,options){
 const nativeCompactionRecoveryAttempts=new Set();
 function nativeCompactionDetails(recovery){
   const text=String(recovery?.prompt||'').trim();
-  for(const [scope,prompt] of Object.entries(COMPACT_PROMPTS)){
+  for(const [scope,prompt] of Object.entries({...COMPACT_PROMPTS,...RETIRED_NATIVE_COMPACT_PROMPTS})){
     if(text!==prompt&&!text.startsWith(prompt+'\n'))continue;
     const suffix=text.slice(prompt.length).trim();
     return {scope:scope==='bare'?'main':scope,instructions:suffix?suffix.split('\n').slice(1).join('\n').trim():'',id:/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(recovery.requestId||''))?recovery.requestId:''};
@@ -1458,7 +1466,7 @@ async function recoverNativeCompaction(view){
   }catch(error){toast(t('自动网关压缩未能完成，请在聊天详情中重试'));return false;}
 }
 async function runGatewayCompact(scope,instructions='',requestId=''){
-  if(!COMPACT_PROMPTS[scope]||!currentId)return false;
+  if(!GATEWAY_COMPACT_SCOPES.has(scope)||!currentId)return false;
   if(!transcriptMaintenanceAvailable()){toast('会话历史尚未就绪，暂时无法压缩');return false;}
   $('compact-error').textContent='';
   const options={instructions};if(requestId)options.id=requestId;
@@ -1471,7 +1479,7 @@ async function runGatewayCompact(scope,instructions='',requestId=''){
   return runTranscriptMaintenance(state.agent,scope,'compact',options);
 }
 function compactGateway(scope){
-  if(!COMPACT_PROMPTS[scope]||compactMethod!=='gateway'||compactChat.busy||migrateControl?.busy||!currentId||!transcriptMaintenanceAvailable())return;
+  if(!GATEWAY_COMPACT_SCOPES.has(scope)||compactMethod!=='gateway'||compactChat.busy||migrateControl?.busy||!currentId||!transcriptMaintenanceAvailable())return;
   runGatewayCompact(scope,compactInstructions());
 }
 async function compactChat(scope){
@@ -2295,7 +2303,7 @@ $('composer').onsubmit=async event=>{event.preventDefault();closeSkillSuggestion
     await runShellSubmission(text.slice(1));return;
   }
   if(steering&&!canSteerCurrentTurn(state))return;
-  if(!text.trim()&&!attachmentIds.length)return;const composerCommand=steering?null:currentTeam?parseTeamCommand(text):parsePlainCommand(text);if(composerCommand?.kind==='goal'){const option=$('work-mode').querySelector('[value=goal]');if(option?.disabled||option?.hidden){$('send-error').textContent=t(state?.status==='active'?'当前回复结束后可开启目标模式':'当前 Agent 不支持目标模式');return;}workModes.selection='goal';$('work-mode').value='goal';workModes.render(state,$('send-mode').value,sending);text=composerCommand.objective;if(!text){$('message').value='';saveDraft();syncSendButton();return;}}if(composerCommand&&composerCommand.kind!=='goal'){if(attachmentIds.length){toast(composerCommand.kind==='native'||composerCommand.kind==='gateway'?'请先移除附件后再压缩':composerCommand.kind==='migrate'?'请先移除附件后再迁移':false);return;}if(composerCommand.kind==='newchat'){const agent=composerCommand.agent||state?.agent,cwd=state?.cwd,sourceId=currentId;if(!agent){toast('无法确定当前会话配置，请刷新后重试');return;}if(!cwd){toast('无法确定当前会话目录，请刷新后重试');return;}const title=t('新聊天');sending=true;syncSendButton();try{const result=await api('/api/sessions',{id:uuid(),agent,cwd,title,inheritFrom:sourceId});$('message').value='';composerDrafts.clear(sourceId,currentHost);sessionStorage.removeItem('draft:'+chatKey(sourceId,currentHost));loadList(true).catch(e=>toast(e.message));if(currentId!==result.id)await openChat(result.id,result.host||'local');else toast(result.message||t('新会话已创建'));}catch(error){toast(error.message);}finally{sending=false;syncSendButton();}return;}if(composerCommand.kind==='migrate'){await runComposerMaintenance(composerCommand);return;}await runComposerMaintenance(composerCommand);return;}const mode=steering?'steer':state?.status==='active'?'queue':'send';$('send-mode').value=mode;const workMode=workModes.value(mode);if(workMode==='goal'&&attachmentIds.length){$('send-error').textContent=t('目标模式暂不支持附件');return;}if(invalidSkills.size){$('send-error').textContent=t('已选 Skill 已失效，请刷新列表后重新选择');return;}const skills=[...selectedSkills].sort(),teamFields=currentTeam?teamSubmissionFields(currentTeam.id):{};if(currentTeam&&skills.length){toast('团队聊天暂不支持 Skill');return;}
+  if(!text.trim()&&!attachmentIds.length)return;const composerCommand=steering?null:currentTeam?parseTeamCommand(text):parsePlainCommand(text);if(composerCommand?.kind==='goal'){const option=$('work-mode').querySelector('[value=goal]');if(option?.disabled||option?.hidden){$('send-error').textContent=t(state?.status==='active'?'当前回复结束后可开启目标模式':'当前 Agent 不支持目标模式');return;}workModes.selection='goal';$('work-mode').value='goal';workModes.render(state,$('send-mode').value,sending);text=composerCommand.objective;if(!text){$('message').value='';saveDraft();syncSendButton();return;}}if(composerCommand&&composerCommand.kind!=='goal'){if(composerCommand.kind==='unsupported'){toast(composerCommand.message);return;}if(attachmentIds.length){toast(composerCommand.kind==='native'||composerCommand.kind==='gateway'?'请先移除附件后再压缩':composerCommand.kind==='migrate'?'请先移除附件后再迁移':false);return;}if(composerCommand.kind==='newchat'){const agent=composerCommand.agent||state?.agent,cwd=state?.cwd,sourceId=currentId;if(!agent){toast('无法确定当前会话配置，请刷新后重试');return;}if(!cwd){toast('无法确定当前会话目录，请刷新后重试');return;}const title=t('新聊天');sending=true;syncSendButton();try{const result=await api('/api/sessions',{id:uuid(),agent,cwd,title,inheritFrom:sourceId});$('message').value='';composerDrafts.clear(sourceId,currentHost);sessionStorage.removeItem('draft:'+chatKey(sourceId,currentHost));loadList(true).catch(e=>toast(e.message));if(currentId!==result.id)await openChat(result.id,result.host||'local');else toast(result.message||t('新会话已创建'));}catch(error){toast(error.message);}finally{sending=false;syncSendButton();}return;}if(composerCommand.kind==='migrate'){await runComposerMaintenance(composerCommand);return;}await runComposerMaintenance(composerCommand);return;}const mode=steering?'steer':state?.status==='active'?'queue':'send';$('send-mode').value=mode;const workMode=workModes.value(mode);if(workMode==='goal'&&attachmentIds.length){$('send-error').textContent=t('目标模式暂不支持附件');return;}if(invalidSkills.size){$('send-error').textContent=t('已选 Skill 已失效，请刷新列表后重新选择');return;}const skills=[...selectedSkills].sort(),teamFields=currentTeam?teamSubmissionFields(currentTeam.id):{};if(currentTeam&&skills.length){toast('团队聊天暂不支持 Skill');return;}
   const draft=saveDraft(),draftFields=composerFields(),key='pending:'+chatKey();
   let pending,record;
   try{

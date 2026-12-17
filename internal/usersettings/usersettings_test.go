@@ -123,15 +123,42 @@ func TestWorktreeDefaultSavesAndPersists(t *testing.T) {
 	}
 
 	// Both items saved: the file lists them in a fixed order.
-	if _, err := settings.Update(jsonObject(t, `{"defaultCompact":"latest"}`)); err != nil {
+	if _, err := settings.Update(jsonObject(t, `{"defaultCompact":"full"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{\n  \"defaultCompact\": \"latest\",\n  \"newChatWorktree\": {\n    \"enabled\": false,\n    \"base\": \"head\"\n  }\n}\n" {
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{\n  \"defaultCompact\": \"full\",\n  \"newChatWorktree\": {\n    \"enabled\": false,\n    \"base\": \"head\"\n  }\n}\n" {
 		t.Fatalf("stored file=%q err=%v", raw, err)
 	}
 	public := New(path).Public()
-	if public.MustGet("defaultCompact") != "latest" || encoded(public.MustGet("newChatWorktree")) != encoded(worktree(false, "head")) {
+	if public.MustGet("defaultCompact") != "full" || encoded(public.MustGet("newChatWorktree")) != encoded(worktree(false, "head")) {
 		t.Fatalf("persistence lost across instances: %s", encoded(public))
+	}
+}
+
+// Native "latest" was retired: a file or form that still carries it keeps a
+// saved native level, rewritten as "main".
+func TestRetiredNativeLatestBecomesMain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "user-settings.json")
+	if err := os.WriteFile(path, []byte(`{"defaultCompact":"latest"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := New(path)
+	if public := settings.Public(); public.MustGet("defaultCompact") != "main" || !savedFlag(t, public, "defaultCompact") {
+		t.Fatalf("stored latest must load as saved main: %s", encoded(public))
+	}
+	updated, err := settings.Update(jsonObject(t, `{"defaultCompact":"latest"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.MustGet("defaultCompact") != "main" {
+		t.Fatalf("posted latest must save as main: %s", encoded(updated))
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{\n  \"defaultCompact\": \"main\"\n}\n" {
+		t.Fatalf("stored file=%q err=%v", raw, err)
+	}
+	// gateway-latest is a different, still offered level.
+	if updated, err := settings.Update(jsonObject(t, `{"defaultCompact":"gateway-latest"}`)); err != nil || updated.MustGet("defaultCompact") != "gateway-latest" {
+		t.Fatalf("gateway-latest must stay valid: %v %v", err, updated)
 	}
 }
 
@@ -159,7 +186,7 @@ func TestValidationAndCorruptFile(t *testing.T) {
 	}
 
 	// A rejected write leaves stored values alone.
-	if _, err := settings.Update(jsonObject(t, `{"defaultCompact":"latest","newChatWorktree":{"enabled":true,"base":"fresh"}}`)); err != nil {
+	if _, err := settings.Update(jsonObject(t, `{"defaultCompact":"full","newChatWorktree":{"enabled":true,"base":"fresh"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{`{"newChatWorktree":{"base":"nope"}}`, `{"defaultCompact":"nope"}`} {
@@ -167,7 +194,7 @@ func TestValidationAndCorruptFile(t *testing.T) {
 			t.Fatalf("invalid form must be rejected: %s", raw)
 		}
 	}
-	if kept := New(path).Public(); kept.MustGet("defaultCompact") != "latest" || encoded(kept.MustGet("newChatWorktree")) != encoded(worktree(true, "fresh")) {
+	if kept := New(path).Public(); kept.MustGet("defaultCompact") != "full" || encoded(kept.MustGet("newChatWorktree")) != encoded(worktree(true, "fresh")) {
 		t.Fatalf("rejected update corrupted the stored values: %s", encoded(kept))
 	}
 
@@ -177,7 +204,7 @@ func TestValidationAndCorruptFile(t *testing.T) {
 		"not json": {false, false},
 		`[1]`:      {false, false},
 		`{"defaultCompact":"legacy-level","newChatWorktree":{"enabled":"yes"}}`: {false, false},
-		`{"defaultCompact":"latest","newChatWorktree":{"base":"nope"}}`:         {true, false},
+		`{"defaultCompact":"full","newChatWorktree":{"base":"nope"}}`:           {true, false},
 		`{"newChatWorktree":{"enabled":true}}`:                                  {false, true},
 	} {
 		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {

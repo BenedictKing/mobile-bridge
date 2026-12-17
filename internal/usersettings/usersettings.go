@@ -23,7 +23,19 @@ const DefaultCompact = "main"
 const DefaultWorktreeBase = "fresh"
 
 // compactLevels are the levels the settings dialog offers.
-var compactLevels = []string{"main", "full", "latest", "bare", "gateway", "gateway-full", "gateway-latest"}
+var compactLevels = []string{"main", "full", "bare", "gateway", "gateway-full", "gateway-latest"}
+
+// retiredCompactLevels maps levels earlier builds offered to their successor.
+// Native "latest" was dropped: a saved or posted one becomes native "main", so
+// an old file or a page opened before the upgrade keeps a working native level.
+var retiredCompactLevels = map[string]string{"latest": "main"}
+
+func currentCompact(value string) string {
+	if successor, ok := retiredCompactLevels[value]; ok {
+		return successor
+	}
+	return value
+}
 
 // worktreeBases are the baselines the new-chat dialog offers.
 var worktreeBases = []string{"fresh", "head"}
@@ -120,8 +132,8 @@ func (s *Settings) load() {
 	if !ok {
 		return
 	}
-	if level, _ := object.MustGet("defaultCompact").(string); validCompact(level) {
-		s.defaultCompact, s.compactSaved = level, true
+	if level, _ := object.MustGet("defaultCompact").(string); validCompact(currentCompact(level)) {
+		s.defaultCompact, s.compactSaved = currentCompact(level), true
 	}
 	if stored, ok := object.MustGet("newChatWorktree").(*jsoncompat.Object); ok {
 		if choice, err := parseWorktree(stored, Worktree{Base: DefaultWorktreeBase}); err == nil {
@@ -164,10 +176,10 @@ func (s *Settings) Update(input *jsoncompat.Object) (*jsoncompat.Object, error) 
 	changed := false
 	if raw, exists := input.Get("defaultCompact"); exists {
 		level, ok := raw.(string)
-		if !ok || !validCompact(level) {
+		if !ok || !validCompact(currentCompact(level)) {
 			return nil, errors.New("默认压缩档取值无效")
 		}
-		defaultCompact, compactSaved, changed = level, true, true
+		defaultCompact, compactSaved, changed = currentCompact(level), true, true
 	}
 	if raw, exists := input.Get("newChatWorktree"); exists {
 		stored, ok := raw.(*jsoncompat.Object)

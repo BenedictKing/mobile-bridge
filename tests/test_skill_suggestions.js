@@ -200,17 +200,17 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
     await page.keyboard.type('/');
     await page.waitForSelector(PANEL+' .skill-suggestion');
     const all=await tokens();
-    const compression=['/compact','/compress','/compress full','/compress main','/compress latest',
+    const compression=['/compact','/compact full','/compact main','/compress',
       '/compress gateway','/compress gateway full','/compress gateway latest'];
-    assert.deepEqual(all.slice(0,9),['/new',...compression],'压缩命令应紧跟 /new');
-    assert.deepEqual(all.slice(9),kinds.map(kind=>'/'+kind),'迁移快捷命令跟在后面，一个不少');
+    assert.deepEqual(all.slice(0,8),['/new',...compression],'压缩命令应紧跟 /new');
+    assert.deepEqual(all.slice(8),kinds.map(kind=>'/'+kind),'迁移快捷命令跟在后面，一个不少');
 
     // 只输入 / 时不用滚动就能看到原生压缩的几档。
     const onScreen=await page.evaluate(selector=>{
       const panel=document.querySelector(selector),top=panel.getBoundingClientRect().top+panel.clientTop,bottom=top+panel.clientHeight;
       return [...panel.querySelectorAll('.skill-suggestion')].filter(item=>{const rect=item.getBoundingClientRect();return rect.top>=top-1&&rect.bottom<=bottom+1;}).map(item=>item.querySelector('strong').textContent);
     },PANEL);
-    assert.ok(onScreen.includes('/compact')&&onScreen.includes('/compress main'),'首屏应能看到 /compact 和原生压缩的档位：'+onScreen.join(' | '));
+    assert.ok(['/compact','/compact full','/compact main'].every(token=>onScreen.includes(token)),'首屏应能看到原生压缩的三档：'+onScreen.join(' | '));
 
     // 从首项上移绕到末项（最后一个迁移命令）：列表滚到底，末项完整可见。
     await page.keyboard.press('ArrowUp');
@@ -218,9 +218,9 @@ test('启用的 Agent 很多时压缩命令仍排在建议列表最前',{skip},a
     assert.equal(last.index,all.length-1);
     visible(last,'绕到末项');
 
-    // 输入 /compact 只剩这一条独立命令。
+    // 输入 /compact 只剩原生三档。
     await page.keyboard.type('compact');
-    assert.deepEqual(await tokens(),['/compact']);
+    assert.deepEqual(await tokens(),['/compact','/compact full','/compact main']);
     assert.deepEqual(app.errors,[],'页面脚本报错');
   }finally{await app.context.close();}
 });
@@ -242,6 +242,14 @@ test('从建议列表选 /compact 发送，原样交给当前 Agent 压缩',{ski
     assert.equal(sent.length,1);
     assert.equal(sent[0].text,'/compact');
     assert.equal(sent[0].workMode,'default');
+
+    // 原生「最新」档已取消：/compact latest 只提示改用网关，不发送、不清空输入框。
+    await page.locator('#message').fill('/compact latest');
+    await page.keyboard.press('Escape');
+    await page.locator('#send').click();
+    await page.waitForFunction(()=>document.getElementById('toast')?.textContent.includes('/compress gateway latest'));
+    assert.equal(sent.length,1,'/compact latest 不应发送');
+    assert.equal(await page.$eval('#message',node=>node.value),'/compact latest');
     assert.deepEqual(app.errors,[],'页面脚本报错');
   }finally{await app.context.close();}
 });
