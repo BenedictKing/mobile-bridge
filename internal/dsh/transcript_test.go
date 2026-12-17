@@ -328,3 +328,28 @@ func TestParseTranscriptDerivesContextUsage(t *testing.T) {
 		t.Fatalf("a compaction kept the pre-compaction count: %v", snapshot)
 	}
 }
+
+func TestTranscriptReaderShowsFailedTurnReason(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, []string{
+		`{"type":"turn/start","seq":1,"time":1000,"data":{"turn":1}}`,
+		`{"type":"user/message","seq":2,"time":1100,"data":{"content":[{"type":"text","text":"缓存没利用好吗"}]}}`,
+		`{"type":"turn/end","seq":3,"time":1200,"data":{"turn":1,"reason":{"kind":"error","error":{"message":"Insufficient Balance (request_id: r1)","code":"ACCOUNT_QUOTA","status":402}}}}`,
+	})
+	snapshot, err := TranscriptReader(root)(fixtureSession)
+	if err != nil || snapshot == nil {
+		t.Fatalf("snapshot=%v err=%v", snapshot, err)
+	}
+	turn := snapshot.Turns[0]
+	if status, _ := turn.MustGet("status").(string); status != "failed" {
+		t.Fatalf("status = %q", status)
+	}
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	if messages == nil || len(messages.Items) != 2 {
+		t.Fatalf("messages = %v", messages)
+	}
+	row := messages.Items[1].(*jsoncompat.Object)
+	if row.MustGet("role") != "error" || row.MustGet("kind") != "error" || row.MustGet("text") != "Insufficient Balance (request_id: r1)" {
+		t.Fatalf("error row = %s", jsoncompat.EncodeCompact(row))
+	}
+}

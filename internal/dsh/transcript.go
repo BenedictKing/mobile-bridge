@@ -284,6 +284,9 @@ func (p *transcriptParser) apply(event *jsoncompat.Object) {
 	case "turn/end":
 		if p.current != nil {
 			p.current.status = turnReason(data.MustGet("reason"))
+			if p.current.status == "failed" {
+				p.failTurn(seq, data.MustGet("reason"))
+			}
 			p.current = nil
 		}
 	case "todo/write":
@@ -564,6 +567,31 @@ func nativeTurn(turn *transcriptTurn, status string) *jsoncompat.Object {
 	row.Set("error", nil)
 	row.Set("diff", nil)
 	return row
+}
+
+// failTurn 把失败原因作为错误行追加到回合末尾（与实时视图的 FailTurn 同形），
+// 否则余额不足、鉴权失效这类失败在历史里只剩一条没有下文的用户消息。
+func (p *transcriptParser) failTurn(seq int64, value any) {
+	reason, _ := value.(*jsoncompat.Object)
+	message := ""
+	if reason != nil {
+		if detail, ok := reason.MustGet("error").(*jsoncompat.Object); ok {
+			message, _ = detail.MustGet("message").(string)
+		}
+		if message == "" {
+			message, _ = reason.MustGet("message").(string)
+		}
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "本轮执行失败"
+	}
+	row := jsoncompat.NewObject()
+	row.Set("id", "dsh-error-"+numberText(seq))
+	row.Set("kind", "error")
+	row.Set("role", "error")
+	row.Set("text", truncate(message, 4000))
+	p.current.messages.Items = append(p.current.messages.Items, row)
 }
 
 func turnReason(value any) string {
