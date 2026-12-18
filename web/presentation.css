@@ -283,6 +283,11 @@ main{background:var(--page);overflow:hidden}
 .activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
 .activity:not([open])>.reasoning-body .code-copy{display:none}
 .activity[data-command]>summary{overflow-wrap:anywhere}
+/* 工具、命令、文件改动是过程记录，标题用次要色与常规字重让位于正文；展开或悬停时恢复正文色便于阅读 */
+.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary{color:var(--muted);font-weight:450}
+.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary:hover,.activity:is([data-tool],[data-command],[data-kind=fileChange])[open]>summary{color:var(--text)}
+.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary .tool-target{opacity:.85}
+.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary .diff-exit.ok{background:none;padding-inline:2px;opacity:.7}
 /* 运行中的 ! 命令卡（shell-command.js）：与工具调用同款，固定在消息流末尾。「停止」浮在
    标题行右侧，不占展开区域；交付说明另起一行，收起时也看得到。用户停下的命令不是失败。 */
 .shell-run-state{margin-left:8px;color:var(--muted);white-space:nowrap}
