@@ -1252,6 +1252,19 @@ test('context compaction renders the actual completion flag and trigger without 
   timeline.dispose();
 });
 
+test('Claude compaction summary folds behind a heading with its trigger',()=>{
+  const{timeline}=setup();
+  const node=timeline.renderRow({key:'claude-compaction',role:'activity',kind:'contextCompaction',title:'contextCompaction',status:'completed',compactionSource:'manual',
+    text:'This session is being continued from a previous conversation.'},false);
+  assert.equal(node.tagName,'DETAILS');
+  assert.equal(node.open,false);
+  assert.equal(node.children[0].tagName,'SUMMARY');
+  assert.equal(node.children[0].textContent,'上下文压缩 · 已完成 · 手动触发');
+  assert.equal(node.children[1].hidden,false);
+  assert.equal(node.children[1].textContent,'This session is being continued from a previous conversation.');
+  timeline.dispose();
+});
+
 test('truncated legacy compaction stays conservative then updates on full detail',async()=>{
   const{timeline}=setup();
   const full=JSON.stringify({type:'contextCompaction',id:'i'.repeat(200),completed:true,source:'automatic'});

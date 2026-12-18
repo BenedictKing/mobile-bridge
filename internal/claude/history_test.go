@@ -133,11 +133,11 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 	// background-task notice on resume) can keep the file fresh.
 	content := `{"type":"user","cwd":"/work","message":{"role":"user","content":"修复回补"}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"已修复"}]}}
-{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}
+{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":188562,"postTokens":11527}}
 {"type":"user","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation."}}
 {"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat</local-command-caveat>"}}
 {"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"}}
-{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted PostCompact [callback] completed successfully</local-command-stdout>"}}
+{"type":"user","message":{"role":"user","content":"<local-command-stdout>\u001b[2mCompacted (ctrl+o to see full summary)\u001b[22m</local-command-stdout>"}}
 `
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 	want := [][3]string{
 		{"user", "userMessage", "/compact"},
 		{"activity", "contextCompaction", "This session is being continued from a previous conversation."},
-		{"activity", "localCommandOutput", "Compacted PostCompact [callback] completed successfully"},
+		{"activity", "localCommandOutput", "Compacted (ctrl+o to see full summary)"},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("rows=%s", jsoncompat.EncodeCompact(tip))
@@ -174,6 +174,9 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 		if got != want[index] {
 			t.Fatalf("row %d=%v, want %v", index, got, want[index])
 		}
+	}
+	if source := rows[1].(*jsoncompat.Object).MustGet("compactionSource"); source != "manual" {
+		t.Fatalf("compactionSource=%v, want manual", source)
 	}
 }
 

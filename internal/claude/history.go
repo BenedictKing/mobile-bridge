@@ -188,7 +188,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 	backgroundTasks := map[string]string{}
 	forks := map[string]forkedSkill{}
 	cwd := ""
-	compactSummary := ""
+	compactSummary, compactSource := "", ""
 	// awaitingToolReply is set after a tool_result record until the model
 	// answers it. A person's text record in that window was injected into the
 	// running turn (Claude Code writes steered prompts as plain user records),
@@ -198,8 +198,10 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 	// response's input+cache+output tokens, reset by a compaction boundary.
 	contextUsed := int64(-1)
 	flushCompaction := func() {
-		builder.Activity("contextCompaction", "contextCompaction", "completed", compactSummary)
-		compactSummary = ""
+		if row := builder.Activity("contextCompaction", "contextCompaction", "completed", compactSummary); row != nil && compactSource != "" {
+			row.Set("compactionSource", compactSource)
+		}
+		compactSummary, compactSource = "", ""
 	}
 	scanner := bufio.NewScanner(io.LimitReader(file, historyMaxBytes))
 	scanner.Buffer(make([]byte, 0, 64<<10), historyMaxLineBytes)
@@ -246,6 +248,17 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			metadata, _ := event.MustGet("compactMetadata").(*jsoncompat.Object)
 			if kept, ok := acpview.NumberSum(metadata, "postTokens"); ok {
 				contextUsed = kept
+			}
+			// The boundary precedes its summary record; carry the trigger so
+			// the compaction row can say whether /compact or the agent ran it.
+			compactSource = ""
+			if metadata != nil {
+				switch metadata.MustGet("trigger") {
+				case "manual":
+					compactSource = "manual"
+				case "auto":
+					compactSource = "automatic"
+				}
 			}
 			continue
 		}
@@ -549,12 +562,18 @@ func localCommandOutput(text string) (string, bool, bool) {
 	text = strings.TrimSpace(text)
 	switch {
 	case strings.HasPrefix(text, "<local-command-stdout>"):
-		return notificationTag(text, "local-command-stdout"), false, true
+		return stripANSI(notificationTag(text, "local-command-stdout")), false, true
 	case strings.HasPrefix(text, "<local-command-stderr>"):
-		return notificationTag(text, "local-command-stderr"), true, true
+		return stripANSI(notificationTag(text, "local-command-stderr")), true, true
 	}
 	return "", false, false
 }
+
+// ansiSequence matches terminal escape sequences (SGR styling such as the
+// dim "\x1b[2mCompacted …\x1b[22m" Claude Code writes into command output).
+var ansiSequence = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+
+func stripANSI(text string) string { return ansiSequence.ReplaceAllString(text, "") }
 
 func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Object, content any, cwd string) {
 	if model, _ := message.MustGet("model").(string); model != "" {

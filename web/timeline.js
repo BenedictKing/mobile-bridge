@@ -146,6 +146,9 @@ const approvedReview=(row,text)=>{
   try{const value=JSON.parse(text);return /^(approved|allow)$/.test(value?.decision||value?.review?.decision||value?.status);}catch{return false;}
 };
 const compactionRow=row=>row.role==='activity'&&(row.kind==='contextCompaction'||row.title==='contextCompaction');
+// Claude 原生压缩把整段摘要放进正文：按普通活动行折叠，只露三行预览，点开再看全文。
+const compactionSummaryRow=row=>compactionRow(row)&&!!String(row.text||'').trim()&&!/^\s*[\[{]/.test(String(row.text||''));
+const compactionHeading=(status,source)=>timelineText('上下文压缩')+' · '+compactionStatusText(status)+(source==='manual'||source==='automatic'?' · '+timelineText(source==='manual'?'手动触发':'自动触发'):'');
 const webAddress=text=>{
   if(!/^https?:\/\/\S+$/i.test(text))return null;
   try{return new URL(text);}catch{return null;}
@@ -182,10 +185,10 @@ const compactionContent=(row,text)=>{
   if(value&&typeof value==='object'&&!Array.isArray(value)&&value.type==='contextCompaction'){
     status=row.turnStatus==='completed'||value.completed!==false?'completed':!row.turnStatus||row.turnStatus==='inProgress'?'inProgress':'interrupted';
     source=value.source??'automatic';
-    const summary=timelineText('上下文压缩')+' · '+compactionStatusText(status)+(source==='manual'||source==='automatic'?' · '+timelineText(source==='manual'?'手动触发':'自动触发'):'');
+    const summary=compactionHeading(status,source);
     return {status,text:summary,summary,static:true};
   }else if(!/^\s*[\[{]/.test(String(text||''))){
-    return {status,text};
+    return {status,text,summary:compactionHeading(status,row.compactionSource)};
   }else if(!status&&row.turnStatus==='completed')status='completed';
   const lines=[timelineText('压缩状态')+'：'+compactionStatusText(status)];
   if(source==='manual'||source==='automatic')lines.push(timelineText('触发方式')+'：'+timelineText(source==='manual'?'手动':'自动'));
@@ -799,7 +802,7 @@ class ChatTimeline {
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
-          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&!compaction&&!row.backgroundTask&&(!(toolRow(row)||imageViewRow(row))||row.truncated||hasVisibleText(row.text)),
+          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&(!compaction||compactionSummaryRow(row))&&!row.backgroundTask&&(!(toolRow(row)||imageViewRow(row))||row.truncated||hasVisibleText(row.text)),
           node=document.createElement(collapsible?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
