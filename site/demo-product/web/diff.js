@@ -17,24 +17,27 @@ window.BridgeDiff = (() => {
   }
 
   // unified diff 文本 → [{kind:'add'|'del'|'context'|'hunk', text, oldNo, newNo}]
+  // 不带行号的 hunk 头（apply_patch 的 "@@ def foo"）不知道真实行号，这段留空不编号。
   function unifiedRows(diff) {
     const rows = [];
-    let oldNo = 0, newNo = 0;
+    let oldNo = 0, newNo = 0, numbered = true;
+    const no = n => numbered ? n : undefined;
     for (const line of splitLines(diff)) {
       if (line.startsWith('@@')) {
         const match = /@@ -(\d+)/.exec(line), plus = /\+(\d+)/.exec(line);
+        numbered = !!(match || plus);
         oldNo = match ? parseInt(match[1], 10) : oldNo;
         newNo = plus ? parseInt(plus[1], 10) : newNo;
         rows.push({kind: 'hunk', text: line});
       } else if (line.startsWith('+++') || line.startsWith('---')) {
         continue;
       } else if (line.startsWith('+')) {
-        rows.push({kind: 'add', text: line.slice(1), newNo: newNo++});
+        rows.push({kind: 'add', text: line.slice(1), newNo: no(newNo++)});
       } else if (line.startsWith('-')) {
-        rows.push({kind: 'del', text: line.slice(1), oldNo: oldNo++});
+        rows.push({kind: 'del', text: line.slice(1), oldNo: no(oldNo++)});
       } else {
         rows.push({kind: 'context', text: line.startsWith(' ') ? line.slice(1) : line,
-          oldNo: oldNo++, newNo: newNo++});
+          oldNo: no(oldNo++), newNo: no(newNo++)});
       }
     }
     return rows;
@@ -270,5 +273,5 @@ window.BridgeDiff = (() => {
     dialog.showModal();
   }
 
-  return {fileCards, summaryCard, open, displayPath, lineStats, pairRows};
+  return {fileCards, summaryCard, open, displayPath, lineStats, pairRows, unifiedRows};
 })();

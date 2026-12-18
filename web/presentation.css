@@ -1294,7 +1294,8 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 
 @media(max-width:720px){
   .timeline:has(#queued:not(:empty)){padding-bottom:6px}
-  #queued .queue-card:last-child{margin-bottom:0}
+  /* 待确认请求排在队列之后，避免排队消息把 AI 的提问挤出视野；底部间距归给最末一张卡片 */
+  .timeline:has(#approvals:empty) #queued .queue-card:last-child,.timeline:has(#queued:not(:empty)) #approvals>:last-child{margin-bottom:0}
 }
 
 /* 团队工作区与普通聊天共用主题；状态色随亮暗模式调整。 */
