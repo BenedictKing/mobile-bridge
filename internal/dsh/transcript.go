@@ -181,6 +181,11 @@ type transcriptTurn struct {
 	messages  *jsoncompat.Array
 }
 
+type toolInvocation struct {
+	name  string
+	input any
+}
+
 type transcriptParser struct {
 	root       string
 	title      string
@@ -189,6 +194,8 @@ type transcriptParser struct {
 	turns      []*transcriptTurn
 	current    *transcriptTurn
 	tools      map[string]*jsoncompat.Object
+	calls      map[string]toolInvocation
+	cwd        string
 	todos      []*jsoncompat.Object
 	lastTurnNo int
 	// contextUsed is the last response's total tokens (-1 = unknown, e.g.
@@ -198,7 +205,8 @@ type transcriptParser struct {
 }
 
 func parseTranscript(sessionID, root string, raw []byte, stale bool) *acpview.NativeSnapshot {
-	parser := &transcriptParser{root: root, tools: map[string]*jsoncompat.Object{}, contextUsed: -1}
+	parser := &transcriptParser{root: root, tools: map[string]*jsoncompat.Object{},
+		calls: map[string]toolInvocation{}, contextUsed: -1}
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
 	events := 0
@@ -261,6 +269,10 @@ func (p *transcriptParser) apply(event *jsoncompat.Object) {
 	at := number(event.MustGet("time"))
 	data, _ := event.MustGet("data").(*jsoncompat.Object)
 	switch kind {
+	case "session":
+		if cwd, _ := event.MustGet("cwd").(string); cwd != "" {
+			p.cwd = cwd
+		}
 	case "session/title":
 		if title, _ := data.MustGet("title").(string); strings.TrimSpace(title) != "" {
 			p.title = strings.TrimSpace(title)
@@ -464,14 +476,15 @@ func (p *transcriptParser) toolCall(block *jsoncompat.Object) *jsoncompat.Object
 	if name == "" {
 		name = "工具调用"
 	}
+	input := parseArguments(block.MustGet("arguments"))
 	row := jsoncompat.NewObject()
 	row.Set("id", "dsh-tool-"+callID)
 	row.Set("kind", "toolCall")
 	row.Set("role", "activity")
-	row.Set("title", name)
-	row.Set("text", acpview.CommandSummary(parseArguments(block.MustGet("arguments"))))
+	decorateTool(row, name, input, p.cwd)
 	row.Set("status", "inProgress")
 	p.tools[callID] = row
+	p.calls[callID] = toolInvocation{name: name, input: input}
 	return row
 }
 
@@ -501,13 +514,14 @@ func (p *transcriptParser) toolResult(data *jsoncompat.Object) {
 		p.tools[callID] = row
 		p.currentTurn().messages.Items = append(p.currentTurn().messages.Items, row)
 	}
-	if output := contentText(message.MustGet("content")); output != "" {
-		row.Set("output", truncate(output, maxToolOutput))
-	}
 	if failed, _ := message.MustGet("isError").(bool); failed {
 		row.Set("status", "failed")
 	} else {
 		row.Set("status", "completed")
+	}
+	call := p.calls[callID]
+	if output := decorateResult(row, call.name, call.input, contentText(message.MustGet("content"))); output != "" {
+		row.Set("output", truncate(output, maxToolOutput))
 	}
 	if attachments := imageAttachments(p, message.MustGet("content")); len(attachments.Items) > 0 {
 		row.Set("attachments", attachments)

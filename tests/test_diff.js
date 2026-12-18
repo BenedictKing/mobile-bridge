@@ -40,6 +40,19 @@ test('plan diff reuses line pairing with old and new line numbers', () => {
   assert.equal(result.rows[2].newNo, 2);
 });
 
+test('unified rows leave unnumbered apply_patch hunks without line numbers', () => {
+  const rows = loadDiff().unifiedRows('@@ def run\n-old\n+new\n keep\n@@ -10,2 +10,2 @@\n-a\n+b');
+  assert.deepEqual(Array.from(rows, row => row.kind), ['hunk', 'del', 'add', 'context', 'hunk', 'del', 'add']);
+  assert.equal(rows[1].oldNo, undefined);
+  assert.equal(rows[2].newNo, undefined);
+  assert.equal(rows[3].oldNo, undefined);
+  assert.equal(rows[5].oldNo, 10);
+  assert.equal(rows[6].newNo, 10);
+  const stats = loadDiff().lineStats({path: 'a.py', diff: '@@ def run\n-old\n+new'});
+  assert.equal(stats.add, 1);
+  assert.equal(stats.del, 1);
+});
+
 test('turn diff summary starts collapsed and shows aggregate line counts', () => {
   const card = loadDiff().summaryCard(changes(5), '', () => {});
   assert.equal(card.tagName, 'DETAILS');
