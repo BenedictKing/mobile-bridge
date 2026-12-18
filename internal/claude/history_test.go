@@ -160,7 +160,6 @@ func TestTranscriptReaderRendersLocalCompactCommand(t *testing.T) {
 	want := [][3]string{
 		{"user", "userMessage", "/compact"},
 		{"activity", "contextCompaction", "This session is being continued from a previous conversation."},
-		{"activity", "localCommandOutput", "Compacted (ctrl+o to see full summary)"},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("rows=%s", jsoncompat.EncodeCompact(tip))
@@ -565,6 +564,18 @@ func TestTranscriptReaderKeepsLiveToolKindsAndTitles(t *testing.T) {
 	for index := range want {
 		if got[index] != want[index] {
 			t.Fatalf("tool %d=%+v, want %+v", index, got[index], want[index])
+		}
+	}
+}
+
+func TestLocalCommandOutputDropsTerminalOnlyHints(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"<local-command-stdout>\x1b[2mCompacted (ctrl+o to see full summary)\x1b[22m</local-command-stdout>", "Compacted"},
+		{"<local-command-stdout>Compacted PostCompact [callback] completed successfully</local-command-stdout>", "Compacted PostCompact [callback] completed successfully"},
+		{"<local-command-stdout>Set model to \x1b[1mopus\x1b[22m</local-command-stdout>", "Set model to opus"},
+	} {
+		if got, _, ok := localCommandOutput(tc.raw); !ok || got != tc.want {
+			t.Fatalf("localCommandOutput(%q)=%q,%v want %q", tc.raw, got, ok, tc.want)
 		}
 	}
 }

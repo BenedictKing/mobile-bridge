@@ -537,7 +537,10 @@ func foldUserText(builder *acpview.NativeBuilder, text string, attachments ...*j
 		if failed {
 			status = "failed"
 		}
-		builder.Activity("localCommandOutput", "命令输出", status, output)
+		// "Compacted" alone only repeats the compaction row; it still ends the turn.
+		if output != "Compacted" {
+			builder.Activity("localCommandOutput", "命令输出", status, output)
+		}
 		builder.End("end_turn")
 		return ""
 	}
@@ -562,9 +565,9 @@ func localCommandOutput(text string) (string, bool, bool) {
 	text = strings.TrimSpace(text)
 	switch {
 	case strings.HasPrefix(text, "<local-command-stdout>"):
-		return stripANSI(notificationTag(text, "local-command-stdout")), false, true
+		return commandOutputText(notificationTag(text, "local-command-stdout")), false, true
 	case strings.HasPrefix(text, "<local-command-stderr>"):
-		return stripANSI(notificationTag(text, "local-command-stderr")), true, true
+		return commandOutputText(notificationTag(text, "local-command-stderr")), true, true
 	}
 	return "", false, false
 }
@@ -574,6 +577,14 @@ func localCommandOutput(text string) (string, bool, bool) {
 var ansiSequence = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 
 func stripANSI(text string) string { return ansiSequence.ReplaceAllString(text, "") }
+
+// terminalOnlyHint matches Claude Code's "(ctrl+o to see full summary)"-style
+// key hints, which only work in its terminal UI.
+var terminalOnlyHint = regexp.MustCompile(`(?i)\s*\((?:ctrl|cmd)\+\w+ to [^)]*\)`)
+
+func commandOutputText(text string) string {
+	return strings.TrimSpace(terminalOnlyHint.ReplaceAllString(stripANSI(text), ""))
+}
 
 func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Object, content any, cwd string) {
 	if model, _ := message.MustGet("model").(string); model != "" {
