@@ -1559,8 +1559,9 @@ test('collapsed tool rows name a short, muted target after the tool',()=>{
   // 工具名加路径的标题：名称加粗，目标只留文件名（行号范围保留）。
   assert.equal(target({kind:'toolCall',toolKind:'read',title:'Read /tmp/uxaudit/real/01-home.png',text:'/tmp/uxaudit/real/01-home.png'})[0],'01-home.png');
   assert.equal(target({kind:'toolCall',toolKind:'read',title:'Read /work/web/app.js (1838 - 1867)',text:'/work/web/app.js'})[0],'app.js (1838 - 1867)');
-  // 长说明截断，完整命令仍在展开正文里。
-  assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(50),text:'ls'})[0],'x'.repeat(32)+'…');
+  // 长说明交给 CSS 按宽度截断，只在超出上限时才在文字层面截断。
+  assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(50),text:'ls'})[0],'x'.repeat(50));
+  assert.equal(target({kind:'toolCall',toolKind:'execute',title:'x'.repeat(200),text:'ls'})[0],'x'.repeat(160)+'…');
   // 超长标题本身已截断成名称：不能再把截断点之后的残段当目标（曾吞掉第 61 个字符）。
   const long='In step 2 of the relay-site wizard, groups can only be checked after a target model is picked';
   const [longTarget,longHeading]=target({kind:'toolCall',title:long,text:'body'});

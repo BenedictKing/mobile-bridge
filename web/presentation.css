@@ -258,7 +258,7 @@ main{background:var(--page);overflow:hidden}
    commandExecution/execute，失败状态在折叠标题保留。子 Agent 收起时保留一行回复摘要，
    展开后才渲染完整正文。已批准的自动审查折叠时也只显示标题；
    其他 activity（思考摘要、计划）保留三行预览。 */
-.activity[data-plan-done]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
+.activity[data-plan-done]:not([open]) .activity-body,.activity[data-kind=contextCompaction]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
 .activity[data-kind=subagent]>.subagent-collapsed{display:none}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
 .activity.timeline-row[data-kind=subagent]{margin-bottom:8px}
@@ -274,19 +274,28 @@ main{background:var(--page);overflow:hidden}
 /* 思考正文用辅助色和舒展的行高，与黑色正文回复拉开层次。 */
 .activity>.reasoning-body{color:var(--muted);line-height:1.6}
 .activity>.reasoning-body strong,.activity>.reasoning-body :is(h1,h2,h3,h4,h5,h6){font-size:1em;font-weight:500}
-.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
+.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-kind=contextCompaction]):not([data-approval-status=approved]):not([open]) .activity-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;max-height:none}
 /* 思考摘要正文是 Markdown 块结构，三行预览不能只靠 line-clamp：标准语义不截断滚动容器
    （代码块）和表格，收起后整块留在页面上；旧语义下各内核的落点也不同。收起态给正文
    硬性限高兜底（三行连同段间距、标题边距和被截断代码块的内边距都在以内），并让代码块
    退出滚动、去掉复制按钮的留白和下内边距，使截断按行落在代码内，不露出下一行的半行。 */
-.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:9em}
+.activity:not([data-tool]):not([data-command]):not([data-kind=fileChange]):not([data-kind=subagent]):not([data-kind=contextCompaction]):not([data-approval-status=approved]):not([open])>.reasoning-body{max-height:9em}
 .activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
 .activity:not([open])>.reasoning-body .code-copy{display:none}
 .activity[data-command]>summary{overflow-wrap:anywhere}
-/* 工具、命令、文件改动是过程记录，标题用次要色与常规字重让位于正文；展开或悬停时恢复正文色便于阅读 */
-.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary{color:var(--muted);font-weight:450}
-.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary:hover,.activity:is([data-tool],[data-command],[data-kind=fileChange])[open]>summary{color:var(--text)}
-.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary .tool-target{opacity:.85}
+/* 层次：正文 > 进度说明（--muted）> 过程记录。工具、命令、文件改动与上下文压缩是过程记录，
+   标题再小一号、再淡一档，让位于说明文字；展开或悬停时恢复正文色便于阅读。 */
+.activity:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction])>:is(summary,span:first-child){font-size:12px;font-weight:450;color:color-mix(in srgb,var(--muted) 75%,var(--page))}
+.activity:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction])>summary:hover,.activity:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction])[open]>summary{color:var(--text)}
+.activity:is([data-tool],[data-command],[data-kind=fileChange])>summary .tool-target{color:inherit;opacity:.85}
+/* 带目标的过程记录标题固定一行：工具名（带目标时总是短名称）完整显示，目标按剩余宽度截断，
+   状态勾号始终可见。flex 会去掉原生三角，用与子 Agent 行相同的边框三角代替。 */
+.activity>summary:has(>.tool-target){display:flex;align-items:center;gap:6px;list-style:none;min-width:0;white-space:nowrap}
+.activity>summary:has(>.tool-target)::-webkit-details-marker{display:none}
+.activity>summary:has(>.tool-target)::before{content:"";flex:none;width:0;height:0;border-block:4px solid transparent;border-inline-start:5px solid currentColor;margin-inline-end:2px}
+.activity[open]>summary:has(>.tool-target)::before{transform:rotate(90deg)}
+.activity>summary>.tool-target{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity>summary:has(>.tool-target)>.diff-exit{flex:none}
 .activity:is([data-tool],[data-command],[data-kind=fileChange])>summary .diff-exit.ok{background:none;padding-inline:2px;opacity:.7}
 /* 运行中的 ! 命令卡（shell-command.js）：与工具调用同款，固定在消息流末尾。「停止」浮在
    标题行右侧，不占展开区域；交付说明另起一行，收起时也看得到。用户停下的命令不是失败。 */

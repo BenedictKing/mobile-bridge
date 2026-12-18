@@ -252,7 +252,8 @@ const toolLabel=title=>{
 
 // 折叠态在工具名后附一个弱化的短目标（文件名、命令名或说明），不用展开也能扫读做了什么。
 // 只取能确认的信息，取不到就不显示；整条命令和长参数仍留在展开后的正文里。
-const TARGET_CHARS=32;
+// 显示宽度交给 CSS 按行宽截断；这里只设上限，避免把超长说明整段塞进标题。
+const TARGET_CHARS=160;
 const shortTarget=value=>{const chars=[...String(value||'').replace(/\s+/g,' ').trim()];return chars.length>TARGET_CHARS?chars.slice(0,TARGET_CHARS).join('')+'…':chars.join('');};
 const pathName=value=>{const text=String(value||'').trim();if(!/[\\/]/.test(text)||/\s/.test(text.replace(/\s+\(.*\)$/,'')))return '';const [path,range='']=text.split(/\s+(?=\()/);return path.replace(/[\\/]+$/,'').split(/[\\/]/).pop()+(range?' '+range:'');};
 // 命令只取程序名和子命令（git status、go test、npm run），跳过 shell 包装和前置的 cd。
@@ -829,7 +830,8 @@ class ChatTimeline {
       }else{
         heading.textContent=rowLabel(row);
         const target=toolTarget(sourceRow);
-        if(target){const span=document.createElement('span');span.className='tool-target';span.textContent=target;heading.append(' ',span);}
+        // 目标由 CSS 按剩余宽度截断（手机上也保持一行），悬停可看完整说明。
+        if(target){const span=document.createElement('span');span.className='tool-target';span.textContent=target;span.title=target;heading.append(' ',span);}
       }
       // 命令按结构化结果显示图标；失败即使缺退出码也保留。
       const commandResult=commandRow(row)?commandState(row):'',commandFailed=commandResult==='failed';
