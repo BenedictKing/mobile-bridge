@@ -43,8 +43,8 @@ test('宽窄屏的空白回复不占空间，记忆引用默认收起且可以�
         await reply.locator('.message-body').hover();
         await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-key=reply] .message-actions')).opacity==='1');
         const shown=await box();
-        const barCenter=(shown.barLeft+shown.barRight)/2,nodeCenter=(shown.nodeLeft+shown.nodeRight)/2,barHeight=shown.barBottom-shown.barTop;
-        assert.ok(Math.abs(barCenter-nodeCenter)<=1&&shown.barTop>shown.textTop&&shown.barBottom>shown.nodeBottom,`${layout}: 悬停时浮在底部居中`);
+        const barHeight=shown.barBottom-shown.barTop;
+        assert.ok(Math.abs(shown.barRight-shown.nodeRight)<=1&&shown.barLeft>shown.nodeLeft&&shown.barTop>shown.textTop&&shown.barBottom>shown.nodeBottom,`${layout}: 悬停时浮在右下角`);
         assert.ok(Math.abs(shown.barBottom-(shown.nodeBottom+22-barHeight/6))<=1,`${layout}: 工具条上移自身高度的 1/6 贴近正文`);
         assert.equal(await actions.locator('.message-copy').isVisible(),true);
         assert.equal(await page.locator('[data-key=citation-only] .message-copy').count(),0);
