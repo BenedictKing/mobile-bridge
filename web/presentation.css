@@ -322,7 +322,7 @@ main{background:var(--page);overflow:hidden}
 .message-actions:not(:has(button)){display:none}
 .message[data-actions-open]>.message-actions,.message:has(>.message-actions :focus-visible)>.message-actions{opacity:1;pointer-events:auto}
 @media (hover:hover){.message:hover>.message-actions{opacity:1;pointer-events:auto}}
-.message.assistant>.message-actions{bottom:-22px;left:50%;transform:translate(-50%,-25%)}
+.message.assistant>.message-actions{bottom:-22px;left:50%;transform:translate(-50%,-16.667%)}
 .message-actions button{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:var(--r-sm);color:var(--muted)}
 .message-actions button:hover{color:var(--text);background:var(--surface)}
 .message-actions button>span{display:inline-flex}
