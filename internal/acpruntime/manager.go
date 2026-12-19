@@ -294,6 +294,10 @@ type Manager struct {
 	// agent's own store (DSH: the zstd transcript). OpenHistory uses it without
 	// starting an agent; Open also falls back to it when load proves desktop ownership.
 	NativeTranscript func(sessionID string) (*acpview.NativeSnapshot, error)
+	// NativeTaskOutput reads one chunk of a background task's output from the
+	// agent's own store, by the task id its transcript recorded. after < 0
+	// asks for the tail. Nil means the agent offers no task output.
+	NativeTaskOutput func(sessionID, taskID string, after int64) (*jsoncompat.Object, error)
 	// NativeList, when set, enumerates sessions from the agent's own on-disk
 	// store as session/list-shaped rows. It supplements incomplete ACP pages
 	// (kimi) and is the fallback for agents without session/list (workbuddy).

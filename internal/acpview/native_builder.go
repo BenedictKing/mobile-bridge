@@ -186,6 +186,15 @@ func (b *NativeBuilder) BackgroundTask(id, status, summary string) {
 	b.view.OnUpdate(update)
 }
 
+// BackgroundTaskSource names the agent's own id for a background task row so
+// a client can ask the gateway for its output; where the output lives stays
+// server-side.
+func (b *NativeBuilder) BackgroundTaskSource(id, taskID string) {
+	if message := b.view.toolIndex[id]; message != nil && taskID != "" {
+		message.Set("backgroundTaskId", taskID)
+	}
+}
+
 // BeginBackgroundTask adds a task launched by the native client outside a tool call.
 func (b *NativeBuilder) BeginBackgroundTask(id, summary string) {
 	row := b.Activity("backgroundTask", "后台任务", "inProgress", summary)

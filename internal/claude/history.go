@@ -28,7 +28,10 @@ type historyReader struct {
 	signatures map[string][2]int64
 	pending    map[string]bool
 	forks      map[string]forkedSkillWatches
-	mediaDir   string
+	// outputs maps session → background task → the output file its launch
+	// result named. Kept here so clients ask by task id, never by path.
+	outputs  map[string]map[string]string
+	mediaDir string
 }
 
 // TranscriptReader loads Claude's persisted main-chain events without starting
@@ -45,7 +48,8 @@ func TranscriptReader(root string, mediaDirs ...string) func(string) (*acpview.N
 // hit the unchanged-signature cache and report "未找到可读取的原生会话历史".
 func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 	reader := &historyReader{index: &transcriptIndex{root: root},
-		signatures: map[string][2]int64{}, pending: map[string]bool{}, forks: map[string]forkedSkillWatches{}}
+		signatures: map[string][2]int64{}, pending: map[string]bool{}, forks: map[string]forkedSkillWatches{},
+		outputs: map[string]map[string]string{}}
 	if len(mediaDirs) > 0 {
 		reader.mediaDir = mediaDirs[0]
 	}
@@ -55,6 +59,19 @@ func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 // Load is the exported entry point for manager.NativeTranscript / manager.Native.
 func (r *historyReader) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 	return r.load(sessionID)
+}
+
+// TaskOutput reads one chunk of a background command's output for a session
+// this reader has projected (see readTaskOutput for after). The file comes
+// from the session's own transcript, never from the caller.
+func (r *historyReader) TaskOutput(sessionID, taskID string, after int64) (*jsoncompat.Object, error) {
+	r.mu.Lock()
+	path := r.outputs[sessionID][taskID]
+	r.mu.Unlock()
+	if path == "" {
+		return nil, ErrTaskOutputUnknown
+	}
+	return readTaskOutput(path, taskID, after)
 }
 
 // Reset clears the per-session signature cache so the next Load re-reads the
@@ -91,7 +108,8 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 		}
 	}
 	watches = make(forkedSkillWatches)
-	snapshot, _, err := projectHistory(path, stale, r.mediaDir, watches)
+	outputs := map[string]string{}
+	snapshot, _, err := projectHistory(path, stale, r.mediaDir, watches, outputs)
 	if err != nil || snapshot == nil {
 		return nil, err
 	}
@@ -99,6 +117,7 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 	r.signatures[sessionID] = signature
 	r.pending[sessionID] = snapshot.LastTurnInProgress() || backgroundHistoryPending(snapshot)
 	r.forks[sessionID] = watches
+	r.outputs[sessionID] = outputs
 	r.mu.Unlock()
 	return snapshot, nil
 }
@@ -174,10 +193,12 @@ func (l *SessionLister) List() []*jsoncompat.Object {
 }
 
 func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnapshot, string, error) {
-	return projectHistory(path, stale, mediaDir, nil)
+	return projectHistory(path, stale, mediaDir, nil, nil)
 }
 
-func projectHistory(path string, stale bool, mediaDir string, watches forkedSkillWatches) (*acpview.NativeSnapshot, string, error) {
+// projectHistory folds one transcript. outputs, when non-nil, collects each
+// background task's output file by task id.
+func projectHistory(path string, stale bool, mediaDir string, watches forkedSkillWatches, outputs map[string]string) (*acpview.NativeSnapshot, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, "", nil
@@ -306,7 +327,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			if !command {
 				flushCompaction()
 			}
-			titleText = applyClaudeUser(builder, content, backgroundTasks)
+			titleText = applyClaudeUser(builder, content, backgroundTasks, outputs)
 			if command {
 				flushCompaction()
 			}
@@ -407,7 +428,7 @@ func steeredPrompt(event *jsoncompat.Object) string {
 	return acpview.Text(attachment.MustGet("prompt"))
 }
 
-func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks map[string]string) string {
+func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks, outputs map[string]string) string {
 	if text, ok := content.(string); ok {
 		// String content gets the same display cleanup as block content
 		// (reminders, paste wrappers); acpview.Text applies it to both shapes.
@@ -431,6 +452,12 @@ func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTask
 			backgroundTasks[taskID] = id
 			builder.ToolResult(id, result, failed)
 			builder.BackgroundTask(id, "in_progress", "命令已转入后台，Claude 将在完成后继续。")
+			if output := backgroundOutputPath(result, taskID); output != "" {
+				builder.BackgroundTaskSource(id, taskID)
+				if outputs != nil {
+					outputs[taskID] = output
+				}
+			}
 		} else {
 			builder.ToolResult(id, result, failed)
 		}

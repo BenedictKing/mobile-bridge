@@ -2,6 +2,8 @@
 
 ### Added
 
+- **gateway / web**：Claude 的后台任务卡片可以展开查看命令输出。此前「后台任务 · 进行中」只显示一句状态说明，要知道 `make check` 跑到哪一步只能回电脑看。Claude Code 把后台 Bash 命令的输出写进 `<临时目录>/claude-<uid>/<项目>/<会话>/tasks/<任务>.output`，启动结果里写明了这个路径。现在读取会话记录时按任务 ID 记下路径（只留在网关内存里，时间线和会话视图都只带 `backgroundTaskId`），新增只读接口 `GET /api/sessions/{id}/task-output?task=<任务ID>&after=<字节偏移>`（`internal/claude/task_output.go`）：只接受该会话记录里出现过的任务，路径须符合上述目录结构、是普通文件且不是符号链接；首次读取末尾 64 KB 并从整行开始，之后按偏移增量读取，写到一半的字符和转义序列留到下一次，ANSI 颜色转义去掉，文件被改写时从末尾重读，已被清理时如实提示。卡片下新增「查看输出」折叠区：展开才读取，任务进行中每 2 秒跟随新输出，停在底部时自动滚动，结束后补读一次即停止；页面最多保留最近 256 KB。读取不启动 Agent；远端主机与其他 Agent 暂不提供。
+
 - **gateway / agents**：数据目录新增 `acp-versions.json`，为 Claude、DeepSeek、ZCode 的托管 npm 包装层指定版本：`latest` 每次启动自动升级，具体版本号固定（必要时降级），`manual` 不自动更新。此前包装层装上后就不再更新，只能手动删目录重装。检查或安装失败时保留旧版本，模型对话框显示包装层版本与失败原因，打开该 Agent 的聊天时提示一次。
 
 ### Changed / Fixed

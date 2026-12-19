@@ -1,3 +1,11 @@
+## Claude 后台任务卡片查看输出（2026-12-19）
+
+- 用本机真实会话核对了数据来源：Claude Code 后台 Bash 的启动结果为 `Command running in background with ID: <id>. Output is being written to: /private/tmp/claude-501/<项目>/<会话>/tasks/<id>.output.`，输出文件是普通文本、结尾带 `[exited with code N]`；部分旧会话的 `tasks/` 目录已被清空，因此接口对已删除的文件返回 `gone`，页面提示「输出文件已被清理」。
+- Go 单测覆盖路径结构校验（他人任务、非 `tasks` 目录、非 `claude-<uid>` 根、相对路径、`..`、层级过浅）、符号链接拒绝、末尾读取从整行开始、按偏移翻页、写到一半的 UTF-8 字符与转义序列不提前返回、文件改写后从末尾重读、任务与会话隔离；HTTP 测试经完整路由读取输出，时间线只含任务 ID、不含路径，未知任务与以路径冒充任务 ID 均为 404，全程未启动 Agent。`go test ./internal/claude ./internal/acpview ./internal/timeline ./internal/acpruntime ./internal/httpd ./cmd/gateway` 通过。
+- Web：新增 2 个时间线用例（展开前不读取、进行中跟随、状态变化重绘后沿用已读内容与展开状态、结束后停止轮询、文件已清理、4xx 不重试、无任务 ID 不显示入口）。类型检查、785 个 Web 测试（`--test-concurrency=4`）、2 个脚本测试、展示站同步检查通过。
+- 演示站浏览器实测（未连真实网关）：在示例聊天里注入后台任务行并替换读取函数，收起时只多一行「查看输出」，展开后输出框为等宽字体并停在最新一行。
+- 后端和前端改动都需要用户执行 `make restart` 加载；真实会话里的展开读取尚未验证。
+
 ## 默认数据目录改为 ~/.mobile-bridge 并自动迁移旧 .local（2026-12-19，隔离验证）
 
 - 网关、Makefile、launchd 模板、`start.cmd` 的默认数据目录改为 `~/.mobile-bridge`；以默认目录启动且新目录没有 `config.json` 时，从启动目录的 `.local` 迁入网关自有条目，`config.json` 最后移动，附件元数据的 `localPath` 改写到新位置。

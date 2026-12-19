@@ -674,6 +674,62 @@ test('Claude background task status stays visible and updates without looking li
   timeline.dispose();
 });
 
+test('Claude background task output loads on expand and follows new output until the task ends',async()=>{
+  const reads=[];let respond=()=>{throw Error('unexpected read');};
+  const{timeline}=setup({request:async target=>{reads.push(target);return respond(target);}});
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  const running={key:'claude-bg',role:'activity',kind:'toolCall',title:'后台任务',text:'make check',status:'inProgress',backgroundTask:true,backgroundTaskId:'b6k5',backgroundTaskSummary:'命令已转入后台，Claude 将在完成后继续。'};
+  timeline.rows.set(running.key,{row:running,sequence:1});
+  const node=timeline.renderRow(running,false);
+  assert.equal(node.children[1].textContent,running.backgroundTaskSummary);
+  const panel=node.children.find(child=>child.className==='background-output');
+  assert.equal(panel.tagName,'DETAILS');
+  assert.equal(panel.children[0].textContent,'查看输出');
+  assert.equal(reads.length,0,'collapsed output is not read');
+  respond=()=>({task:'b6k5',text:'step 1\n',offset:0,next:7,size:7,more:false,clipped:false});
+  panel.open=true;panel.ontoggle();await settle();
+  assert.deepEqual(reads,['task-output&task=b6k5&after=-1']);
+  const body=panel.children[2],state=timeline.backgroundOutputs.get('b6k5');
+  assert.equal(body.textContent,'step 1\n');
+  assert.ok(state.timer,'a running task keeps following its output');
+  respond=()=>({task:'b6k5',text:'step 2\n',offset:7,next:14,size:14,more:false});
+  await timeline.followBackgroundOutput(state);
+  assert.equal(reads[1],'task-output&task=b6k5&after=7');
+  assert.equal(body.textContent,'step 1\nstep 2\n');
+  // 状态变化会重绘这一行：展开状态与已读内容沿用，结束后的最后一次读取补齐结尾即停止。
+  const completed={...running,status:'completed',backgroundTaskSummary:'后台任务结果：Background command completed (exit code 0)'};
+  timeline.rows.set(running.key,{row:completed,sequence:2});
+  const redrawn=timeline.renderRow(completed,false).children.find(child=>child.className==='background-output');
+  assert.equal(redrawn.open,true);
+  assert.equal(redrawn.children[2].textContent,'step 1\nstep 2\n');
+  respond=()=>({task:'b6k5',text:'[exited with code 0]\n',offset:14,next:35,size:35,more:false});
+  await timeline.followBackgroundOutput(state);
+  assert.equal(redrawn.children[2].textContent,'step 1\nstep 2\n[exited with code 0]\n');
+  assert.equal(state.timer,0,'a finished task stops polling');
+  timeline.dispose();
+});
+
+test('background task output reports cleaned files and refused reads without retrying',async()=>{
+  let respond;
+  const{timeline}=setup({request:async()=>respond()});
+  const row={key:'bg',role:'activity',kind:'toolCall',status:'inProgress',backgroundTask:true,backgroundTaskId:'gone1',backgroundTaskSummary:'命令已转入后台，Claude 将在完成后继续。'};
+  timeline.rows.set(row.key,{row,sequence:1});
+  const panel=timeline.renderRow(row,false).children.find(child=>child.className==='background-output'),state=timeline.backgroundOutputs.get('gone1');
+  state.open=panel.open=true;
+  respond=()=>({task:'gone1',gone:true});
+  await timeline.followBackgroundOutput(state);
+  assert.equal(panel.children[1].textContent,'输出文件已被清理');
+  assert.equal(state.timer,0);
+  state.gone=false;
+  respond=()=>{throw Object.assign(Error('找不到这个后台任务的输出'),{status:404});};
+  await timeline.followBackgroundOutput(state);
+  assert.equal(panel.children[1].textContent,'找不到这个后台任务的输出');
+  assert.equal(state.timer,0,'a refused read is not retried');
+  const plain=timeline.renderRow({...row,key:'bg2',backgroundTaskId:undefined},false);
+  assert.ok(!plain.children.some(child=>child.className==='background-output'),'rows without a task id offer no output');
+  timeline.dispose();
+});
+
 test('notification-like user text stays a normal prompt',()=>{
   const{timeline}=setup();
   for(const text of ['请解释 <notification>标签','<notification>a</notification> 之后还有正文']){

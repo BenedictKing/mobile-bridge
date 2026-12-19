@@ -1,4 +1,6 @@
 'use strict';
+// 后台任务输出在页面里最多保留的字符数；更早的部分可在电脑上看完整文件。
+const BACKGROUND_OUTPUT_LIMIT=256*1024;
 const timelineText=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
 const hasVisibleText=text=>/[^\s\p{Default_Ignorable_Code_Point}]/u.test(String(text??''));
 
@@ -421,7 +423,7 @@ class ChatTimeline {
     this.initialTurnId=initialTurnId;
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();this.browserRows=new Set();
     this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
-    this.detailReads=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
+    this.detailReads=new Map();this.backgroundOutputs=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
@@ -459,7 +461,7 @@ class ChatTimeline {
     // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
     this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
-  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);document.removeEventListener?.('click',this.onMessageTap);this.newer.hidden=true;this.userJump.hidden=true;}
+  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();for(const state of this.backgroundOutputs.values())clearTimeout(state.timer);clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);document.removeEventListener?.('click',this.onMessageTap);this.newer.hidden=true;this.userJump.hidden=true;}
   replaceRow(old,node){
     const body=old.querySelector('.reasoning-body');
     if(body)this.reasoningResize.unobserve(body);
@@ -941,6 +943,7 @@ class ChatTimeline {
       finally{more.disabled=false;}
     };
     more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,()=>{if(!detailFailed)return load();});if(collapsed)node.append(collapsed);node.append(body,more);paint();
+    if(row.backgroundTask&&row.backgroundTaskId)node.append(this.backgroundOutput(row.backgroundTaskId));
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       // 没有可复制正文的消息（整条只有 Git 回执、浏览器操作记录这类标记）不给复制按钮；
@@ -1122,6 +1125,68 @@ class ChatTimeline {
     }
   }
   subagentDetailsVisible(){return this.showProcess;}
+  // 后台任务的输出：展开才读取，任务进行中时跟随新输出，收起或任务结束后停止。
+  // 状态按任务 ID 保存，行因状态变化重绘时沿用已读内容与展开状态。
+  backgroundOutput(task){
+    let state=this.backgroundOutputs.get(task);
+    if(!state){state={task,text:'',next:-1,clipped:false,gone:false,loaded:false,error:'',open:false,loading:false,timer:0,view:null};this.backgroundOutputs.set(task,state);}
+    const panel=document.createElement('details');panel.className='background-output';
+    const summary=document.createElement('summary');summary.textContent=timelineText('查看输出');
+    const note=document.createElement('small');note.className='background-output-note';
+    const body=document.createElement('pre');body.className='background-output-body';
+    panel.append(summary,note,body);panel.open=state.open;
+    state.view={panel,note,body};
+    panel.ontoggle=()=>{
+      if(state.view?.panel!==panel)return;
+      state.open=panel.open;
+      if(panel.open)this.followBackgroundOutput(state);else{clearTimeout(state.timer);state.timer=0;}
+    };
+    this.paintBackgroundOutput(state);
+    return panel;
+  }
+  backgroundRunning(task){for(const {row} of this.rows.values())if(row.backgroundTaskId===task)return row.status==='inProgress';return false;}
+  async followBackgroundOutput(state){
+    if(state.loading||this.abort.signal.aborted)return;
+    clearTimeout(state.timer);state.timer=0;state.loading=true;this.paintBackgroundOutput(state);
+    let retry=true;
+    try{
+      let result;
+      do{
+        result=await this.read('task-output',{task:state.task,after:state.next});
+        if(this.abort.signal.aborted)return;
+        if(result.gone){state.gone=true;break;}
+        const text=String(result.text??''),offset=Number(result.offset);
+        // 首次读取或文件被改写（起点对不上）时整体替换，否则接在已读内容后面。
+        if(state.next<0||offset!==state.next){state.text=text;state.clipped=!!result.clipped;}else state.text+=text;
+        if(state.text.length>BACKGROUND_OUTPUT_LIMIT){state.text=state.text.slice(-BACKGROUND_OUTPUT_LIMIT);state.clipped=true;}
+        state.next=Number(result.next)||0;state.loaded=true;state.error='';
+        this.paintBackgroundOutput(state);
+      }while(result.more&&state.open&&!this.abort.signal.aborted);
+    }catch(error){
+      if(this.abort.signal.aborted)return;
+      state.error=timelineText(error?.message||'读取输出失败');
+      // 接口明确拒绝（不支持、任务不存在）时不再重试，免得每隔几秒白跑一次。
+      retry=!(error?.status>=400&&error?.status<500);
+    }finally{state.loading=false;}
+    this.paintBackgroundOutput(state);
+    if(retry&&state.open&&!state.gone&&!this.abort.signal.aborted&&this.backgroundRunning(state.task))
+      state.timer=setTimeout(()=>{state.timer=0;this.followBackgroundOutput(state);},state.error?5000:2000);
+  }
+  paintBackgroundOutput(state){
+    const view=state.view;if(!view)return;
+    const {body,note}=view,stick=body.scrollHeight-body.scrollTop-body.clientHeight<24;
+    if(body.textContent!==state.text)body.textContent=state.text;
+    body.hidden=!state.text;
+    note.textContent=state.error?state.error
+      :state.gone?timelineText('输出文件已被清理')
+      :!state.loaded?(state.loading?timelineText('正在读取输出…'):'')
+      :!state.text?timelineText('暂无输出')
+      :state.clipped?timelineText('只显示最近的输出'):'';
+    note.hidden=!note.textContent;
+    note.classList.toggle('error',!!state.error);
+    // 停在底部时跟随新输出；往上翻看时不打断。
+    if(stick)body.scrollTop=body.scrollHeight;
+  }
   readRowDetail(key,offset,version){
     const query={key:this.epoch+'.'+key,offset,version},id=JSON.stringify(query);
     if(!this.detailReads.has(id)){

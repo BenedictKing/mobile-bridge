@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read|task-output))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -800,7 +800,36 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 // input/settings) plus the model catalog. Reads (view/timeline/changes/poll/
 // events) return false here and flow through the same live-projection paths
 // codex uses, so cursors and SSE semantics stay uniform across agents.
+// handleACPTaskOutput serves one chunk of a background task's output. The
+// client names the task id its timeline row carries; the agent's reader maps
+// it to a file from this session's transcript, so no path crosses the wire.
+func (h *handler) handleACPTaskOutput(manager *acpruntime.Manager, threadID string, query map[string][]string) {
+	if manager.NativeTaskOutput == nil {
+		h.fail(http.StatusNotFound, errorBody("当前 Agent 不支持查看后台任务输出"))
+		return
+	}
+	// 输出按 Agent 自己的会话 ID 归属；占位 ID 访问时换成句柄上的规范 ID。
+	sessionID := threadID
+	if live := manager.Peek(threadID); live != nil {
+		sessionID = live.ID
+	}
+	after, err := strconv.ParseInt(queryValue(query, "after", "-1"), 10, 64)
+	if err != nil {
+		after = -1
+	}
+	result, err := manager.NativeTaskOutput(sessionID, queryValue(query, "task", ""), after)
+	if err != nil {
+		h.fail(http.StatusNotFound, errorBody(err.Error()))
+		return
+	}
+	h.output(http.StatusOK, result, contentTypeJSON, "")
+}
+
 func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threadID, action string, write bool, query map[string][]string) bool {
+	if !write && action == "task-output" {
+		h.handleACPTaskOutput(manager, threadID, query)
+		return true
+	}
 	if !write && action == "plans" {
 		if h.server.Plans == nil {
 			h.fail(http.StatusConflict, errorBody("当前网关未启用计划历史"))
