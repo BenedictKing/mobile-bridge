@@ -19,11 +19,11 @@
 | 项目 | Agent 应执行的动作 |
 | --- | --- |
 | 部署主机 | 在运行 Codex App 的 电脑 上部署网关；SSH 服务器保留原有 Codex 执行环境 |
-| 安装目录 | 使用用户指定目录；已有仓库先检查版本与本地修改，保留 `.local/` 内的账号、去重和队列记录 |
+| 安装目录 | 使用用户指定目录；已有仓库先检查版本与本地修改，保留数据目录 `~/.mobile-bridge/`（旧版为项目内 `.local/`，以默认目录启动时自动迁移）内的账号、去重和队列记录 |
 | 系统与运行时 | 检查 macOS/Windows（Linux 为实验性）、App 是否运行，以及 App 内置 Codex 运行时版本；仅源码运行时检查 Go（版本见 `go.mod`），ACP 多 Agent 的 npm 包装层另需 Node.js 22+；不要给安装包用户额外安装 Go、Python 或 Node.js；不要因版本不同就宣称兼容 |
 | 数据目录 | 按实际 `--codex-home`、`CODEX_HOME` 或默认 `~/.codex` 定位；检查会话数据库和 macOS 的 `ipc/ipc.sock` 或 Windows 的 `\\.\pipe\codex-ipc`，保留已有认证配置 |
 | 端口与进程 | 检查计划使用的端口及本项目 `gateway.pid`；已有可用服务优先复用，停止或重启前核对进程归属 |
-| 登录 | 默认账号密码；仅在用户明确选择免密时，在桌面 App 开启或将 `.local/config.json` 的 `auth.mode` 设为 `none`；不要求用户提供模型 API key |
+| 登录 | 默认账号密码；仅在用户明确选择免密时，在桌面 App 开启或将 `~/.mobile-bridge/config.json` 的 `auth.mode` 设为 `none`；不要求用户提供模型 API key |
 | 局域网 | 网关默认同时监听 `127.0.0.1` 与所有活动网卡地址，无需额外参数；监听范围由数据目录 `desktop.json` 的 `lan` / `lanAddresses` / `localAccess` 控制（或桌面 App「网络与登录」）。交付手机能访问的实际局域网 IP |
 | 命令行参数 | `serve` 只接受 `--data-dir`、`--port`、`--codex-home`、`--ipc-path`、`--codex-bin`，其他参数（如旧版的 `--lan`、`--no-auth`、`--agents`）会报错退出；多 Agent 用环境变量 `GATEWAY_AGENTS` |
 | 外网 | 优先复用已有 NAS/HTTPS 反代，按需采用 `deploy/nas/` 配置；没有入口时再考虑临时隧道；涉及新安装和对外暴露时遵守已有授权范围 |
@@ -37,8 +37,8 @@
 
 1. 优先使用已发布的桌面 App，按快速开始配置并启动。只有源码部署才需要准备仓库并在仓库根目录运行自动测试；测试不需要真实模型账号。受限工具环境若禁止临时 TCP、Unix socket 或 Windows 命名管道，应按该环境的权限流程处理并如实记录。
 2. 只有选择隧道时才准备 `cloudflared`。复用已有可执行文件，核对路径；缺少时按用户授权使用官方安装来源。
-3. App 用户在“网络与登录”添加并启用所需连接，可同时保留局域网、临时隧道和固定入口。命令行用户把入口写进 `.local/config.json`（`origins` 数组 / `connections`），或经桌面 App 配置。
-4. 沿用已有数据目录与端口。源码启动统一走 make：`make start`（launchd 常驻，KeepAlive 自动拉活）、`make serve`（前台）、`make stop` / `make status` / `make logs`；默认使用项目内 `.local/` 配置，用户要求换端口时统一更新 `GATEWAY_PORT` 与交付地址。
+3. App 用户在“网络与登录”添加并启用所需连接，可同时保留局域网、临时隧道和固定入口。命令行用户把入口写进 `~/.mobile-bridge/config.json`（`origins` 数组 / `connections`），或经桌面 App 配置。
+4. 沿用已有数据目录与端口。源码启动统一走 make：`make start`（launchd 常驻，KeepAlive 自动拉活）、`make serve`（前台）、`make stop` / `make status` / `make logs`；默认使用 `~/.mobile-bridge/` 配置，用户要求换端口时统一更新 `GATEWAY_PORT` 与交付地址。
 5. 为用户保留可以持续运行的进程，并记录启动方式、PID、日志和停止方式。
 
 以下终端方式仅用于源码部署，App 用户直接使用界面启停。
@@ -60,7 +60,7 @@ curl --noproxy '*' -sS -m 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:87
 
 第一条应返回认证状态 JSON；第二条在默认密码模式下应输出 `401`，否则说明未登录即可读取聊天，需先检查认证。Windows PowerShell 中请使用 `curl.exe`。
 
-临时隧道建立时可能需要等待一段时间。结合本次进程、最新启动日志和当前 `.local/外网地址.txt` 判断状态，并实际请求该 HTTPS 地址；隧道失败时网关仍可能提供本地服务，应分别记录两个结果。
+临时隧道建立时可能需要等待一段时间。结合本次进程、最新启动日志和当前 `~/.mobile-bridge/外网地址.txt` 判断状态，并实际请求该 HTTPS 地址；隧道失败时网关仍可能提供本地服务，应分别记录两个结果。
 
 ### 3. 按用户需求验收真实链路
 

@@ -7,7 +7,9 @@ PLATFORMS := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64
 LAUNCHD_LABEL := com.mobile-bridge.gateway
 LAUNCHD_PLIST := $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
 LAUNCHD_LOG := $(HOME)/Library/Logs/mobile-bridge-gateway.log
-GATEWAY_DATA_DIR ?= $(CURDIR)/.local
+# 数据目录默认在用户主目录；网关首次以默认目录启动时自动迁入项目内旧版 .local
+# 中的网关数据（见 internal/datadir），验证产物等其余文件留在原处。
+GATEWAY_DATA_DIR ?= $(HOME)/.mobile-bridge
 GATEWAY_PORT ?= 8787
 INSTALL_BIN := $(HOME)/.local/bin/mobile-bridge-gateway
 ACP_HOST_KIND ?= kimi
@@ -69,6 +71,7 @@ build-agent-host: ## 编译独立 ACP Agent Host
 
 start-agent-host: build-agent-host ## 启动并托管 ACP Agent Host（默认 Kimi）
 	@mkdir -p $(dir $(ACP_HOST_INSTALL_BIN)) $(HOME)/Library/LaunchAgents $(HOME)/Library/Logs
+	@mkdir -p -m 700 "$(dir $(ACP_HOST_SOCKET))"
 	@cp dist/gateway/mobile-bridge-agent-host $(ACP_HOST_INSTALL_BIN)
 	@chmod 755 $(ACP_HOST_INSTALL_BIN)
 	@$(call sign-step,$(ACP_HOST_INSTALL_BIN))
@@ -131,6 +134,7 @@ serve: build-gateway-package ## 前台运行（调试用）
 start: install start-agent-host ## 编译+安装+启动 Gateway 与 ACP Agent Host
 	@mkdir -p $(HOME)/Library/LaunchAgents $(HOME)/Library/Logs
 	@sed -e "s|@CURDIR@|$(CURDIR)|g" -e "s|@HOME@|$(HOME)|g" \
+		-e "s|@DATA_DIR@|$(GATEWAY_DATA_DIR)|g" \
 		-e 's|@ACP_HOST_SOCKETS@|$(ACP_HOST_SOCKETS_JSON)|g' \
 		deploy/launchd/gateway.plist.template > $(LAUNCHD_PLIST)
 	@launchctl bootout gui/$$(id -u)/$(LAUNCHD_LABEL) 2>/dev/null || true

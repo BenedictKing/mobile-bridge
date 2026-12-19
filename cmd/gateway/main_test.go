@@ -88,6 +88,23 @@ func TestGatewayLANDiscoveryDefaultsOffAndHonorsOverrides(t *testing.T) {
 	}
 }
 
+func TestDesktopDataDirDefaultsToHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GATEWAY_DATA_DIR", "")
+	if got := desktopDataDir(nil); got != filepath.Join(home, ".mobile-bridge") {
+		t.Fatalf("default data dir = %s", got)
+	}
+	t.Setenv("GATEWAY_DATA_DIR", "from-env")
+	if got := desktopDataDir([]string{"--data-dir", "from-flag"}); got != "from-flag" {
+		t.Fatalf("flag must win: %s", got)
+	}
+	if got := desktopDataDir(nil); got != "from-env" {
+		t.Fatalf("env must win over the default: %s", got)
+	}
+}
+
 func TestClassifyArgsHelpVariantsAndUnknownRejected(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"serve", "--help"}, {"snapshot", "-h"}} {
 		help, action, _, err := classifyArgs(args)

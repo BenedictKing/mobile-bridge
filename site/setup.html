@@ -31,7 +31,7 @@
 <p data-en="SETUP / CONNECTIONS" class="eyebrow">SETUP / 连接配置</p>
 <h1 data-en="Connect every step." >把每一步，连起来。</h1>
 <p data-en="Choose how to connect, then follow the diagrams and steps. Each step explains where to work, the permissions needed and how to check success." class="lead">选好访问方式，照着图示和步骤配置。每一步都说明在哪操作、需要什么权限，以及看到什么才算成功。</p>
-<p data-en="Before starting: open Codex App and the gateway on your work computer and confirm local sign-in works. Gateway connections are configured in the connections array of .local/config.json; see the README for each connection type." class="example-note">准备开始：先在工作电脑打开 Codex App 和网关，确认本机或局域网可以登录。网关连接在 `.local/config.json` 的 `connections` 中配置，各连接类型的字段见项目 README。</p>
+<p data-en="Before starting: open Codex App and the gateway on your work computer and confirm local sign-in works. Gateway connections are configured in the connections array of ~/.mobile-bridge/config.json; see the README for each connection type." class="example-note">准备开始：先在工作电脑打开 Codex App 和网关，确认本机或局域网可以登录。网关连接在 `~/.mobile-bridge/config.json` 的 `connections` 中配置，各连接类型的字段见项目 README。</p>
 </div>
 <nav class="method-picker" aria-label="连接方式 / Connection methods">
 <a href="#lan" data-method="lan">
@@ -143,8 +143,8 @@
 </div>
 </div>
 <div class="step-body">
-<p data-en="Enable Temporary HTTPS · Cloudflare in the connections array of .local/config.json and start the gateway. cloudflared must be installed separately; see the README for installation." >在 `.local/config.json` 的 `connections` 中启用“临时 HTTPS · Cloudflare”，再启动网关。`cloudflared` 需自行安装，方法见项目 README。</p>
-<p data-en="Check: the gateway logs print an HTTPS address under .trycloudflare.com (also written to .local/外网地址.txt)." class="checkpoint">确认结果：网关日志打印以 https:// 开头、以 .trycloudflare.com 为域名后缀的地址（同时写入 `.local/外网地址.txt`）。</p>
+<p data-en="Enable Temporary HTTPS · Cloudflare in the connections array of ~/.mobile-bridge/config.json and start the gateway. cloudflared must be installed separately; see the README for installation." >在 `~/.mobile-bridge/config.json` 的 `connections` 中启用“临时 HTTPS · Cloudflare”，再启动网关。`cloudflared` 需自行安装，方法见项目 README。</p>
+<p data-en="Check: the gateway logs print an HTTPS address under .trycloudflare.com (also written to ~/.mobile-bridge/外网地址.txt)." class="checkpoint">确认结果：网关日志打印以 https:// 开头、以 .trycloudflare.com 为域名后缀的地址（同时写入 `~/.mobile-bridge/外网地址.txt`）。</p>
 </div>
 </article>
 <article class="guide-step" id="quick-check">

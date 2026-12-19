@@ -1,3 +1,11 @@
+## 默认数据目录改为 ~/.mobile-bridge 并自动迁移旧 .local（2026-12-19，隔离验证）
+
+- 网关、Makefile、launchd 模板、`start.cmd` 的默认数据目录改为 `~/.mobile-bridge`；以默认目录启动且新目录没有 `config.json` 时，从启动目录的 `.local` 迁入网关自有条目，`config.json` 最后移动，附件元数据的 `localPath` 改写到新位置。
+- 在真实 `.local` 的 APFS 克隆副本上运行迁移（未启动网关，真实目录与 8787 网关未改动）：副本带着运行中网关的 `gateway-control.json` 时拒绝迁移；去掉后移动 41 项、留下 85 项（验证截图、测试日志、Go 缓存、旧 Python 版遗留、`cloudflare-mobile-bridge.yml` 等），再跑一次无操作。`codex-cli.sock` 作为符号链接原样移动，仍指向原 Codex CLI 常驻进程。附件在真实目录可用 410/410，迁移后在新目录可用 410/410。
+- `scripts/tunnel-watchdog.sh` 用临时 HOME 分别验证：新目录已有 `config.json` 时状态与日志写入新目录，否则继续用 `<repo>/.local`。生成的 launchd plist 经 `plutil -lint` 通过，`--data-dir` 为 `~/.mobile-bridge`。
+- 单测覆盖迁移与保留清单、重跑续搬、目标已有同名条目时保留、运行中网关拒绝与残留 pid 放行、隔离子目录不迁移、非网关 `config.json` 不迁移、跨文件系统复制回退及附件路径改写。
+- 未验证：真实 launchd 下的首次迁移需用户执行 `make restart`；`com.mobile-bridge.cloudflared` 与 `com.mobile-bridge.tunnel-watchdog` 两个手工安装的 LaunchAgent 仍引用 `.local`，不在本次改动范围。
+
 ## 原生压缩的连接恢复与拦截原因（2026-12-13，隔离验证）
 
 - 修复 `/compress bare` 等原生压缩命令把未连接也提示为正在运行的问题。输入框与详情页共用条件，分别显示历史未就绪、只读、运行中、待处理请求和连接错误。

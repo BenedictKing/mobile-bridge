@@ -94,7 +94,7 @@ iOS 原生容器复用同一套网关网页，已接入上游的多电脑、Keyc
 - 网页登录默认勾选 **记住密码（7 天免登录）**：保存登录 Cookie，不保存明文密码，7 天后需重新登录；取消勾选使用浏览器会话 Cookie。
 - 同一 IP **连续输错 5 次即自动封禁**，网页显示剩余次数，失败计数与封禁记录在重启后保留。正确登录会重置连续失败次数；封禁与登录记录保存在数据目录 `auth-sessions.json`，删除该文件并重启网关可清空全部登录与封禁记录。
 - 登录安全通知默认开启（`notifications.json` 的 `securityEnabled`），封禁时通过已启用的 Bark、ntfy 发送通知；关闭通知不关闭封禁。
-- 普通登录有效期在 `.local/config.json` 的 `auth.sessionHours` 设置（默认 12 小时），重启网关生效；修改账号、密码或有效期会撤销此前登录。网关重启保留未过期登录。
+- 普通登录有效期在 `~/.mobile-bridge/config.json` 的 `auth.sessionHours` 设置（默认 12 小时），重启网关生效；修改账号、密码或有效期会撤销此前登录。网关重启保留未过期登录。
 - `0` 表示不自动过期。浏览器仍可能清理长期未使用的 Cookie；退出登录、清除浏览器数据或更换访问域名后需要重新验证。
 - 网页无法读取手机网卡 MAC，iPhone 还可能使用轮换的私有 MAC。记录代表浏览器登录，并非不可变的硬件身份。手机切换网络可能更换 IP；多个设备共用公网 IP 时会一起受 IP 规则影响。
 - 局域网直连使用连接来源 IP。本机 HTTPS 隧道受信任；NAS 等外部反向代理须经可信代理配置，正确追加或覆盖 `X-Forwarded-For`；网关只从可信来源读取转发头。未转发客户端地址时会标注代理 IP，封禁代理 IP 会影响其所有客户端。
@@ -103,7 +103,7 @@ iOS 原生容器复用同一套网关网页，已接入上游的多电脑、Keyc
 
 ### 固定域名、自有服务器和 NAS / Docker
 
-连接在 `.local/config.json` 的 `connections` 中配置，每条可命名、启用或停用；局域网与临时 Cloudflare、多个自有服务器 / NAS 入口可同时启用。一个网关只需一个临时 Cloudflare 入口；同一 SSH 目标的不同配置须使用不同回环端口。正在运行时请先停止网关再改配置，保存后重新启动；不会自动更换原局域网端口。
+连接在 `~/.mobile-bridge/config.json` 的 `connections` 中配置，每条可命名、启用或停用；局域网与临时 Cloudflare、多个自有服务器 / NAS 入口可同时启用。一个网关只需一个临时 Cloudflare 入口；同一 SSH 目标的不同配置须使用不同回环端口。正在运行时请先停止网关再改配置，保存后重新启动；不会自动更换原局域网端口。
 
 | 方式 | 适用场景 | 首次配置 |
 | --- | --- | --- |
@@ -260,7 +260,7 @@ $env:GATEWAY_CODEX_BIN = 'C:\path\to\codex.exe'
 
 `--ipc-path` 可覆盖本机命名管道地址。它不是 TCP 入口，不能用于连接其他电脑。
 
-Windows 防火墙若弹出提示，仅按需要允许专用网络访问。凭据、发送记录均以 UTF-8 保存在 `.local/`；Windows 文件访问权限继承目录 ACL，请使用自己的用户目录或限制项目目录访问权限，POSIX `chmod` 不会替代 Windows ACL。
+Windows 防火墙若弹出提示，仅按需要允许专用网络访问。凭据、发送记录均以 UTF-8 保存在 `%USERPROFILE%\.mobile-bridge\`；Windows 文件访问权限继承目录 ACL，请勿把数据目录放到他人可读的位置，POSIX `chmod` 不会替代 Windows ACL。
 
 ### macOS
 
@@ -286,7 +286,7 @@ launchd 始终运行固定文件 `~/.local/bin/mobile-bridge-gateway`：macOS �
 1. 打开电脑上的 Codex App。
 2. 启动网关，在终端找到局域网地址，例如 `http://192.168.1.10:8787`。
 3. 手机连接同一局域网，用浏览器打开该地址。
-4. 账号为 `admin`，首次生成的随机密码保存在项目内 `.local/首次登录.txt`。
+4. 账号为 `admin`，首次生成的随机密码保存在 `~/.mobile-bridge/首次登录.txt`。
 5. 选择聊天，看到 **已连接** 后即可发送消息。
 
 打开聊天时先显示保存的历史，同时在后台连接桌面；“连接桌面中”不影响阅读历史。列表兼容旧版 App 的来源标记和来源为空的旧桌面记录，并继续排除子代理。
@@ -362,7 +362,7 @@ Codex 账号在该对话框中只读展示，切换仍走「账号与接入」�
 
 ### 安装 cloudflared
 
-1. 在 `.local/config.json` 的 `connections` 中启用“临时 HTTPS · Cloudflare”。
+1. 在 `~/.mobile-bridge/config.json` 的 `connections` 中启用“临时 HTTPS · Cloudflare”。
 2. 启动网关（`make serve` / `make start`），等待临时 HTTPS 就绪。
 3. 用手机打开地址登录。需要长期不变的地址时，使用[Cloudflare 固定域名教程](docs/fixed-domain.md)。
 
@@ -382,9 +382,9 @@ Quick Tunnel 由网关在检测到 `cloudflared` 时自动拉起：Windows 将 `
 
 ### 启动
 
-先停止已经占用同一端口的网关（`make stop`），再在 `.local/config.json` 的 `connections` 中启用隧道，然后 `make serve` / `make start`。
+先停止已经占用同一端口的网关（`make stop`），再在 `~/.mobile-bridge/config.json` 的 `connections` 中启用隧道，然后 `make serve` / `make start`。
 
-终端或 `make logs` 会打印随机的 `https://…trycloudflare.com` 地址，同时写入 `.local/外网地址.txt`。手机使用同一套网关账号密码登录，无需登录 Cloudflare。
+终端或 `make logs` 会打印随机的 `https://…trycloudflare.com` 地址，同时写入 `~/.mobile-bridge/外网地址.txt`。手机使用同一套网关账号密码登录，无需登录 Cloudflare。
 
 临时隧道的使用边界：
 
@@ -396,7 +396,7 @@ Quick Tunnel 由网关在检测到 `cloudflared` 时自动拉起：Windows 将 `
 
 ## 自有 HTTPS 入口
 
-将自己的隧道或反向代理指向 `http://127.0.0.1:8787`，保留外部 `Host`；HTTPS 源写入 `.local/config.json` 的 `origins` 数组后 `make serve` / `make start`。值必须是完整 HTTPS 源，不带路径和末尾 `/`。
+将自己的隧道或反向代理指向 `http://127.0.0.1:8787`，保留外部 `Host`；HTTPS 源写入 `~/.mobile-bridge/config.json` 的 `origins` 数组后 `make serve` / `make start`。值必须是完整 HTTPS 源，不带路径和末尾 `/`。
 
 反向代理读取超时建议不少于 300 秒。局域网网页使用增量 SSE，反代需放行并不缓冲 `text/event-stream`；Cloudflare 临时隧道等入口回退为最长等待 12 秒的增量长轮询。HTTPS 入口的登录 Cookie 带 `Secure` 属性。
 
@@ -535,13 +535,13 @@ Run 的“执行结束”表示本轮 Agent 调度已经结束；事项另按原
 
 ### 修改密码
 
-停止网关（`make stop`）后，按 `.local/config.json` 中 `auth` 的格式写入新的 `salt`/`hash`（PBKDF2-SHA256，至少 12 位密码）；然后 `make start`。账号名可修改配置中的 `auth.username`。
+停止网关（`make stop`）后，按 `~/.mobile-bridge/config.json` 中 `auth` 的格式写入新的 `salt`/`hash`（PBKDF2-SHA256，至少 12 位密码）；然后 `make start`。账号名可修改配置中的 `auth.username`。
 
 ### 显式免密
 
-将 `.local/config.json` 中的 `auth.mode` 设置为 `none` 后启动。免密页面仍需点击连接，以建立会话和 CSRF 令牌。**免密时，任何能访问网关的人都能读取聊天并控制对应 Codex 会话**，仅适合受控网络。
+将 `~/.mobile-bridge/config.json` 中的 `auth.mode` 设置为 `none` 后启动。免密页面仍需点击连接，以建立会话和 CSRF 令牌。**免密时，任何能访问网关的人都能读取聊天并控制对应 Codex 会话**，仅适合受控网络。
 
-默认密码以独立随机 salt 和 PBKDF2-HMAC-SHA256 保存，普通登录有效期默认 12 小时（网页勾选“记住密码”时固定为 7 天），可在 `.local/config.json` 的 `auth.sessionHours` 设置为 0–87600 的整数小时；0 表示网关不设到期时间。有限时长从登录时算起，访问不会延长到期时间。HTTP API、SSE 和长轮询都需要登录，并校验 Host、Origin；写操作另校验 CSRF。该网关面向个人使用，没有多用户角色隔离，不应共享账号。
+默认密码以独立随机 salt 和 PBKDF2-HMAC-SHA256 保存，普通登录有效期默认 12 小时（网页勾选“记住密码”时固定为 7 天），可在 `~/.mobile-bridge/config.json` 的 `auth.sessionHours` 设置为 0–87600 的整数小时；0 表示网关不设到期时间。有限时长从登录时算起，访问不会延长到期时间。HTTP API、SSE 和长轮询都需要登录，并校验 Host、Origin；写操作另校验 CSRF。该网关面向个人使用，没有多用户角色隔离，不应共享账号。
 
 ## 实现原理
 
@@ -572,7 +572,7 @@ flowchart TD
 
 ## 数据保存
 
-所有运行数据默认保存在项目的 `.local/` 中：
+所有运行数据默认保存在用户主目录的 `~/.mobile-bridge/`（Windows 为 `%USERPROFILE%\.mobile-bridge\`）中，可用 `--data-dir` 或 `GATEWAY_DATA_DIR` 另指。旧版本默认放在项目内 `.local/`：以默认目录启动（`make start` / `make serve` / `start.cmd`）时，网关会把下表这些网关自有数据自动迁过去，附件路径随之改写；验证截图、测试日志等其他文件留在 `.local/`，确认无用后可自行删除。旧目录仍被运行中的网关占用时拒绝迁移，请先 `make stop`。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -601,7 +601,7 @@ flowchart TD
 | `session-activity.json`、`hidden-sessions.json`、`created-sessions.json` | 会话活动与未读状态、列表中隐藏的会话、新建会话登记 |
 | `command-receipts.json`、`conventions.json` | 斜杠命令回执、「要求 Agent 附上产物路径」等输出约定 |
 
-服务前台日志输出到启动终端。`.local/`、`.tmp/`、环境文件与本地开发记录均已加入 `.gitignore`，不要把它们上传到 issue 或公开仓库。
+服务前台日志输出到启动终端。数据目录不在项目内；项目里的 `.local/`、`.tmp/`、环境文件与本地开发记录均已加入 `.gitignore`，不要把它们上传到 issue 或公开仓库。
 
 上述创建与目标命令账本若损坏或不可读，网关会拒绝启动，以免丢失幂等记录后重复执行。历史 `submissions.json` 的字典序对象在加载时按有效创建时间恢复队列先后；时间缺失时保留文件顺序。
 

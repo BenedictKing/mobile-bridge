@@ -47,6 +47,7 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/codex"
 	"github.com/BenedictKing/mobile-bridge/internal/command"
 	"github.com/BenedictKing/mobile-bridge/internal/conventions"
+	"github.com/BenedictKing/mobile-bridge/internal/datadir"
 	"github.com/BenedictKing/mobile-bridge/internal/dsh"
 	"github.com/BenedictKing/mobile-bridge/internal/goal"
 	"github.com/BenedictKing/mobile-bridge/internal/httpd"
@@ -111,7 +112,34 @@ func desktopDataDir(args []string) string {
 	if value := os.Getenv("GATEWAY_DATA_DIR"); value != "" {
 		return value
 	}
-	return ".local"
+	if dir, err := datadir.Default(); err == nil {
+		return dir
+	}
+	return datadir.Legacy
+}
+
+// migrateLegacyDataDir 在使用默认数据目录时，把启动目录下旧版 .local 中的
+// 网关数据迁过来（launchd 的工作目录就是项目根）。显式指定其他目录（隔离
+// 验证、NAS）时不迁移。旧目录仍被运行中的网关占用时拒绝启动，避免另起一
+// 份新配置。
+func migrateLegacyDataDir(dataDir string) {
+	if !datadir.IsDefault(dataDir) {
+		return
+	}
+	result, err := datadir.Migrate(datadir.Legacy, dataDir)
+	if err != nil {
+		log.Fatalf("迁移旧数据目录: %v", err)
+	}
+	if result == nil {
+		return
+	}
+	log.Printf("已把 %d 项网关数据从 %s 迁移到 %s", len(result.Moved), result.From, result.To)
+	if len(result.Kept) > 0 {
+		log.Printf("新目录已有同名条目，以下内容留在旧目录未动：%s", strings.Join(result.Kept, "、"))
+	}
+	if result.Left > 0 {
+		log.Printf("旧目录 %s 还剩 %d 项非网关数据（验证产物、旧版遗留等），确认无用后可自行删除", result.From, result.Left)
+	}
 }
 
 func classifyArgs(args []string) (help bool, action string, rest []string, err error) {
@@ -133,7 +161,8 @@ func writeUsage(w io.Writer) {
 	fmt.Fprint(w, `用法：codex-mobile-gateway <子命令> [参数]
 
 子命令：
-  serve            运行网关（默认数据目录 .local，默认端口 8787）
+  serve            运行网关（默认数据目录 ~/.mobile-bridge，默认端口 8787；
+                   首次启动时自动迁入启动目录下旧版 .local 中的网关数据）
   help             显示本帮助（同 --help / -h）
 
 serve 参数：
@@ -474,6 +503,7 @@ func runGateway(args []string) {
 		os.Exit(2)
 	}
 	dataDir := desktopDataDir(args)
+	migrateLegacyDataDir(dataDir)
 	applyDesktopDefaults(dataDir)
 	port := 8787
 	if value := os.Getenv("GATEWAY_PORT"); value != "" {

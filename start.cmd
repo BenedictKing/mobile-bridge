@@ -2,7 +2,7 @@
 setlocal
 pushd "%~dp0"
 if not exist "dist\gateway\codex-mobile-gateway.exe" goto missing
-"dist\gateway\codex-mobile-gateway.exe" serve --data-dir ".local" %*
+"dist\gateway\codex-mobile-gateway.exe" serve %*
 set "result=%errorlevel%"
 goto end
 :missing

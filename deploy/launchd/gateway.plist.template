@@ -11,8 +11,10 @@
 		<string>@HOME@/.local/bin/mobile-bridge-gateway</string>
 		<string>serve</string>
 		<string>--data-dir</string>
-		<string>@CURDIR@/.local</string>
+		<string>@DATA_DIR@</string>
 	</array>
+	<!-- 工作目录保持项目根：网关首次以默认数据目录启动时从这里的旧版 .local
+	     迁入网关数据。 -->
 	<key>WorkingDirectory</key>
 	<string>@CURDIR@</string>
 	<key>EnvironmentVariables</key>

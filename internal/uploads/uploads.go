@@ -365,6 +365,80 @@ func (m *Manager) writeMeta(thread, id string, row *jsoncompat.Object) error {
 	return atomicfile.WriteWithParents(m.metaPath(thread, id), append(jsoncompat.EncodePythonIndent2(row), '\n'))
 }
 
+// Rebase re-anchors each attachment's absolute localPath under the current
+// Root after the data directory has moved; Get rejects paths outside the
+// attachment's own folder. Paths already under Root are left untouched, so
+// repeated calls are no-ops. Returns how many metadata files were rewritten.
+func (m *Manager) Rebase() (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	threads, err := os.ReadDir(m.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	rebased := 0
+	for _, thread := range threads {
+		if !thread.IsDir() || !safeThread.MatchString(thread.Name()) {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(m.Root, thread.Name()))
+		if err != nil {
+			return rebased, err
+		}
+		for _, entry := range entries {
+			id, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || entry.IsDir() {
+				continue
+			}
+			if _, err := uuid.Parse(id); err != nil {
+				continue
+			}
+			changed, err := m.rebaseMeta(thread.Name(), id)
+			if err != nil {
+				return rebased, err
+			}
+			if changed {
+				rebased++
+			}
+		}
+	}
+	return rebased, nil
+}
+
+// rebaseMeta keeps the part of localPath after <thread>/<id>/internal/ and
+// joins it onto this folder. Unreadable or unrecognized rows stay as they are
+// for Get to reject as before.
+func (m *Manager) rebaseMeta(thread, id string) (bool, error) {
+	raw, err := os.ReadFile(m.metaPath(thread, id))
+	if err != nil {
+		return false, err
+	}
+	value, err := jsoncompat.Unmarshal(raw)
+	row, _ := value.(*jsoncompat.Object)
+	if err != nil || row == nil {
+		return false, nil
+	}
+	stored, _ := row.MustGet("localPath").(string)
+	internal := filepath.Join(m.folder(thread, id), "internal")
+	if stored == "" || within(internal, stored) {
+		return false, nil
+	}
+	marker := string(filepath.Separator) + filepath.Join(thread, id, "internal") + string(filepath.Separator)
+	index := strings.LastIndex(stored, marker)
+	if index < 0 {
+		return false, nil
+	}
+	rebased := filepath.Join(internal, stored[index+len(marker):])
+	if !within(internal, rebased) {
+		return false, nil
+	}
+	row.Set("localPath", rebased)
+	return true, m.writeMeta(thread, id, row)
+}
+
 // Collect removes uploads older than retention unless protected says a pending
 // submission still needs them (Python's uploads.collect, keyed by thread and
 // attachment id). Unreadable metadata is left alone, and a directory that

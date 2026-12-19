@@ -57,7 +57,7 @@ make build-gateway-package   # produces dist/gateway/codex-mobile-gateway
 
 On macOS with a source checkout, `make start` runs the gateway under launchd (`make stop` to stop, `make status` for status). The gateway accepts `--data-dir`, `--port`, `--codex-home`, `--ipc-path` and `--codex-bin`. If macOS blocks a browser-downloaded binary on first run, verify its SHA-256 and clear the quarantine attribute with `xattr -d com.apple.quarantine <file>`.
 
-1. Open the original **Codex App** on the computer (for other agents, just make sure their CLI is installed and signed in), then start the gateway. The first start creates `config.json` and `首次登录.txt` (username `admin` with a random password) in the data directory (`.local` by default).
+1. Open the original **Codex App** on the computer (for other agents, just make sure their CLI is installed and signed in), then start the gateway. The first start creates `config.json` and `首次登录.txt` (username `admin` with a random password) in the data directory (`~/.mobile-bridge` by default; `%USERPROFILE%\.mobile-bridge` on Windows). Older versions kept it in the project's `.local/`; starting with the default directory moves the gateway's own files over automatically and leaves test artifacts behind for you to delete.
 2. Connect the phone to the same LAN, open `http://<computer IP>:8787` in the browser, and sign in with the credentials from `首次登录.txt`.
 3. Select an existing chat or create a new one in the phone browser. Keep the computer awake and the gateway running; Codex sessions also need the Codex App.
 
@@ -90,7 +90,7 @@ View remaining percentages, reset times and available usage resets. Missing info
 - Web sign-in defaults to **Remember me (7 days)**. It keeps a login cookie, not the plaintext password. Uncheck it to use a browser-session cookie.
 - Five consecutive password failures automatically block the source IP. The page shows remaining attempts; counts and blocks survive restarts. Successful authentication resets the count. Counts and blocks are stored in `auth-sessions.json` in the data directory; deleting that file and restarting the gateway clears all logins and blocks.
 - Login security notifications (`securityEnabled` in `notifications.json`) are enabled by default and use enabled Bark and ntfy channels. Disabling alerts does not disable blocking.
-- Set standard login validity (`auth.sessionHours` in `.local/config.json`, default 12) to an integer from 0 to 87600, then restart the gateway. The default is 12 hours; 0 sets no server expiry. A finite deadline starts at login and does not slide with activity.
+- Set standard login validity (`auth.sessionHours` in `~/.mobile-bridge/config.json`, default 12) to an integer from 0 to 87600, then restart the gateway. The default is 12 hours; 0 sets no server expiry. A finite deadline starts at login and does not slide with activity.
 - Normal gateway restarts preserve unexpired logins. Changing the account, password, login mode or validity invalidates earlier logins on restart. Logout, clearing browser cookies or changing hostnames requires signing in again; browsers may also remove long-unused cookies.
 - These are browser logins, not immutable hardware identities. Web pages cannot read phone MAC addresses, and phones may use rotating private MAC addresses. IPs can change, and devices sharing a public IP share its access rules.
 - LAN connections use the peer IP. Local HTTPS tunnels are trusted automatically. For NAS or other reverse proxies, configure trusted proxy IPs and have each proxy append or overwrite `X-Forwarded-For`. Headers from untrusted peers are ignored. Missing forwarded addresses are labelled as proxy IPs; blocking a proxy IP affects all its clients.
@@ -98,7 +98,7 @@ View remaining percentages, reset times and available usage resets. Missing info
 
 ### Parallel connections
 
-Connections are configured in the `connections` array of `.local/config.json`; each profile can be named, enabled or disabled. LAN access works independently of these profiles.
+Connections are configured in the `connections` array of `~/.mobile-bridge/config.json`; each profile can be named, enabled or disabled. LAN access works independently of these profiles.
 
 | Connection | When to use it | Configuration |
 | --- | --- | --- |
@@ -265,7 +265,7 @@ make logs           # follow ~/Library/Logs/mobile-bridge-gateway.log
 make stop           # stop and unload the gateway and Agent Host
 ```
 
-Open the printed LAN URL on a phone on the same network, for example `http://192.168.1.10:8787`. The initial username is `admin`; the generated password is in `.local/首次登录.txt`. Select a chat and wait for **Connected** before sending.
+Open the printed LAN URL on a phone on the same network, for example `http://192.168.1.10:8787`. The initial username is `admin`; the generated password is in `~/.mobile-bridge/首次登录.txt`. Select a chat and wait for **Connected** before sending.
 
 By default the gateway listens on `127.0.0.1` plus every non-link-local address of each active interface. There is no `--lan` flag: the listen scope comes from `lan` (`false` = `127.0.0.1` only), `lanAddresses` (listen only on these) and `localAccess` (`false` = no loopback) in the data directory's `desktop.json`. `serve` accepts only `--data-dir`, `--port`, `--codex-home`, `--ipc-path` and `--codex-bin`; any other flag exits with an error. `make serve` installs no system service; only `make start` registers launchd jobs. Normal gateway restarts preserve unexpired logins. If a chat shows saved history only, open it in the desktop Codex App and reconnect on the phone; the gateway does not create a replacement execution owner for an unloaded chat.
 
@@ -309,7 +309,7 @@ The Quick Tunnel starts automatically when the gateway detects `cloudflared`: pu
 **Source / CLI:** Install cloudflared from the [official download instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/). Then, using the same configuration and port as your existing gateway:
 
 ```sh
-enable the tunnel connection in `.local/config.json`, then `make serve`
+enable the tunnel connection in `~/.mobile-bridge/config.json`, then `make serve`
 ```
 
 On Windows, put `cloudflared.exe` in `.local\bin\` or PATH. Quick Tunnel URLs are temporary, require no purchased domain and may change after restart. The computer must be able to make outbound connections to the tunnel service. The initial tunnel handshake runs in the background so LAN access can become ready independently.
@@ -317,7 +317,7 @@ On Windows, put `cloudflared.exe` in `.local\bin\` or PATH. Quick Tunnel URLs ar
 For an already configured HTTPS reverse proxy:
 
 ```sh
-add the origin to `.local/config.json`'s `origins` array, then `make serve`
+add the origin to `~/.mobile-bridge/config.json`'s `origins` array, then `make serve`
 ```
 
 Preserve the external Host header, Origin, cookies and CSRF header; disable proxy caching/buffering and allow long requests. Use a dedicated hostname root, not `/codex/`. The proxy must reach the computer. TLS termination and DNS are configured on your own infrastructure. The App's profile export is the guided route for own-server SSH and NAS deployments.
@@ -363,10 +363,10 @@ Repeated migration or gateway transcript compaction unwraps prior migration tran
 The default is independent username/password authentication. To change the password from the CLI:
 
 ```sh
-stop the gateway, write a new PBKDF2-SHA256 `salt`/`hash` into `.local/config.json`'s `auth`
+stop the gateway, write a new PBKDF2-SHA256 `salt`/`hash` into `~/.mobile-bridge/config.json`'s `auth`
 ```
 
-Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Passwordless access is explicit via `auth.mode: "none"` in `.local/config.json`; anyone who can reach that entry can then operate connected chats. Keep authentication for public access.
+Passwords must contain at least 12 characters. Restart the gateway for login changes to take effect. Passwordless access is explicit via `auth.mode: "none"` in `~/.mobile-bridge/config.json`; anyone who can reach that entry can then operate connected chats. Keep authentication for public access.
 
 ## Architecture and stored data
 

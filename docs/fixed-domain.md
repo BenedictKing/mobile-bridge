@@ -87,7 +87,7 @@ Token 相当于这条隧道的连接凭据，只填在自己的网关配置中�
 1. 给电脑设置固定局域网 IP，或在路由器配置 DHCP 地址保留，例如 `192.168.1.20`。
 2. 在 Cloudflare DNS 添加 `lan.codex` 的 A 记录，值为 `192.168.1.20`，设为 **仅 DNS / DNS only**，不要开启橙色云代理。该记录只在局域网内指向电脑；外出时它不可达，浏览器会自动回退。
 3. 为 `lan.codex.example.com` 获取浏览器信任的证书。证书名称必须覆盖这个完整主机名，不能只覆盖 `codex.example.com`。可使用受信任 CA 的 DNS-01 验证签发，无需把 8788 端口暴露到公网。
-4. 把完整证书链和私钥放到网关数据目录，例如 `.local/direct/lan-chain.pem` 与 `.local/direct/lan-key.pem`，私钥权限设为仅当前用户可读写。
+4. 把完整证书链和私钥放到网关数据目录，例如 `~/.mobile-bridge/direct/lan-chain.pem` 与 `~/.mobile-bridge/direct/lan-key.pem`，私钥权限设为仅当前用户可读写。
 5. 在数据目录 `desktop.json` 的顶层加入 `direct`，保留已有配置项：
 
 ```json

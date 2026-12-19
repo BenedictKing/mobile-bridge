@@ -6,6 +6,8 @@
 
 ### Changed / Fixed
 
+- **gateway / deploy**：默认数据目录从项目内的 `.local/` 改为用户主目录的 `~/.mobile-bridge/`（Windows 为 `%USERPROFILE%\.mobile-bridge\`），账号、发送记录、附件等不再与代码和验证产物混在一起。以默认目录启动（`make start` / `make serve` / `start.cmd`）且新目录还没有 `config.json` 时，网关把旧 `.local/` 中自己的数据迁移过去（`internal/datadir`）：约 50 项网关文件逐项改名移动，`config.json` 最后移动，中途失败重跑会接着搬；附件元数据里的绝对路径随之改写（`uploads.Rebase`），Codex CLI 常驻运行时的 socket 链接一起搬，新网关继续连同一个进程。验证截图、测试日志、旧版遗留留在 `.local/`，由用户确认后删除。旧目录仍被运行中的网关占用时拒绝迁移并退出，不会另起一份新配置；显式指定 `--data-dir` / `GATEWAY_DATA_DIR`（隔离验证、NAS）时不迁移，目标位于旧目录内时也不迁移。launchd 模板与 Agent Host socket 改用新目录，`scripts/tunnel-watchdog.sh` 改读数据目录（迁移前继续读旧目录）。
+
 - **gateway / web**：Claude 聊天可以单独修改思考强度。此前对话框把会话记录里的真实模型 ID（如 `claude-opus-5-5`）原样提交，而 Claude 的模型选项是 Default、Opus 等别名，请求被判为“此 Agent 不支持所选模型”，思考强度一并失败。现在按 Agent 当前生效的选项预选；Claude 的自定义模型 ID 交给包装层解析，其他 ACP Agent 不再显示用不了的“自定义模型…”入口。
 
 ## [v0.3.0] - 2026-12-14

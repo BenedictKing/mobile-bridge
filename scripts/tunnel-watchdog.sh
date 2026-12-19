@@ -4,11 +4,13 @@
 # 醒后 cloudflared 可能活着但不干活，这里连续 LIMIT 次探测不健康即强制重启。
 #
 # 探测两道：cloudflared 本地 metrics /ready，以及公网端到端回路（固定域名
-# /api/auth 返回 2xx）。域名从 <repo>/.local/config.json 的 connections 自动
-# 发现。端到端回路只在本地网关在运行时才参与判定——网关被人为停止时，不把
+# /api/auth 返回 2xx）。域名从数据目录 config.json 的 connections 自动发现。
+# 端到端回路只在本地网关在运行时才参与判定——网关被人为停止时，不把
 # 「源站关闭」误判成隧道故障。
 #
 # 用法：tunnel-watchdog.sh <repo> [launchd-label]
+# 数据目录默认 ~/.mobile-bridge（GATEWAY_DATA_DIR 可覆盖）；网关尚未把旧版
+# <repo>/.local 迁过去时继续读旧目录。
 # 环境覆盖：TUNNEL_METRICS_PORT（默认 49769）、GATEWAY_PORT（默认 8787）、
 # TUNNEL_WATCHDOG_LIMIT（默认 3）。
 set -u
@@ -17,11 +19,15 @@ LABEL="${2:-com.mobile-bridge.cloudflared}"
 METRICS_PORT="${TUNNEL_METRICS_PORT:-49769}"
 GATEWAY_PORT="${GATEWAY_PORT:-8787}"
 LIMIT="${TUNNEL_WATCHDOG_LIMIT:-3}"
-STATE="$REPO/.local/tunnel-watchdog.state"
-LOG="$REPO/.local/tunnel.log"
+DATA_DIR="${GATEWAY_DATA_DIR:-$HOME/.mobile-bridge}"
+if [ ! -f "$DATA_DIR/config.json" ] && [ -f "$REPO/.local/config.json" ]; then
+  DATA_DIR="$REPO/.local"
+fi
+STATE="$DATA_DIR/tunnel-watchdog.state"
+LOG="$DATA_DIR/tunnel.log"
 
 public_url() {
-  /usr/bin/env python3 - "$REPO/.local/config.json" <<'PY'
+  /usr/bin/env python3 - "$DATA_DIR/config.json" <<'PY'
 import json, sys
 try:
     for entry in json.load(open(sys.argv[1])).get('connections', []):
