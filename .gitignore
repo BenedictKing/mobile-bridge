@@ -23,6 +23,9 @@ __pycache__/
 node_modules/
 dist/
 *.spec
+# 在仓库根裸跑 go build ./cmd/<名字> 时产出的二进制；构建应输出到 dist/
+/gateway
+/agent-host
 
 
 # Android 本地构建与 SDK 配置
