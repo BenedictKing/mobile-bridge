@@ -3,15 +3,14 @@
 package datadir
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/lifecycle"
 	"github.com/BenedictKing/mobile-bridge/internal/uploads"
 )
 
@@ -81,7 +80,8 @@ type Result struct {
 // Migrate 把旧数据目录 from 中的网关数据移到 to。只有 to 尚未初始化（没有
 // config.json）且 from 存有网关配置时才迁移，否则返回 nil。to 与 from 互相
 // 嵌套时不迁移，免得隔离验证用的 .local/<子目录> 把主网关数据搬走。from
-// 仍被运行中的网关使用时返回错误，不从运行中的进程脚下搬文件。config.json
+// 的控制记录指向存活进程（网关仍在运行）时返回错误，不从运行中的进程脚下
+// 搬文件；网关正常退出会删掉控制记录，残留记录里的 pid 已退出则不阻塞。config.json
 // 最后移动：中途失败后重跑会继续搬剩下的条目。
 func Migrate(from, to string) (*Result, error) {
 	from, err := filepath.Abs(from)
@@ -101,7 +101,7 @@ func Migrate(from, to string) (*Result, error) {
 	if !gatewayConfig(filepath.Join(from, "config.json")) {
 		return nil, nil
 	}
-	if pid := runningGateway(from); pid != 0 {
+	if pid := lifecycle.RunningPID(from); pid != 0 && pid != os.Getpid() {
 		return nil, fmt.Errorf("旧数据目录 %s 仍被运行中的网关（pid %d）使用，请先停止该网关", from, pid)
 	}
 	if err := os.MkdirAll(to, 0o700); err != nil {
@@ -155,26 +155,6 @@ func gatewayConfig(path string) bool {
 	}
 	_, ok := root.MustGet("auth").(*jsoncompat.Object)
 	return ok
-}
-
-// runningGateway 按 gateway-control.json 记录的 pid 判断 dir 是否仍被网关
-// 使用；网关正常退出时会删掉该文件，残留文件里的 pid 已不存在则视为空闲。
-func runningGateway(dir string) int {
-	raw, err := os.ReadFile(filepath.Join(dir, "gateway-control.json"))
-	if err != nil {
-		return 0
-	}
-	value, err := jsoncompat.Unmarshal(raw)
-	record, _ := value.(*jsoncompat.Object)
-	if err != nil || record == nil {
-		return 0
-	}
-	number, _ := record.MustGet("pid").(json.Number)
-	pid, err := strconv.Atoi(number.String())
-	if err != nil || pid <= 0 || pid == os.Getpid() || !processAlive(pid) {
-		return 0
-	}
-	return pid
 }
 
 func ownedEntries(dir string) ([]string, error) {

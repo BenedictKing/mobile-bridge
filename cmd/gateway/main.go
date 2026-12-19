@@ -82,8 +82,10 @@ func main() {
 		writeUsage(os.Stderr)
 		os.Exit(2)
 	}
-	_ = action // classifyArgs 只放行 serve；子命令与裸调用统一走网关
-	runGateway(rest)
+	if action == "stop" {
+		os.Exit(runStop(rest))
+	}
+	runGateway(rest) // serve 与裸调用都运行网关
 }
 
 // wrapperStatusObject projects a managed wrapper's status for the phone.
@@ -100,9 +102,8 @@ func wrapperStatusObject(status acpagents.WrapperStatus) *jsoncompat.Object {
 	return object
 }
 
-// classifyArgs turns the command line into a dispatch decision. Help requests
-// print usage and exit 0; an unrecognized leading word or flag is an error —
-// unknown arguments must never fall through into silently serving.
+// desktopDataDir 按 --data-dir、GATEWAY_DATA_DIR、默认 ~/.mobile-bridge 的顺序
+// 决定数据目录。
 func desktopDataDir(args []string) string {
 	for i, value := range args {
 		if value == "--data-dir" && i+1 < len(args) {
@@ -142,6 +143,9 @@ func migrateLegacyDataDir(dataDir string) {
 	}
 }
 
+// classifyArgs turns the command line into a dispatch decision. Help requests
+// print usage and exit 0; an unrecognized leading word or flag is an error —
+// unknown arguments must never fall through into silently serving.
 func classifyArgs(args []string) (help bool, action string, rest []string, err error) {
 	for _, value := range args {
 		if value == "--help" || value == "-h" || value == "help" {
@@ -151,10 +155,45 @@ func classifyArgs(args []string) (help bool, action string, rest []string, err e
 	if len(args) == 0 {
 		return false, "", nil, nil
 	}
-	if args[0] != "serve" {
-		return false, "", nil, fmt.Errorf("未知子命令或参数：%s（运行网关请用 serve，--help 查看用法）", args[0])
+	if args[0] != "serve" && args[0] != "stop" {
+		return false, "", nil, fmt.Errorf("未知子命令或参数：%s（运行网关请用 serve，停止用 stop，--help 查看用法）", args[0])
 	}
 	return false, args[0], args[1:], nil
+}
+
+// runStop 请求前台运行的网关（make serve、start.cmd）优雅退出，返回退出码。
+// launchd 托管的网关设了 KeepAlive，退出后会被立即拉起，应改用 make stop。
+func runStop(args []string) int {
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--data-dir" || i+1 >= len(args) {
+			fmt.Fprintln(os.Stderr, "stop 只接受 --data-dir DIR（--help 查看用法）")
+			return 2
+		}
+		i++
+	}
+	dataDir := desktopDataDir(args)
+	dirs := []string{dataDir}
+	// 尚未迁移时，运行中的旧版网关仍在用启动目录下的 .local。
+	if datadir.IsDefault(dataDir) {
+		dirs = append(dirs, datadir.Legacy)
+	}
+	for _, dir := range dirs {
+		pid, err := lifecycle.RequestStop(dir, 30*time.Second)
+		switch {
+		case errors.Is(err, lifecycle.ErrNoControlRecord):
+			continue
+		case errors.Is(err, lifecycle.ErrNotRunning):
+			fmt.Printf("网关未在运行（%s 的控制记录已过期，pid %d 已退出）\n", dir, pid)
+			return 0
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "停止网关失败（%s）：%v\n", dir, err)
+			return 1
+		}
+		fmt.Printf("网关已停止（pid %d）\n", pid)
+		return 0
+	}
+	fmt.Fprintf(os.Stderr, "没有找到运行中的网关：%s 下没有控制记录。前台运行的网关可在其终端按 Ctrl+C；launchd 托管的请用 make stop\n", dataDir)
+	return 1
 }
 
 func writeUsage(w io.Writer) {
@@ -163,6 +202,8 @@ func writeUsage(w io.Writer) {
 子命令：
   serve            运行网关（默认数据目录 ~/.mobile-bridge，默认端口 8787；
                    首次启动时自动迁入启动目录下旧版 .local 中的网关数据）
+  stop             请求前台运行的网关优雅退出并等待其结束（只接受 --data-dir；
+                   launchd 托管的网关请用 make stop）
   help             显示本帮助（同 --help / -h）
 
 serve 参数：
@@ -491,6 +532,7 @@ func configureClaudeTranscript(manager *acpruntime.Manager, root, mediaDir strin
 	manager.Native = reader.Load
 	manager.NativeTranscript = reader.Load
 	manager.NativeReset = reader.Reset
+	manager.NativeTaskOutput = reader.TaskOutput
 }
 
 func runGateway(args []string) {

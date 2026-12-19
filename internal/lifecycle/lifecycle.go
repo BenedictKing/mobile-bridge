@@ -107,3 +107,65 @@ func ParseRecord(text string) any {
 	}
 	return value
 }
+
+// ErrNotRunning 表示控制记录残留但记录里的进程已经退出（崩溃或被强杀）。
+var ErrNotRunning = errors.New("网关未在运行（控制记录残留，进程已退出）")
+
+// ErrStopTimeout 表示已写入停止请求，但网关没有在时限内退出。
+var ErrStopTimeout = errors.New("已请求停止，但网关未在时限内退出")
+
+// recordPID 取控制记录里的整数 pid；布尔 pid 等无法识别时为 0。
+func recordPID(record any) int {
+	object, _ := record.(*jsoncompat.Object)
+	if object == nil {
+		return 0
+	}
+	number, _ := object.MustGet("pid").(json.Number)
+	pid, err := strconv.Atoi(number.String())
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// RunningPID 返回 dataDir 控制记录中仍存活的网关 pid；没有记录、记录无效
+// 或进程已退出时返回 0。
+func RunningPID(dataDir string) int {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "gateway-control.json"))
+	if err != nil {
+		return 0
+	}
+	if pid := recordPID(ParseRecord(string(raw))); pid != 0 && processAlive(pid) {
+		return pid
+	}
+	return 0
+}
+
+// RequestStop 是 request_stop 的命令行版：校验控制记录后写入 gateway.stop，
+// 运行中的网关轮询到同一记录即优雅退出，Close 时删掉控制记录。等到控制
+// 记录消失或进程退出为止，返回被停止的 pid（无法识别时为 0）。从不发信号，
+// 避免误杀复用了该 pid 的其他进程。
+func RequestStop(dataDir string, timeout time.Duration) (int, error) {
+	control := filepath.Join(dataDir, "gateway-control.json")
+	raw, err := os.ReadFile(control)
+	if err != nil {
+		return 0, ErrNoControlRecord
+	}
+	record := ParseRecord(string(raw))
+	if err := StopRequestValid(record); err != nil {
+		return 0, err
+	}
+	pid := recordPID(record)
+	if pid != 0 && !processAlive(pid) {
+		return pid, ErrNotRunning
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "gateway.stop"), DumpASCII(record), 0o600); err != nil {
+		return pid, err
+	}
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(control); errors.Is(err, os.ErrNotExist) || (pid != 0 && !processAlive(pid)) {
+			return pid, nil
+		}
+	}
+	return pid, ErrStopTimeout
+}

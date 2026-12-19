@@ -105,6 +105,15 @@ func TestDesktopDataDirDefaultsToHome(t *testing.T) {
 	}
 }
 
+func TestRunStopExitCodes(t *testing.T) {
+	if code := runStop([]string{"--port", "1"}); code != 2 {
+		t.Fatalf("unknown flag exit = %d", code)
+	}
+	if code := runStop([]string{"--data-dir", t.TempDir()}); code != 1 {
+		t.Fatalf("no control record exit = %d", code)
+	}
+}
+
 func TestClassifyArgsHelpVariantsAndUnknownRejected(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"serve", "--help"}, {"snapshot", "-h"}} {
 		help, action, _, err := classifyArgs(args)
@@ -119,6 +128,9 @@ func TestClassifyArgsHelpVariantsAndUnknownRejected(t *testing.T) {
 	help, action, rest, err := classifyArgs([]string{"serve", "--data-dir", "X"})
 	if help || err != nil || action != "serve" || len(rest) != 2 {
 		t.Fatalf("serve help=%v action=%q rest=%v err=%v", help, action, rest, err)
+	}
+	if _, action, rest, err := classifyArgs([]string{"stop", "--data-dir", "X"}); err != nil || action != "stop" || len(rest) != 2 {
+		t.Fatalf("stop action=%q rest=%v err=%v", action, rest, err)
 	}
 	for _, args := range [][]string{{"frobnicate"}, {"--data-dir", "X"}} {
 		if _, _, _, err := classifyArgs(args); err == nil {

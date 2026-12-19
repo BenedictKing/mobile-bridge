@@ -1,6 +1,6 @@
 //go:build windows
 
-package datadir
+package lifecycle
 
 import "os"
 

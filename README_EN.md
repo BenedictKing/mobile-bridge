@@ -235,7 +235,7 @@ go build -trimpath -ldflags="-s -w" -o dist\gateway\codex-mobile-gateway.exe .\c
 .\dist\gateway\codex-mobile-gateway.exe serve --data-dir ".local"
 ```
 
-You can also double-click `start.cmd` (it runs `dist\gateway\codex-mobile-gateway.exe` and prompts to build when missing). Keep the terminal open. Stop with `Ctrl+C` or `stop.cmd`.
+You can also double-click `start.cmd` (it runs `dist\gateway\codex-mobile-gateway.exe` and prompts to build when missing). Keep the terminal open. Stop with `Ctrl+C` or `stop.cmd` (runs `codex-mobile-gateway stop` and waits for the gateway to exit).
 
 The gateway reads `%USERPROFILE%\.codex` or `CODEX_HOME` and uses the local `\\.\pipe\codex-ipc` named pipe. Run it as the same Windows user as the App. `--codex-home` changes the data directory, not the pipe name. `--ipc-path` is a local endpoint override, not a way to connect to another computer.
 

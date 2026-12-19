@@ -247,7 +247,7 @@ go build -trimpath -ldflags="-s -w" -o dist\gateway\codex-mobile-gateway.exe .\c
 
 也可以双击 `start.cmd`（自动使用 `dist\gateway\codex-mobile-gateway.exe`，缺失时提示先构建）。保持启动窗口打开，手机连接同一局域网后访问终端显示的 IP 地址。
 
-停止时按 `Ctrl+C`，或在另一个终端运行 `stop.cmd`。网关收到停止请求后会清理连接及隧道，不会按旧 PID 强制终止其他进程。
+停止时按 `Ctrl+C`，或在另一个终端运行 `stop.cmd`（即 `codex-mobile-gateway stop`，等网关退出后返回）。网关收到停止请求后会清理连接及隧道，不会按旧 PID 强制终止其他进程。
 
 默认读取 `%USERPROFILE%\.codex`（或 `CODEX_HOME`），使用本机命名管道 `\\.\pipe\codex-ipc`。网关与 App 应使用同一个 Windows 用户运行。自定义数据目录可通过 `--codex-home` 指定；命名管道名不随该目录改变。
 
