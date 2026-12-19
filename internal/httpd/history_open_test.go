@@ -202,3 +202,59 @@ for line in sys.stdin:
 		t.Fatalf("send did not attach the agent: %v", err)
 	}
 }
+
+// 网关重启后未连接的聊天只有历史句柄，没有 Agent 下发的模型选项。模型对话框
+// 读目录时要连上这个聊天取真实列表与当前值，而不是只剩「自定义模型」。
+func TestHistoryChatModelCatalogFillsAgentModels(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	starts := filepath.Join(t.TempDir(), "agent-starts")
+	t.Setenv("ACP_HTTP_START_MARKER", starts)
+	script := `import json,os,sys
+open(os.environ["ACP_HTTP_START_MARKER"], "a").write("started\n")
+OPTIONS=[{"id":"model","category":"model","type":"select","currentValue":"opus","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]}]
+for line in sys.stdin:
+ m=json.loads(line); method=m.get("method"); ident=m.get("id")
+ if method == "initialize": result={"protocolVersion":1,"agentCapabilities":{"loadSession":True},"agentInfo":{"name":"fake"},"authMethods":[]}
+ elif method == "session/load": result={"sessionId":m.get("params",{}).get("sessionId"),"configOptions":OPTIONS}
+ else: result={}
+ print(json.dumps({"jsonrpc":"2.0","id":ident,"result":result}),flush=True)
+`
+	path := filepath.Join(t.TempDir(), "agent.py")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager := acpruntime.NewCommand([]string{python, "-u", path})
+	manager.CustomModels = true
+	manager.NativeListExclusive = true
+	manager.NativeList = func() []*jsoncompat.Object {
+		var rows []*jsoncompat.Object
+		for _, id := range []string{"session-a"} {
+			row := jsoncompat.NewObject()
+			row.Set("sessionId", id)
+			row.Set("cwd", "/work")
+			rows = append(rows, row)
+		}
+		return rows
+	}
+	manager.NativeTranscript = func(string) (*acpview.NativeSnapshot, error) {
+		return &acpview.NativeSnapshot{Title: "历史聊天", Model: "claude-opus-5-5"}, nil
+	}
+	server, token, csrf := newFeatureServer(t, t.TempDir())
+	server.ACPAgents = map[string]*acpruntime.Manager{"claude": manager}
+	t.Cleanup(manager.Close)
+	server.PreloadRecentSessions()
+
+	first := featureRequest(server, token, csrf, http.MethodGet,
+		"/api/sessions/session-a/catalog?kind=models&agent=claude&cwd=/work", "")
+	for _, needle := range []string{`"id": "opus"`, `"id": "default"`, `"currentModel": "opus"`, `"customModels": true`} {
+		if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), needle) {
+			t.Fatalf("first catalog status=%d missing %q: %s", first.Code, needle, first.Body.String())
+		}
+	}
+	if _, err := os.Stat(starts); err != nil {
+		t.Fatalf("catalog did not attach the chat: %v", err)
+	}
+}

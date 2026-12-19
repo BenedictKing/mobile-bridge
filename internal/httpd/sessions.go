@@ -898,6 +898,9 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 		if action == "catalog" {
 			result := manager.Catalog(session, queryValue(query, "kind", "models"),
 				queryValue(query, "q", ""), queryIDs(query))
+			if queryValue(query, "kind", "models") == "models" {
+				h.fillAgentModels(kind, manager, session, threadID, cwd, result)
+			}
 			pageCatalogSkills(result, intQuery(query, "offset", 0), intQuery(query, "limit", 200))
 			h.output(http.StatusOK, result, contentTypeJSON, "")
 			return true

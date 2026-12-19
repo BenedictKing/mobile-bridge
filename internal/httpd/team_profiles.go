@@ -496,6 +496,43 @@ func (c *agentModelCache) knownModel(kind, model string) bool {
 	return false
 }
 
+// fillAgentModels 补全聊天模型对话框的目录。网关重启后未连接的聊天只有历史
+// 句柄，Agent 没有下发模型选项，目录为空，对话框只剩「自定义模型」。打开
+// 对话框就是要改设置（保存本来也要连接），所以先连接这个聊天读取真实选项与
+// 当前值；桌面端占用或连接失败时借同一 Agent 在线会话或缓存的目录。
+func (h *handler) fillAgentModels(kind string, manager *acpruntime.Manager, session *acpruntime.Session, threadID, cwd string, result *jsoncompat.Object) {
+	hasModels := func(catalog *jsoncompat.Object) bool {
+		models, _ := catalog.MustGet("models").(*jsoncompat.Array)
+		return models != nil && len(models.Items) > 0
+	}
+	if hasModels(result) {
+		h.server.agentModels.remember(kind, manager, session)
+		return
+	}
+	if !session.DesktopOwned() {
+		attached, err := manager.Attach(threadID, cwd, manager.InitializeTimeout)
+		if err == nil {
+			if fresh := manager.Catalog(attached, "models", "", nil); hasModels(fresh) {
+				h.server.agentModels.remember(kind, manager, attached)
+				for _, key := range fresh.Keys() {
+					result.Set(key, fresh.MustGet(key))
+				}
+				return
+			}
+		} else {
+			log.Printf("模型目录读取失败: agent=%s thread=%s: %v", kind, threadID, err)
+			result.Set("modelError", "连接聊天失败，模型列表可能不是最新："+acpSessionMessage(err))
+		}
+	}
+	if live := manager.LiveCatalogSession(); live != nil {
+		h.server.agentModels.remember(kind, manager, live)
+	}
+	if cached := h.server.agentModels.get(kind); cached != nil {
+		result.Set("models", jsoncompat.Clone(cached.MustGet("models")))
+		result.Set("total", cached.MustGet("total"))
+	}
+}
+
 // handleAgentModels 处理 GET /api/agents/:kind/models[?project=<key>]：返回
 // {models:[{id,name,efforts}], defaultModel?}。ACP Agent 依次取在线会话的
 // 目录 → 缓存 → 在项目目录里建一个隐藏的探测会话读取后丢弃；Codex 用其
