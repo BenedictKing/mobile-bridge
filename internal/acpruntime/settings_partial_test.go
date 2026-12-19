@@ -38,6 +38,9 @@ for line in sys.stdin:
   if p.get("configId")=="thought_level" and marker("effort-fails"):
    print(json.dumps({"jsonrpc":"2.0","id":ident,"error":{"code":-32000,"message":"额度不足"}},ensure_ascii=False),flush=True)
    continue
+  if p.get("configId")=="model" and marker("strict-model") and p.get("value") not in ("kimi-k2","kimi-k3"):
+   print(json.dumps({"jsonrpc":"2.0","id":ident,"error":{"code":-32602,"message":"Invalid value for config option model"}},ensure_ascii=False),flush=True)
+   continue
   for o in STATE:
    if o["id"]==p.get("configId"): o["currentValue"]=p.get("value")
   cfg=json.loads(json.dumps(STATE))
@@ -225,5 +228,52 @@ func TestUpdateSettingsUnlistedCurrentModelKeepsEffort(t *testing.T) {
 	// 不在选项里、也不是当前模型的值仍要拒绝。
 	if _, err := manager.UpdateSettings(session, "claude-opus-4", "high", nil); err == nil || !strings.Contains(err.Error(), "不支持所选模型") {
 		t.Fatalf("未知模型应被拒：%v", err)
+	}
+}
+
+// TestUpdateSettingsCustomModelForwardedToAgent 支持自定义模型的 Agent（Claude）
+// 把选项外的模型 ID 交给 Agent 判断：接受则继续按新目录切思考强度，拒绝则
+// 原样报错且不发思考强度。
+func TestUpdateSettingsCustomModelForwardedToAgent(t *testing.T) {
+	manager, session, _, logText := settingsSession(t)
+	manager.CustomModels = true
+	confirmed, err := manager.UpdateSettings(session, "kimi-k9-preview", "high", nil)
+	if err != nil || !confirmed {
+		t.Fatalf("Agent 接受的自定义模型应生效：confirmed=%v err=%v", confirmed, err)
+	}
+	if log := logText(); strings.Count(log, "set_config_option") != 2 || !strings.Contains(log, "kimi-k9-preview") {
+		t.Fatalf("应先切模型再切思考强度：%s", log)
+	}
+
+	manager2, session2, base2, logText2 := settingsSession(t)
+	manager2.CustomModels = true
+	markSettingsAgent(t, base2, "strict-model")
+	_, err = manager2.UpdateSettings(session2, "claude-nope", "high", nil)
+	var partial *SettingsPartialError
+	if err == nil || errors.As(err, &partial) || !strings.Contains(err.Error(), "Agent 未接受模型 claude-nope") {
+		t.Fatalf("Agent 拒绝应原样报错且非部分成功：%v", err)
+	}
+	if log := logText2(); strings.Count(log, "set_config_option") != 1 {
+		t.Fatalf("模型被拒后不得再切思考强度：%s", log)
+	}
+}
+
+// TestCatalogPreselectsAdvertisedModel 目录的当前模型取模型选项的当前值，
+// 并申报是否允许自定义模型。
+func TestCatalogPreselectsAdvertisedModel(t *testing.T) {
+	manager, session, _, _ := settingsSession(t)
+	session.mu.Lock()
+	session.View.Model = "claude-opus-5-5"
+	session.mu.Unlock()
+	catalog := manager.Catalog(session, "models", "", nil)
+	if current, _ := catalog.MustGet("currentModel").(string); current != "kimi-k2" {
+		t.Fatalf("currentModel=%v，应为选项当前值", catalog.MustGet("currentModel"))
+	}
+	if custom, _ := catalog.MustGet("customModels").(bool); custom {
+		t.Fatal("未开启时不得申报自定义模型")
+	}
+	manager.CustomModels = true
+	if custom, _ := manager.Catalog(session, "models", "", nil).MustGet("customModels").(bool); !custom {
+		t.Fatal("应申报自定义模型")
 	}
 }

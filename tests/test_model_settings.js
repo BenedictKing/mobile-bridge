@@ -5,12 +5,14 @@ const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
 
 function loadPicker({catalog,error,view={agent:'codex',executionTarget:'cli',executionOwner:'',connected:false,model:'gpt-6.2-astra',effort:'xhigh'}}){
-  const ids=['model-button','model-form','model-error','model-description','model-select','model-save','model-dialog','custom-model-label','custom-model','effort-select','fast-mode-control','fast-mode-enabled','fast-mode-status'];
+  const ids=['model-button','model-form','model-error','model-description','model-select','model-save','model-dialog','custom-model-label','custom-model','effort-select','fast-mode-control','fast-mode-enabled','fast-mode-status','model-wrapper'];
   const nodes=Object.fromEntries(ids.map(id=>[id,{
-    value:'',textContent:'',disabled:false,hidden:false,open:false,
+    value:'',textContent:'',disabled:false,hidden:false,open:false,classes:new Set(),
+    classList:{toggle(name,on){const set=this.owner.classes;on?set.add(name):set.delete(name);}},
     replaceChildren(...choices){this.choices=choices;this.value=choices[0]?.value||'';},
     showModal(){this.open=true;},close(){this.open=false;},
   }]));
+  for(const node of Object.values(nodes))node.classList.owner=node;
   const $=id=>nodes[id];
   $('model-form').querySelectorAll=()=>['model-select','custom-model','effort-select','fast-mode-enabled','model-save'].map($);
   const requests=[];let reject=false;
@@ -93,4 +95,32 @@ test('gpt-6.3-astra submits and reopens the max effort without catalog metadata'
   assert.deepEqual(requests[0].body,{model:'gpt-6.3-astra',effort:'max'});
   view.effort='max';await $('model-button').onclick();
   assert.equal($('effort-select').value,'max');
+});
+
+test('Claude preselects the advertised alias instead of the transcript model ID and shows wrapper state',async()=>{
+  const wrapper={package:'@agentclientprotocol/claude-agent-acp',installed:'0.113.0',wanted:'latest',state:'failed',message:'升级到 0.118.1 失败，继续使用 0.113.0：npm ERR!'};
+  const {$,requests,submit}=loadPicker({
+    catalog:{models:[{id:'default',name:'Default',efforts:['high','xhigh']},{id:'opus',name:'Opus',efforts:['high','xhigh']}],currentModel:'opus',customModels:false,wrapper},
+    view:{agent:'claude',connected:true,model:'claude-opus-5-5',effort:'xhigh'},
+  });
+  await $('model-button').onclick();
+  assert.equal($('model-select').value,'opus');
+  assert.equal($('model-select').choices.some(item=>item.value==='__custom__'),false);
+  assert.equal($('custom-model-label').hidden,true);
+  assert.equal($('model-wrapper').hidden,false);
+  assert.match($('model-wrapper').textContent,/0\.113\.0.*升级到 0\.118\.1 失败/);
+  assert.equal($('model-wrapper').classes.has('error'),true);
+  $('effort-select').value='high';await submit();
+  assert.deepEqual(requests[0].body,{model:'opus',effort:'high'});
+});
+
+test('an agent that accepts custom models keeps the custom entry for its unlisted current model',async()=>{
+  const {$}=loadPicker({
+    catalog:{models:[{id:'default',name:'Default',efforts:['high']}],currentModel:'claude-opus-5-5',customModels:true},
+    view:{agent:'claude',connected:true,model:'claude-opus-5-5',effort:'high'},
+  });
+  await $('model-button').onclick();
+  assert.equal($('model-select').value,'__custom__');
+  assert.equal($('custom-model').value,'claude-opus-5-5');
+  assert.equal($('model-wrapper').hidden,true);
 });

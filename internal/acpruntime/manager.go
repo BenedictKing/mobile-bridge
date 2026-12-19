@@ -215,10 +215,18 @@ type Manager struct {
 	Command    []string
 	// Prepare runs before every Command launch (gateway-managed npm wrapper
 	// install); a failure means no process was started.
-	Prepare     func() error
-	HostSocket  string
-	AutoApprove ApprovalHook
-	Commands    *command.Ledger
+	Prepare func() error
+	// WrapperStatus reports the gateway-managed wrapper's version state (see
+	// acpagents.WrapperStatus) for the phone; nil when the agent is not a
+	// managed npm install.
+	WrapperStatus func() *jsoncompat.Object
+	// CustomModels: the agent resolves model IDs missing from its model
+	// option itself (claude-agent-acp), so UpdateSettings forwards them
+	// instead of rejecting, and the catalog lets the phone offer one.
+	CustomModels bool
+	HostSocket   string
+	AutoApprove  ApprovalHook
+	Commands     *command.Ledger
 
 	// AutoContinue, when set, is invoked (in its own goroutine) every time a
 	// live turn settles — completion, failure or idle timeout — so the
@@ -2289,10 +2297,17 @@ func (m *Manager) UpdateSettings(session *Session, model, effort string, fastMod
 	}
 	// 前置校验：任何一项被拒都不发出 RPC（原先 effort 校验发生在 model
 	// 已生效之后，形成未申报的部分成功）。
+	// customModel: 选项外的模型 ID 交给 Agent 自己解析（claude-agent-acp 把
+	// claude-opus-5-5 这类完整 ID 映射到别名，认不出才拒绝）。思考强度只能
+	// 按切换后的目录判断，入口快照属于旧模型。
+	customModel := false
 	if model != "" {
 		if values := optionValues(modelOption); len(values) > 0 {
 			if _, ok := values[model]; !ok {
-				return false, errors.New("此 Agent 不支持所选模型")
+				if !m.CustomModels {
+					return false, errors.New("此 Agent 不支持所选模型")
+				}
+				customModel = true
 			}
 		}
 	}
@@ -2302,7 +2317,7 @@ func (m *Manager) UpdateSettings(session *Session, model, effort string, fastMod
 		if mapped == "" {
 			return false, errors.New("此 Agent 不支持所选思考强度")
 		}
-		if thinking != nil {
+		if thinking != nil && !customModel {
 			if values := optionValues(thinking); len(values) > 0 {
 				if _, ok := values[mapped]; !ok {
 					return false, errors.New("此 Agent 不支持所选思考强度")
@@ -2322,6 +2337,9 @@ func (m *Manager) UpdateSettings(session *Session, model, effort string, fastMod
 		if current, _ := modelOption.MustGet("currentValue").(string); current != model {
 			replaced, applyErr := session.setConfigOption(modelOption, model)
 			if applyErr != nil {
+				if customModel {
+					return false, fmt.Errorf("Agent 未接受模型 %s：%w", model, applyErr)
+				}
 				return false, applyErr
 			}
 			confirmed = replaced
@@ -2583,8 +2601,22 @@ func (m *Manager) Catalog(session *Session, kindParam, query string, ids []strin
 	result.Set("skills", &jsoncompat.Array{})
 	result.Set("selectedSkills", &jsoncompat.Array{})
 	result.Set("total", jsoncompat.Num(len(models.Items)))
-	result.Set("currentModel", snapshot.MustGet("model"))
+	// 选择框按模型选项的当前值预选：Claude 的选项是 default/opus 等别名，
+	// 视图里的模型却是会话记录的真实 ID，直接用它会落到「自定义模型」。
+	currentModel := snapshot.MustGet("model")
+	if modelOption != nil {
+		if value, _ := modelOption.MustGet("currentValue").(string); value != "" {
+			currentModel = value
+		}
+	}
+	result.Set("currentModel", currentModel)
 	result.Set("currentEffort", snapshot.MustGet("effort"))
+	result.Set("customModels", m.CustomModels)
+	if m.WrapperStatus != nil {
+		if status := m.WrapperStatus(); status != nil {
+			result.Set("wrapper", status)
+		}
+	}
 	return result
 }
 

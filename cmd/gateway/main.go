@@ -85,6 +85,20 @@ func main() {
 	runGateway(rest)
 }
 
+// wrapperStatusObject projects a managed wrapper's status for the phone.
+func wrapperStatusObject(status acpagents.WrapperStatus) *jsoncompat.Object {
+	object := jsoncompat.NewObject()
+	object.Set("package", status.Package)
+	object.Set("wanted", status.Wanted)
+	object.Set("state", status.State)
+	for _, field := range [][2]string{{"installed", status.Installed}, {"target", status.Target}, {"message", status.Message}} {
+		if field[1] != "" {
+			object.Set(field[0], field[1])
+		}
+	}
+	return object
+}
+
 // classifyArgs turns the command line into a dispatch decision. Help requests
 // print usage and exit 0; an unrecognized leading word or flag is an error —
 // unknown arguments must never fall through into silently serving.
@@ -806,6 +820,19 @@ func runGateway(args []string) {
 		}
 	}
 	enabled := []string{"codex"}
+	versions := acpagents.LoadVersionConfig(dataDir)
+	if versions.Created {
+		log.Printf("acp wrapper versions: created %s (all latest)", versions.Path)
+	}
+	if versions.Err != nil {
+		log.Printf("acp wrapper versions: %v; wrappers will not be updated", versions.Err)
+	}
+	for kind, problem := range versions.Problems {
+		log.Printf("acp wrapper %s: %s", kind, problem)
+	}
+	if len(versions.Unknown) > 0 {
+		log.Printf("acp wrapper versions: ignoring unmanaged agents %v in %s", versions.Unknown, versions.Path)
+	}
 	for _, profile := range profiles {
 		if scriptedMode || !autoKinds[profile.Kind] || profile.Command == nil {
 			continue
@@ -816,6 +843,7 @@ func runGateway(args []string) {
 		}
 		manager := acpruntime.NewCommand(profile.Command)
 		manager.Prepare = profile.Prepare
+		manager.CustomModels = profile.CustomModels
 		manager.Commands = server.Commands
 		manager.HostSocket = hostSockets[profile.Kind]
 		manager.Label = profile.Label
@@ -834,17 +862,33 @@ func runGateway(args []string) {
 		}
 		server.ACPAgents[profile.Kind] = manager
 		enabled = append(enabled, profile.Kind)
-		if profile.Prepare != nil && manager.HostSocket == "" {
-			// Install a missing managed wrapper now so the first chat does
-			// not wait for the download; launches still block on Prepare.
-			go func(kind, path string, prepare func() error) {
+		if wrapper := profile.Wrapper; wrapper != nil && manager.HostSocket == "" {
+			// Bring the managed wrapper to the configured version now (install
+			// a missing one, follow latest, honor a pin) so the first chat does
+			// not wait for the download; launches block on Prepare meanwhile.
+			versions.Apply(profile.Kind, wrapper)
+			manager.WrapperStatus = func() *jsoncompat.Object { return wrapperStatusObject(wrapper.Status()) }
+			go func(kind string, wrapper *acpagents.ManagedWrapper) {
 				started := time.Now()
-				if err := prepare(); err != nil {
-					log.Printf("acp wrapper %s: install failed: %v", kind, err)
+				status := wrapper.Sync()
+				elapsed := time.Since(started).Round(time.Millisecond)
+				if status.State == "failed" {
+					log.Printf("acp wrapper %s: %s (%s)", kind, status.Message, elapsed)
 					return
 				}
-				log.Printf("acp wrapper %s: ready at %s (%s)", kind, path, time.Since(started).Round(time.Millisecond))
-			}(profile.Kind, profile.Command[0], profile.Prepare)
+				log.Printf("acp wrapper %s: %s %s ready (wanted %s) %s (%s)", kind, wrapper.Package(),
+					status.Installed, status.Wanted, status.Message, elapsed)
+			}(profile.Kind, wrapper)
+		} else if _, managed := acpagents.ManagedPackages[profile.Kind]; managed && manager.HostSocket == "" {
+			// PATH 或环境变量指定的包装层由用户自己维护，版本配置不生效。
+			path := profile.Command[0]
+			manager.WrapperStatus = func() *jsoncompat.Object {
+				status := jsoncompat.NewObject()
+				status.Set("state", "external")
+				status.Set("path", path)
+				status.Set("message", "使用本机安装的 "+filepath.Base(path)+"，"+acpagents.VersionsFileName+" 不管理它的版本")
+				return status
+			}
 		}
 		if profile.Kind == "zcode" {
 			// Real launches (auto-discovered, not env-forced argv) keep the

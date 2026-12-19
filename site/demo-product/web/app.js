@@ -1523,7 +1523,24 @@ function usesDesktopRuntime(view){return view?.agent==='codex'&&(view.executionT
 // 网关 CLI / ACP 会在发送时自动连接：未连接只是正常空闲，不算故障，只在输入框占位文字里提示，不占横幅。
 // 连接中、连接失败、桌面执行方、终端、只读、归档仍需横幅说明或操作。
 function idleConnectsOnSend(view,{desktopQueue=false,terminal=false}={}){return !!view&&!view.connected&&!view.activating&&!view.connecting&&!view.connectionError&&!view.readOnly&&!view.archived&&!desktopQueue&&!terminal&&!usesDesktopRuntime(view);}
-function renderState(view){view=applyPendingQueueOrder(view);state=view;syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
+// 网关托管的 ACP 包装层（npm 包）版本状态：模型对话框里常显，升级或安装失败
+// 时打开该 Agent 的聊天提示一次（同一条失败信息不重复）。
+function agentWrapperText(status){
+  if(!status)return '';
+  if(status.state==='external')return t(status.message||'');
+  if(status.state==='pending'||status.state==='checking')return t('正在检查 Agent 包装层版本…');
+  const version=[status.package,status.installed].filter(Boolean).join(' ')||t('未安装');
+  const pin=status.wanted&&status.wanted!=='latest'&&status.wanted!=='manual'?' · '+t('固定版本 ')+status.wanted:'';
+  return t('Agent 包装层：')+version+pin+(status.message?' · '+t(status.message):'');
+}
+const notifiedWrapperFailures=new Set();
+function notifyAgentWrapperFailure(view){
+  const status=(view?.agents||[]).find(agent=>agent?.kind===view.agent)?.wrapper;
+  if(status?.state!=='failed'||!status.message)return;
+  const key=view.agent+'|'+status.message;if(notifiedWrapperFailures.has(key))return;
+  notifiedWrapperFailures.add(key);toast(t('Agent 包装层：')+t(status.message));
+}
+function renderState(view){view=applyPendingQueueOrder(view);state=view;notifyAgentWrapperFailure(view);syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
   if($('model-dialog').open&&modelTarget===chatKey()){fastModeControl.sync(view);syncModelSave();}
   acknowledgeVisibleActivity();
   $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatContextLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
@@ -2583,6 +2600,8 @@ $('model-button').onclick=async()=>{
   const request=++modelRequest,target=chatKey();modelTarget=target;fastModeControl.reset();
   $('model-form').querySelectorAll('input,select,button').forEach(n=>n.disabled=false);
   $('model-error').textContent='';$('model-description').textContent='';$('custom-model-label').hidden=true;$('custom-model').required=false;
+  const showWrapper=status=>{const line=$('model-wrapper');if(!line)return;line.textContent=agentWrapperText(status);line.hidden=!line.textContent;line.classList?.toggle('error',status?.state==='failed');};
+  showWrapper((state?.agents||[]).find(agent=>agent?.kind===state?.agent)?.wrapper);
   $('model-select').replaceChildren(new Option(t('读取模型列表…'),''));$('model-select').value='';syncModelSave();$('model-dialog').showModal();
   let catalog;
   try{
@@ -2593,9 +2612,14 @@ $('model-button').onclick=async()=>{
     catalog={models:[],modelError:e.message};
   }
   if(request!==modelRequest||target!==chatKey())return;
-  const models=catalog.models,current=state?.model||catalog.currentModel||'';
-  $('model-select').replaceChildren(...models.map(m=>new Option(m.name||m.id,m.id)),new Option(t('自定义模型…'),'__custom__'));
-  $('model-select').value=models.some(m=>m.id===current)?current:'__custom__';$('custom-model').value=current;
+  if(catalog.wrapper)showWrapper(catalog.wrapper);
+  // 预选优先用 Agent 模型选项的当前值（Claude 的选项是 default/opus 等别名，
+  // 视图里是会话记录的真实模型 ID）；Agent 不接受选项外的模型时不提供自定义。
+  const models=catalog.models,listed=id=>models.some(m=>m.id===id);
+  const current=[catalog.currentModel,state?.model].find(id=>id&&listed(id))||state?.model||catalog.currentModel||'';
+  const allowCustom=catalog.customModels!==false||!listed(current);
+  $('model-select').replaceChildren(...models.map(m=>new Option(m.name||m.id,m.id)),...(allowCustom?[new Option(t('自定义模型…'),'__custom__')]:[]));
+  $('model-select').value=listed(current)?current:'__custom__';$('custom-model').value=current;
   $('model-error').textContent=catalog.modelError?t(catalog.modelError):'';
   fastModeControl.open(catalog,state,$('model-select').value);renderEfforts();
 };

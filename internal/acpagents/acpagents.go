@@ -25,9 +25,17 @@ type Profile struct {
 	Command []string // nil when the agent is not detectable locally
 	// Prepare, when set, must succeed before each launch of Command: it
 	// installs a gateway-managed npm wrapper that is missing (see managed.go).
-	Prepare           func() error
+	Prepare func() error
+	// Wrapper is the gateway-managed npm install behind Command; nil when the
+	// agent launches from PATH or an env override (the version config then
+	// does not apply).
+	Wrapper           *ManagedWrapper
 	InitializeTimeout time.Duration
-	Capabilities      []string
+	// CustomModels marks agents whose model option accepts IDs it does not
+	// list (claude-agent-acp resolves full model IDs to its aliases and
+	// rejects unknown ones itself), so the phone may offer a custom model.
+	CustomModels bool
+	Capabilities []string
 	// BuiltinCommands lists the agent's own slash commands — settings, status
 	// and session controls such as model, config and context — that the Skill
 	// picker must not offer. Every other advertised command is a skill. An
@@ -239,18 +247,20 @@ func mcodeProfile(env func(string) string, home string) Profile {
 }
 
 func claudeProfile(env func(string) string, home string) Profile {
-	argv, prepare := wrapperArgv(env, home, "CLAUDE_ACP_BIN", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
+	argv, wrapper := wrapperArgv(env, home, "CLAUDE_ACP_BIN", "claude-agent-acp", ManagedPackages["claude"])
 	// The managed-install fallback does not count: any machine with npm would
 	// otherwise auto-enable claude and trigger the ~130s first-run download.
 	available := env("CLAUDE_ACP_BIN") != "" ||
 		lookupPath("claude-agent-acp") != "" || lookupPath("claude") != ""
 	if !available {
-		argv, prepare = nil, nil
+		argv, wrapper = nil, nil
 	}
 	return Profile{
 		Kind: "claude", Label: "Claude",
 		Command:           argv,
-		Prepare:           prepare,
+		CustomModels:      true,
+		Prepare:           prepareOf(wrapper),
+		Wrapper:           wrapper,
 		InitializeTimeout: 180 * time.Second,
 		// claude-agent-acp advertises installed skills and plugin commands
 		// through available_commands_update right after session/new|load.
@@ -275,18 +285,19 @@ var claudeBuiltinCommands = []string{
 }
 
 func dshProfile(env func(string) string, home string) Profile {
-	argv, prepare := wrapperArgv(env, home, "DSH_ACP_BIN", "dsh-acp", "@openma/deepseek-harness-acp")
+	argv, wrapper := wrapperArgv(env, home, "DSH_ACP_BIN", "dsh-acp", ManagedPackages["dsh"])
 	// A ~/.dsh directory counts: dsh may only ever have run via npx yet
 	// still leave its credentials and config there.
 	available := env("DSH_ACP_BIN") != "" || lookupPath("dsh-acp") != "" ||
 		lookupPath("dsh") != "" || dirExists(DshHome(env, home))
 	if !available {
-		argv, prepare = nil, nil
+		argv, wrapper = nil, nil
 	}
 	return Profile{
 		Kind: "dsh", Label: "DeepSeek",
 		Command:           argv,
-		Prepare:           prepare,
+		Prepare:           prepareOf(wrapper),
+		Wrapper:           wrapper,
 		InitializeTimeout: 180 * time.Second,
 		// dsh-acp advertises user-invocable skills as slash commands after its
 		// own commands.
@@ -299,9 +310,9 @@ func dshProfile(env func(string) string, home string) Profile {
 }
 
 func zcodeProfile(env func(string) string, home string) Profile {
-	argv, prepare := wrapperArgv(env, home, "ZCODE_ACP_BIN", "zcode-acp-server", "zcode-acp-server")
+	argv, wrapper := wrapperArgv(env, home, "ZCODE_ACP_BIN", "zcode-acp-server", ManagedPackages["zcode"])
 	if argv == nil {
-		argv, prepare = wrapperArgv(env, home, "", "zcode-acp", "zcode-acp-server")
+		argv, wrapper = wrapperArgv(env, home, "", "zcode-acp", ManagedPackages["zcode"])
 	}
 	// A ~/.zcode directory counts: the wrapper reads its credentials from
 	// there, so a machine that only ever ran the desktop app still hosts
@@ -310,12 +321,13 @@ func zcodeProfile(env func(string) string, home string) Profile {
 		lookupPath("zcode-acp") != "" || lookupPath("zcode") != "" ||
 		dirExists(zcodeHome(env, home))
 	if !available {
-		argv, prepare = nil, nil
+		argv, wrapper = nil, nil
 	}
 	return Profile{
 		Kind: "zcode", Label: "ZCode",
 		Command:           argv,
-		Prepare:           prepare,
+		Prepare:           prepareOf(wrapper),
+		Wrapper:           wrapper,
 		InitializeTimeout: 180 * time.Second,
 		// zcode-acp-server advertises discovered skills next to its static
 		// commands and plugin commands.
@@ -435,7 +447,7 @@ func acpAgentConfigExists(env func(string) string, home string) bool {
 // PATH binary, then a gateway-managed npm install (when it already exists or
 // npm can create it). The returned prepare installs it on demand; it replaces
 // the old `npx -y` fallback, whose cache is not safe under live agents.
-func wrapperArgv(env func(string) string, home, envVar, binary, npmPackage string) ([]string, func() error) {
+func wrapperArgv(env func(string) string, home, envVar, binary, npmPackage string) ([]string, *ManagedWrapper) {
 	if envVar != "" {
 		if candidate := env(envVar); candidate != "" {
 			return SplitArgv(candidate), nil
@@ -446,9 +458,17 @@ func wrapperArgv(env func(string) string, home, envVar, binary, npmPackage strin
 	}
 	managed := newManagedWrapper(home, npmPackage, binary)
 	if _, err := exec.LookPath("npm"); err == nil || managed.installed() {
-		return []string{managed.Executable()}, managed.Ensure
+		return []string{managed.Executable()}, managed
 	}
 	return nil, nil
+}
+
+// prepareOf is the launch-time install hook of a managed wrapper.
+func prepareOf(wrapper *ManagedWrapper) func() error {
+	if wrapper == nil {
+		return nil
+	}
+	return wrapper.Ensure
 }
 
 func dirExists(path string) bool {

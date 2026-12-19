@@ -2,7 +2,11 @@
 
 ### Added
 
+- **gateway / agents**：数据目录新增 `acp-versions.json`，为 Claude、DeepSeek、ZCode 的托管 npm 包装层指定版本：`latest` 每次启动自动升级，具体版本号固定（必要时降级），`manual` 不自动更新。此前包装层装上后就不再更新，只能手动删目录重装。检查或安装失败时保留旧版本，模型对话框显示包装层版本与失败原因，打开该 Agent 的聊天时提示一次。
+
 ### Changed / Fixed
+
+- **gateway / web**：Claude 聊天可以单独修改思考强度。此前对话框把会话记录里的真实模型 ID（如 `claude-opus-5-5`）原样提交，而 Claude 的模型选项是 Default、Opus 等别名，请求被判为“此 Agent 不支持所选模型”，思考强度一并失败。现在按 Agent 当前生效的选项预选；Claude 的自定义模型 ID 交给包装层解析，其他 ACP Agent 不再显示用不了的“自定义模型…”入口。
 
 ## [v0.3.0] - 2026-12-14
 

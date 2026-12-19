@@ -309,6 +309,22 @@ GATEWAY_AGENTS=codex,kimi,mcode,claude,dsh,zcode,opencode,workbuddy make serve
 
 前提是对应 CLI 已安装并位于 PATH（`kimi` / `mcode` / `npm`，Claude 经 `@agentclientprotocol/claude-agent-acp` 包装层接入，可用 `CLAUDE_ACP_BIN` 环境变量指定其他启动命令；DeepSeek 经 `@openma/deepseek-harness-acp` 包装层接入，可用 `DSH_ACP_BIN` 指定启动命令；ZCode 经 `zcode-acp-server` 包装层接入，可用 `ZCODE_ACP_BIN` 指定启动命令，凭据取自 `~/.zcode`，包装层需要 Node.js 22+；OpenCode 自带 ACP 子命令，经 `opencode acp` 接入，可用 `OPENCODE_BIN` 指定其他启动命令，须先用 `opencode auth login` 登录；WorkBuddy 经 `codebuddy --acp` 接入，可用 `CODEBUDDY_BIN` 指定 CLI 路径），且已完成各自登录（dsh 用 `dsh-acp login` 或 `DEEPSEEK_API_KEY` 环境变量；ZCode 在桌面 App 或 CLI 登录即可；WorkBuddy 在 WorkBuddy 桌面 App 或 CLI 登录即可）。网关会在进程内启动这些 Agent 的子进程，网页会话列表为每条会话标注所属 Agent；列表、历史、发送、审批、中断、排队与通知在多 Agent 间一致。补充当前任务、Skill、Fast 模式等能力按 Agent 支持情况自动隐藏；Goal 的 provider 分流见 `ARCHITECTURE.md` 的能力矩阵。新建聊天时 Agent 与项目两级独立选择，指向同一目录的项目跨 Agent 自动去重，也可以把一个 Agent 已有的本机项目目录交给另一个 Agent 创建会话。
 
+**ACP 包装层版本**：Claude、DeepSeek、ZCode 的 npm 包装层在 PATH 上找不到时，由网关安装到 `~/.local/share/mobile-bridge/acp/`，版本由数据目录下的 `acp-versions.json` 决定（首次启动自动生成，默认全部 `latest`）：
+
+```json
+{
+  "agents": {
+    "claude": "latest",
+    "dsh": "0.5.2",
+    "zcode": "manual"
+  }
+}
+```
+
+`latest`（或其他 npm dist-tag）在每次启动网关时查询并升级到该标签当前的版本；具体版本号固定到该版本，不一致时安装（包括降级）；`manual` 不自动更新，只在缺失时安装。修改后重启网关生效。检查或安装失败时保留旧版本继续可用，原因写入网关日志，模型对话框显示包装层版本与失败原因，打开该 Agent 的聊天时也会提示一次。经 `CLAUDE_ACP_BIN` 等环境变量或 PATH 找到的包装层由你自己维护，不受此文件管理。
+
+**切换模型**：模型列表来自 Agent 自己公布的选项，对话框按 Agent 当前生效的选项预选（Claude 的选项是 Default、Opus 等别名，聊天标题处显示的是实际模型 ID）。Claude 还接受选项外的完整模型 ID：选“自定义模型…”输入如 `claude-opus-5-5`，由包装层解析，认不出时报“Agent 未接受模型”。其他 ACP Agent 只能选列表里的模型，不提供自定义入口。
+
 自建的 acp-agent 运行时分执行成员 `acpagent` 与审核成员 `acpagent-review` 两个类型，因为角色由启动参数固定。`auto` 只在 PATH 上有 `acp-agent` 且存在用户级配置文件（`ACP_AGENT_CONFIG` 指定的文件，否则 `$XDG_CONFIG_HOME/acp-agent/config.json`，未设时为 `~/.config/acp-agent/config.json`；模型端点与凭据写在其中）时启用它，两个类型分别以 `acp-agent acp --role member|reviewer --state-dir ~/.local/share/mobile-bridge/acp-agent/{member,review}` 启动；只装了二进制不会启用。请求次数与时长预算也写进配置文件（`budget.maxRequests` / `budget.maxDurationMs`）。需要自定义启动参数时，用环境变量给出完整启动命令（优先于自动发现）；`--state-dir` 必须是绝对路径，且两个类型各用一个目录（共用时双方的 `session/list` 会列出对方会话）；团队任务建议调大默认的 40 次请求、30 分钟预算；模型凭据从 `--api-key-env` 指定的变量读取（默认 `MODEL_API_KEY`）。不建议让它担任团队 Lead。
 
 ```sh

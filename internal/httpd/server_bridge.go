@@ -365,7 +365,11 @@ func (s *Server) codexCapabilitiesFor(threadID string) *jsoncompat.Array {
 // agentRoster mirrors Registry.kinds(): every enabled agent including codex,
 // sorted, as {kind,label} descriptors for /api/projects and timeline meta.
 func (s *Server) agentRoster() *jsoncompat.Array {
-	entries := []struct{ kind, label string }{}
+	type rosterEntry struct {
+		kind, label string
+		wrapper     *jsoncompat.Object
+	}
+	entries := []rosterEntry{}
 	agents := s.acpAgentSet()
 	if len(agents) == 0 {
 		return &jsoncompat.Array{}
@@ -378,15 +382,23 @@ func (s *Server) agentRoster() *jsoncompat.Array {
 		if label == "" {
 			label = kind
 		}
-		entries = append(entries, struct{ kind, label string }{kind, label})
+		entry := rosterEntry{kind: kind, label: label}
+		if manager.WrapperStatus != nil {
+			entry.wrapper = manager.WrapperStatus()
+		}
+		entries = append(entries, entry)
 	}
-	entries = append(entries, struct{ kind, label string }{"codex", "Codex"})
+	entries = append(entries, rosterEntry{kind: "codex", label: "Codex"})
 	sort.Slice(entries, func(i, j int) bool { return entries[i].kind < entries[j].kind })
 	roster := &jsoncompat.Array{}
 	for _, entry := range entries {
 		item := jsoncompat.NewObject()
 		item.Set("kind", entry.kind)
 		item.Set("label", entry.label)
+		if entry.wrapper != nil {
+			// 托管 npm 包装层的版本状态：手机端据此提示升级失败等问题。
+			item.Set("wrapper", entry.wrapper)
+		}
 		roster.Items = append(roster.Items, item)
 	}
 	return roster
