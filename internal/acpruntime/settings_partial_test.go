@@ -202,3 +202,28 @@ func TestUpdateSettingsEvidenceFlag(t *testing.T) {
 		t.Fatalf("no-op 不得发出 RPC：%s", log)
 	}
 }
+
+// TestUpdateSettingsUnlistedCurrentModelKeepsEffort 复现 Claude 场景：视图里的
+// 当前模型是会话记录的真实 ID，不在别名式模型选项里。手机端原样提交它只想
+// 改思考强度，不得被「不支持所选模型」拒掉。
+func TestUpdateSettingsUnlistedCurrentModelKeepsEffort(t *testing.T) {
+	manager, session, _, logText := settingsSession(t)
+	session.mu.Lock()
+	session.View.Model = "claude-opus-5-5"
+	session.mu.Unlock()
+	confirmed, err := manager.UpdateSettings(session, "claude-opus-5-5", "high", nil)
+	if err != nil || !confirmed {
+		t.Fatalf("应只切换思考强度：confirmed=%v err=%v", confirmed, err)
+	}
+	log := logText()
+	if strings.Count(log, "set_config_option") != 1 || !strings.Contains(log, `"configId": "thought_level"`) {
+		t.Fatalf("应只发一次思考强度切换：%s", log)
+	}
+	if effort := snapshotField(session, "effort"); effort != "high" {
+		t.Fatalf("思考强度=%s", effort)
+	}
+	// 不在选项里、也不是当前模型的值仍要拒绝。
+	if _, err := manager.UpdateSettings(session, "claude-opus-4", "high", nil); err == nil || !strings.Contains(err.Error(), "不支持所选模型") {
+		t.Fatalf("未知模型应被拒：%v", err)
+	}
+}

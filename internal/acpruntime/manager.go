@@ -2277,6 +2277,16 @@ func (m *Manager) UpdateSettings(session *Session, model, effort string, fastMod
 		thinking = findCategory(options, "thinking")
 	}
 	hadThinking := thinking != nil
+	// 手机端总是连同模型一起提交。Claude 的模型选项用 default/opus 等别名，
+	// 视图里的当前模型却来自会话记录的真实 ID（如 claude-opus-5-5），不在
+	// 选项里；原样提交当前模型等于「模型不变」，不能因此连带拒掉思考强度。
+	if model != "" {
+		if current, _ := session.Snapshot().MustGet("model").(string); current == model {
+			if _, listed := optionValues(modelOption)[model]; !listed {
+				model = ""
+			}
+		}
+	}
 	// 前置校验：任何一项被拒都不发出 RPC（原先 effort 校验发生在 model
 	// 已生效之后，形成未申报的部分成功）。
 	if model != "" {
