@@ -134,6 +134,8 @@ const attachmentSummary=row=>{
 const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
 // Agent 查看图片的记录：图片本身就是内容，没有正文时不提供空的展开。
 const imageViewRow=row=>row.role==='activity'&&/^(ImageView|imageView)$/.test(row.kind);
+// 后台子 Agent：与主对话并行，状态和过程由网关按任务 ID 提供。
+const backgroundAgentRow=row=>subagentRow(row)&&!!row.backgroundTaskId;
 const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
 const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
@@ -284,6 +286,11 @@ const argumentTarget=text=>{
   }
   return '';
 };
+// 后台命令卡片的标题只写状态，另附命令说明，几个任务同时在跑时才分得清。
+const backgroundTarget=row=>{
+  const title=String(row.title||'').trim();
+  return row.kind==='toolCall'&&title!=='后台任务'&&!GENERIC_COMMAND_TITLES.test(title)?shortTarget(title):'';
+};
 const toolTarget=(row,text=row.text)=>{
   if(row.role!=='activity'||row.backgroundTask||row.kind==='webSearch'||subagentRow(row)||row.shellCommand)return '';
   if(commandRow(row)){
@@ -333,7 +340,7 @@ const subagentTitle=row=>{
   return timelineText('子 Agent')+(first?' · '+chars.slice(0,48).join('')+(chars.length>48?'…':''):'');
 };
 const subagentStatus=row=>{
-  const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消'}[row.status];
+  const status={inProgress:'进行中',running:'进行中',open:'进行中',completed:'已完成',closed:'已完成',failed:'失败',interrupted:'已中断',cancelled:'已取消',canceled:'已取消',outcome_unknown:'结果待确认'}[row.status];
   return status?timelineText(status):row.status?timelineText('状态待同步'):'';
 };
 const subagentLabel=row=>subagentTitle(row)+(subagentStatus(row)?' · '+subagentStatus(row):'');
@@ -482,7 +489,7 @@ class ChatTimeline {
   rowVisible(row){
     if(codexControlRow(row,this.meta?.agent))return false;
     if(this.hideInternalTeamMessages&&internalTeamProtocolRow(row))return false;
-    if(row.backgroundTask)return true;
+    if(row.backgroundTask||backgroundAgentRow(row))return true;
     if(row.role==='assistant'&&!row.truncated&&!row.attachments?.length&&!hasVisibleText(row.text))return false;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
     if(reasoningRow(row))return this.showReasoning&&(row.truncated===true||!!row.text?.trim());
@@ -838,7 +845,7 @@ class ChatTimeline {
         heading.append(title,status);
       }else{
         heading.textContent=rowLabel(row);
-        const target=toolTarget(sourceRow);
+        const target=row.backgroundTask?backgroundTarget(row):toolTarget(sourceRow);
         // 目标由 CSS 按剩余宽度截断（手机上也保持一行），悬停可看完整说明。
         if(target){const span=document.createElement('span');span.className='tool-target';span.textContent=target;span.title=target;heading.append(' ',span);}
       }
@@ -866,7 +873,7 @@ class ChatTimeline {
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
-    let staticCompaction=false;
+    let staticCompaction=false,hasResult=false;
     const paint=()=>{
       const detail=this.details.get(row.key),rawText=row.backgroundTask?(row.backgroundTaskSummary||row.text):(detail?.text??row.text),currentShell=shellResult(sourceRow,rawText),text=currentShell?shellDisplay(currentShell):rawText;
       body.replaceChildren();
@@ -919,11 +926,16 @@ class ChatTimeline {
         }else if(subagent){
           const rest=subagentSummary(row,text,detail?detail.next===null:!row.truncated);
           restPreview.textContent=rest;restPreview.hidden=!rest;collapsed.hidden=!rest;
-          if(node.open){const full=subagentMarkdown(text);this.renderText(body,full,[...this.files.values()],()=>full);}
+          if(node.open){
+            // 后台子 Agent 的正文只放结果，任务说明另行折叠。
+            const full=subagentMarkdown(backgroundAgentRow(row)?subagentRestAfterPrompt(row,text):text);
+            hasResult=!!full;
+            if(full)this.renderText(body,full,[...this.files.values()],()=>full);
+          }
         }else if(slashCommand(row)){
           body.append(slashCommandNode(row.slashCommand));
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
-        if(activity)body.hidden=staticCompaction||!text;
+        if(activity)body.hidden=staticCompaction||!text||backgroundAgentRow(row)&&!hasResult;
         more.hidden=plainOutput||(detail?detail.next===null:!row.truncated);
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       }
@@ -949,8 +961,10 @@ class ChatTimeline {
       }catch(e){detailFailed=true;if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
-    more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,()=>{if(!detailFailed)return load();});if(collapsed)node.append(collapsed);node.append(body,more);paint();
-    if(row.backgroundTask&&row.backgroundTaskId)node.append(this.backgroundOutput(row.backgroundTaskId));
+    more.onclick=load;if(subagent)this.subagentLoaders.set(row.key,()=>{if(!detailFailed)return load();});if(collapsed)node.append(collapsed);
+    node.append(body,more);paint();
+    if(row.backgroundTaskId&&(row.backgroundTask||subagent))node.append(this.backgroundOutput(row,subagent?node:null));
+    if(backgroundAgentRow(row)&&row.subagentPrompt)node.append(this.subagentBrief(row));
     if(!notice&&(row.role==='user'||row.role==='assistant')){
       const actions=document.createElement('div');actions.className='message-actions';
       // 没有可复制正文的消息（整条只有 Git 回执、浏览器操作记录这类标记）不给复制按钮；
@@ -1031,7 +1045,7 @@ class ChatTimeline {
       };
       setOpen(!!open);measure();
       this.reasoningMeasures.set(body,measure);this.reasoningResize.observe(body);
-    }else if(collapsible){node.open=!!open;node.ontoggle=()=>{if(subagent)paint();if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
+    }else if(collapsible){node.open=!!open;node.ontoggle=()=>{if(subagent){paint();this.toggleBackgroundHost(row.backgroundTaskId,node);}if(node.open&&!planEntries&&(subagent||!this.details.has(row.key)))load();};}
     return node;
   }
   // 每轮「变更文件」汇总卡:按 turnId 聚合各行的 changes(同路径去重、
@@ -1131,14 +1145,18 @@ class ChatTimeline {
       this.subagentLoaders.get(row.key)?.();
     }
   }
-  subagentDetailsVisible(){return this.showProcess;}
+  subagentDetailsVisible(row){return this.showProcess||backgroundAgentRow(row);}
   // 后台任务的输出：展开才读取，任务进行中时跟随新输出，收起或任务结束后停止。
   // 状态按任务 ID 保存，行因状态变化重绘时沿用已读内容与展开状态。
-  backgroundOutput(task){
+  // 子 Agent 与后台 Skill 读到的是逐步执行过程。host 是子 Agent 卡片：它收起时面板
+  // 不可见，不读取；仍在运行的子 Agent 展开卡片即可看到过程，不必再点一次。
+  backgroundOutput(row,host=null){
+    const task=row.backgroundTaskId;
     let state=this.backgroundOutputs.get(task);
-    if(!state){state={task,text:'',next:-1,clipped:false,gone:false,loaded:false,error:'',open:false,loading:false,timer:0,view:null};this.backgroundOutputs.set(task,state);}
+    if(!state){state={task,text:'',next:-1,clipped:false,gone:false,loaded:false,error:'',open:!!host&&row.status==='inProgress',loading:false,timer:0,view:null,host:null};this.backgroundOutputs.set(task,state);}
+    state.host=host;
     const panel=document.createElement('details');panel.className='background-output';
-    const summary=document.createElement('summary');summary.textContent=timelineText('查看输出');
+    const summary=document.createElement('summary');summary.textContent=timelineText(host||row.kind==='backgroundTask'?'查看执行过程':'查看输出');
     const note=document.createElement('small');note.className='background-output-note';
     const body=document.createElement('pre');body.className='background-output-body';
     panel.append(summary,note,body);panel.open=state.open;
@@ -1146,12 +1164,32 @@ class ChatTimeline {
     panel.ontoggle=()=>{
       if(state.view?.panel!==panel)return;
       state.open=panel.open;
-      if(panel.open)this.followBackgroundOutput(state);else{clearTimeout(state.timer);state.timer=0;}
+      this.resumeBackgroundOutput(state);
     };
     this.paintBackgroundOutput(state);
     return panel;
   }
-  backgroundRunning(task){for(const {row} of this.rows.values())if(row.backgroundTaskId===task)return row.status==='inProgress';return false;}
+  // 交给子 Agent 的任务说明往往很长，收在最后，不挡住结果和执行过程。
+  subagentBrief(row){
+    const panel=document.createElement('details');panel.className='background-output subagent-brief';
+    const summary=document.createElement('summary');summary.textContent=timelineText('任务说明');
+    const body=document.createElement('div');body.className='message-body subagent-brief-body';
+    panel.append(summary,body);
+    let drawn=false;
+    panel.ontoggle=()=>{if(!panel.open||drawn)return;drawn=true;this.renderText(body,row.subagentPrompt,[...this.files.values()],()=>row.subagentPrompt);};
+    return panel;
+  }
+  toggleBackgroundHost(task,host){
+    const state=this.backgroundOutputs.get(task);
+    if(state?.host===host)this.resumeBackgroundOutput(state);
+  }
+  backgroundShown(state){return state.open&&(!state.host||!!state.host.open);}
+  resumeBackgroundOutput(state){
+    if(this.backgroundShown(state))this.followBackgroundOutput(state);
+    else{clearTimeout(state.timer);state.timer=0;}
+  }
+  // 「结果待确认」只表示许久没有新记录，任务可能还在跑，照样跟随。
+  backgroundRunning(task){for(const {row} of this.rows.values())if(row.backgroundTaskId===task)return /^(inProgress|outcome_unknown)$/.test(row.status);return false;}
   async followBackgroundOutput(state){
     if(state.loading||this.abort.signal.aborted)return;
     clearTimeout(state.timer);state.timer=0;state.loading=true;this.paintBackgroundOutput(state);
@@ -1161,14 +1199,15 @@ class ChatTimeline {
       do{
         result=await this.read('task-output',{task:state.task,after:state.next});
         if(this.abort.signal.aborted)return;
-        if(result.gone){state.gone=true;break;}
+        // 刚启动的子 Agent 可能还没写下第一条记录，不能当成已清理。
+        if(result.gone){state.gone=!(state.host&&this.backgroundRunning(state.task));state.loaded=true;break;}
         const text=String(result.text??''),offset=Number(result.offset);
         // 首次读取或文件被改写（起点对不上）时整体替换，否则接在已读内容后面。
         if(state.next<0||offset!==state.next){state.text=text;state.clipped=!!result.clipped;}else state.text+=text;
         if(state.text.length>BACKGROUND_OUTPUT_LIMIT){state.text=state.text.slice(-BACKGROUND_OUTPUT_LIMIT);state.clipped=true;}
         state.next=Number(result.next)||0;state.loaded=true;state.error='';
         this.paintBackgroundOutput(state);
-      }while(result.more&&state.open&&!this.abort.signal.aborted);
+      }while(result.more&&this.backgroundShown(state)&&!this.abort.signal.aborted);
     }catch(error){
       if(this.abort.signal.aborted)return;
       state.error=timelineText(error?.message||'读取输出失败');
@@ -1176,7 +1215,7 @@ class ChatTimeline {
       retry=!(error?.status>=400&&error?.status<500);
     }finally{state.loading=false;}
     this.paintBackgroundOutput(state);
-    if(retry&&state.open&&!state.gone&&!this.abort.signal.aborted&&this.backgroundRunning(state.task))
+    if(retry&&this.backgroundShown(state)&&!state.gone&&!this.abort.signal.aborted&&this.backgroundRunning(state.task))
       state.timer=setTimeout(()=>{state.timer=0;this.followBackgroundOutput(state);},state.error?5000:2000);
   }
   paintBackgroundOutput(state){

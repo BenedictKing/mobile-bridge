@@ -2,11 +2,15 @@
 
 ### Added
 
+- **gateway / web**：可以查看 Claude 后台子 Agent 的执行过程，类似在 Claude CLI 里选中一个后台 Agent。此前子 Agent 转入后台后只剩一张卡片，看不到它在做什么。现在展开运行中的卡片，就会显示它的回复、工具调用和每个工具的前几行输出，并跟随更新；收起后停止读取，任务说明折叠在最后。后台 Skill 的卡片也有同样的入口。网关增量读取会话目录下的子 Agent 转录（`internal/claude/agent_log.go`），沿用 `GET /api/sessions/{id}/task-output`，文件路径不下发。
+
 - **gateway / web**：Claude 的后台任务卡片可以展开查看命令输出。此前「后台任务 · 进行中」只显示一句状态说明，要知道 `make check` 跑到哪一步只能回电脑看。Claude Code 把后台 Bash 命令的输出写进 `<临时目录>/claude-<uid>/<项目>/<会话>/tasks/<任务>.output`，启动结果里写明了这个路径。现在读取会话记录时按任务 ID 记下路径（只留在网关内存里，时间线和会话视图都只带 `backgroundTaskId`），新增只读接口 `GET /api/sessions/{id}/task-output?task=<任务ID>&after=<字节偏移>`（`internal/claude/task_output.go`）：只接受该会话记录里出现过的任务，路径须符合上述目录结构、是普通文件且不是符号链接；首次读取末尾 64 KB 并从整行开始，之后按偏移增量读取，写到一半的字符和转义序列留到下一次，ANSI 颜色转义去掉，文件被改写时从末尾重读，已被清理时如实提示。卡片下新增「查看输出」折叠区：展开才读取，任务进行中每 2 秒跟随新输出，停在底部时自动滚动，结束后补读一次即停止；页面最多保留最近 256 KB。读取不启动 Agent；远端主机与其他 Agent 暂不提供。
 
 - **gateway / agents**：数据目录新增 `acp-versions.json`，为 Claude、DeepSeek、ZCode 的托管 npm 包装层指定版本：`latest` 每次启动自动升级，具体版本号固定（必要时降级），`manual` 不自动更新。此前包装层装上后就不再更新，只能手动删目录重装。检查或安装失败时保留旧版本，模型对话框显示包装层版本与失败原因，打开该 Agent 的聊天时提示一次。
 
 ### Changed / Fixed
+
+- **gateway / web**：Claude 后台任务的状态不再判错。异步子 Agent 刚启动就显示“已完成”，因为网关把启动回执当成了结果；任务在回合进行中结束时，通知不会写成用户记录，卡片便一直停在“进行中”；命令因超时或插话自动转入后台时完全没有识别；反过来，命令输出里恰好含有回执文字时，会多出一张假的“后台任务”卡片。现在按结构化结果识别启动，读取通知的全部送达形式，`TaskStop` 和被唤醒的子 Agent 也会更新原卡片（`internal/claude/background.go`）。网关自己发起的聊天同样适用，回合运行期间也会更新。后台命令卡片的标题附上命令说明，同时跑几个任务时能分清。
 
 - **gateway / agents**：包装层升级时漏装平台二进制包，不再被当成升级成功。Claude 的原生程序（约 340MB）是按平台拆分的 npm 可选依赖，下载失败时 npm 不报错、退出码仍为 0；网关只检查启动入口，于是删掉能用的旧版本，换上残缺的新版本，所有 Claude 聊天报 “Claude native binary not found”，而且版本号已一致，重启也不会重装。现在安装后按锁文件核对本机平台的二进制包（`internal/acpagents/platform.go`），缺包算安装失败并保留旧版本；启动时发现已有安装缺包，版本相同也会重装，`manual` 只重装原版本；安装命令加 `--include=optional`，不受用户 npm 配置里 `omit=optional` 的影响。
 

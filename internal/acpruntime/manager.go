@@ -156,6 +156,8 @@ type Session struct {
 	nativePending  []nativePendingPrompt
 	nativeDeferred *acpview.NativeSnapshot
 	nativeSyncMu   sync.Mutex
+	// backgroundSynced paces transcript reads during a running prompt.
+	backgroundSynced time.Time
 }
 
 // MaxAutoContinue bounds consecutive automatic "继续" sends without an
@@ -166,6 +168,10 @@ const MaxAutoContinue = 5
 // enough to survive a switch cascade, small enough to stop a loop where every
 // account is already exhausted.
 const MaxSwitchResume = 3
+
+// nativeBackgroundInterval paces transcript reads made during a running prompt
+// only to follow background work.
+const nativeBackgroundInterval = 3 * time.Second
 
 // nativeStoreLagGrace bounds how long a settled ACP tip may hold off a store
 // copy that still reports the same prompt running before the store wins.
@@ -3095,7 +3101,7 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 		return nil
 	}
 	s.mu.Lock()
-	paused := s.closed || s.promptRunning
+	paused := s.closed || s.promptRunning && !s.backgroundSyncDue()
 	s.mu.Unlock()
 	if paused {
 		return nil
@@ -3115,14 +3121,19 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 	if snapshot != nil {
 		s.nativeDeferred = snapshot
 	}
+	// Background work outlives its turn, so its state follows the transcript
+	// even where the ACP-built conversation stays authoritative.
+	changed := s.View.SyncBackground(snapshot)
 	if s.promptRunning || s.nativeDeferred == nil {
+		if changed {
+			s.signalViewLocked()
+		}
 		s.mu.Unlock()
 		return nil
 	}
 	snapshot = s.nativeDeferred
 	wasActive := s.View.Status == "active"
 	taskAhead := s.kimiTaskAhead(snapshot)
-	changed := false
 	if title := strings.TrimSpace(snapshot.Title); title != "" && s.View.Title != title {
 		s.View.Title = title
 		if s.Title == "" {
@@ -3156,6 +3167,17 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 		go hook(s)
 	}
 	return nil
+}
+
+// backgroundSyncDue lets the poller read the transcript during a running
+// prompt while background work shown in the view has no outcome yet. Folding a
+// long transcript is not cheap, so it runs at a slower pace. Caller holds s.mu.
+func (s *Session) backgroundSyncDue() bool {
+	if time.Since(s.backgroundSynced) < nativeBackgroundInterval || !s.View.BackgroundOpen() {
+		return false
+	}
+	s.backgroundSynced = time.Now()
+	return true
 }
 
 func (s *Session) syncRetry() {

@@ -49,7 +49,7 @@ func outputInt(t *testing.T, result *jsoncompat.Object, key string) int64 {
 func TestBackgroundOutputPathRequiresClaudeTaskLayout(t *testing.T) {
 	valid := "/private/tmp/claude-501/-Users-me-project/0f1e/tasks/b6k5oyxcl.output"
 	launch := "Command running in background with ID: b6k5oyxcl. Output is being written to: " + valid + ". You will be notified when it completes."
-	if got := backgroundOutputPath(launch, "b6k5oyxcl"); got != valid {
+	if got := backgroundOutputPath(nil, launch, "b6k5oyxcl"); got != valid {
 		t.Fatalf("valid launch path=%q", got)
 	}
 	for name, path := range map[string]string{
@@ -67,7 +67,7 @@ func TestBackgroundOutputPathRequiresClaudeTaskLayout(t *testing.T) {
 	if taskOutputPathValid("/tmp/claude-501/p/s/tasks/a b.output", "a b") {
 		t.Error("task id with a space accepted")
 	}
-	if backgroundOutputPath("Command running in background with ID: b6k5oyxcl", "b6k5oyxcl") != "" {
+	if backgroundOutputPath(nil, "Command running in background with ID: b6k5oyxcl", "b6k5oyxcl") != "" {
 		t.Error("launch without an output file must not record one")
 	}
 }

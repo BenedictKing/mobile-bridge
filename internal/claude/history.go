@@ -28,9 +28,9 @@ type historyReader struct {
 	signatures map[string][2]int64
 	pending    map[string]bool
 	forks      map[string]forkedSkillWatches
-	// outputs maps session → background task → the output file its launch
-	// result named. Kept here so clients ask by task id, never by path.
-	outputs  map[string]map[string]string
+	// outputs maps session → background task → the file its progress is read
+	// from. Kept here so clients ask by task id, never by path.
+	outputs  map[string]map[string]taskSource
 	mediaDir string
 }
 
@@ -49,7 +49,7 @@ func TranscriptReader(root string, mediaDirs ...string) func(string) (*acpview.N
 func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 	reader := &historyReader{index: &transcriptIndex{root: root},
 		signatures: map[string][2]int64{}, pending: map[string]bool{}, forks: map[string]forkedSkillWatches{},
-		outputs: map[string]map[string]string{}}
+		outputs: map[string]map[string]taskSource{}}
 	if len(mediaDirs) > 0 {
 		reader.mediaDir = mediaDirs[0]
 	}
@@ -61,17 +61,21 @@ func (r *historyReader) Load(sessionID string) (*acpview.NativeSnapshot, error) 
 	return r.load(sessionID)
 }
 
-// TaskOutput reads one chunk of a background command's output for a session
-// this reader has projected (see readTaskOutput for after). The file comes
-// from the session's own transcript, never from the caller.
+// TaskOutput reads one chunk of a background task's progress for a session
+// this reader has projected: a command's output, or a sub-agent's steps (see
+// readTaskOutput for after). The file comes from the session's own
+// transcript, never from the caller.
 func (r *historyReader) TaskOutput(sessionID, taskID string, after int64) (*jsoncompat.Object, error) {
 	r.mu.Lock()
-	path := r.outputs[sessionID][taskID]
+	source := r.outputs[sessionID][taskID]
 	r.mu.Unlock()
-	if path == "" {
+	if source.path == "" {
 		return nil, ErrTaskOutputUnknown
 	}
-	return readTaskOutput(path, taskID, after)
+	if source.agent {
+		return readAgentLog(source, taskID, after)
+	}
+	return readTaskOutput(source.path, taskID, after)
 }
 
 // Reset clears the per-session signature cache so the next Load re-reads the
@@ -108,14 +112,14 @@ func (r *historyReader) load(sessionID string) (*acpview.NativeSnapshot, error) 
 		}
 	}
 	watches = make(forkedSkillWatches)
-	outputs := map[string]string{}
+	outputs := map[string]taskSource{}
 	snapshot, _, err := projectHistory(path, stale, r.mediaDir, watches, outputs)
 	if err != nil || snapshot == nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	r.signatures[sessionID] = signature
-	r.pending[sessionID] = snapshot.LastTurnInProgress() || backgroundHistoryPending(snapshot)
+	r.pending[sessionID] = snapshot.LastTurnInProgress()
 	r.forks[sessionID] = watches
 	r.outputs[sessionID] = outputs
 	r.mu.Unlock()
@@ -196,9 +200,9 @@ func readHistory(path string, stale bool, mediaDir string) (*acpview.NativeSnaps
 	return projectHistory(path, stale, mediaDir, nil, nil)
 }
 
-// projectHistory folds one transcript. outputs, when non-nil, collects each
-// background task's output file by task id.
-func projectHistory(path string, stale bool, mediaDir string, watches forkedSkillWatches, outputs map[string]string) (*acpview.NativeSnapshot, string, error) {
+// projectHistory folds one transcript. outputs, when non-nil, collects where
+// each background task's progress is read from, by task id.
+func projectHistory(path string, stale bool, mediaDir string, watches forkedSkillWatches, outputs map[string]taskSource) (*acpview.NativeSnapshot, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, "", nil
@@ -206,7 +210,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 	defer file.Close()
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	builder := acpview.NewNativeBuilder(sessionID)
-	backgroundTasks := map[string]string{}
+	background := newBackgroundTasks(builder, path)
 	forks := map[string]forkedSkill{}
 	cwd := ""
 	compactSummary, compactSource := "", ""
@@ -242,13 +246,22 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		if kind == "system" && event.MustGet("subtype") == "local_command" && builder.HasTurns() {
 			if skill, ok := parseForkedSkill(event); ok && forks[skill.ID].ID == "" {
 				builder.BeginBackgroundTask(skill.rowID(), "@"+skill.Name)
+				builder.BackgroundTaskSource(skill.rowID(), skill.ID)
+				if outputs != nil {
+					outputs[skill.ID] = taskSource{path: agentTranscriptPath(path, skill.ID), agent: true}
+				}
 				builder.End("end_turn")
 				forks[skill.ID] = skill
 			}
 			continue
 		}
 		if kind == "queue-operation" && event.MustGet("operation") == "enqueue" {
-			settleForkedSkill(builder, acpview.Text(event.MustGet("content")), forks)
+			// A notification taken in by the running turn is never written as a
+			// user record, so its enqueueing is the one reliable trace.
+			text := acpview.Text(event.MustGet("content"))
+			if !settleForkedSkill(builder, text, forks) {
+				background.notify(text, false)
+			}
 			continue
 		}
 		if kind == "attachment" {
@@ -256,6 +269,8 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			// queued_command attachment, never as a user record.
 			if text := steeredPrompt(event); text != "" {
 				builder.SteerUser(text)
+			} else if text := queuedNotification(event); text != "" {
+				background.notify(text, true)
 			}
 			continue
 		}
@@ -311,10 +326,8 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 				originKind, _ = origin.MustGet("kind").(string)
 			}
 			if originKind == "task-notification" {
-				if settleForkedSkill(builder, acpview.Text(content), forks) {
-					continue
-				}
-				if applyBackgroundTaskNotification(builder, content, backgroundTasks) {
+				text := acpview.Text(content)
+				if settleForkedSkill(builder, text, forks) || background.notify(text, true) || applyTaskNotification(builder, text) {
 					continue
 				}
 			}
@@ -327,7 +340,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			if !command {
 				flushCompaction()
 			}
-			titleText = applyClaudeUser(builder, content, backgroundTasks, outputs)
+			titleText = applyClaudeUser(builder, event, content, background)
 			if command {
 				flushCompaction()
 			}
@@ -353,10 +366,13 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			}
 		}
 	}
-	if stale {
-		for _, toolID := range backgroundTasks {
-			builder.BackgroundTask(toolID, "outcome_unknown", "后台任务长时间没有新记录，结果待确认；未自动重试。")
-		}
+	modified := time.Time{}
+	if info, err := file.Stat(); err == nil {
+		modified = info.ModTime()
+	}
+	background.finish(stale, modified, watches)
+	if outputs != nil {
+		background.sources(outputs)
 	}
 	snapshot := builder.Snapshot(stale)
 	if snapshot != nil && contextUsed >= 0 {
@@ -364,22 +380,6 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		snapshot.Usage = acpview.NativeUsage(contextUsed, 0)
 	}
 	return snapshot, cwd, nil
-}
-
-func backgroundHistoryPending(snapshot *acpview.NativeSnapshot) bool {
-	for _, turn := range snapshot.Turns {
-		messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
-		if messages == nil {
-			continue
-		}
-		for _, value := range messages.Items {
-			message, _ := value.(*jsoncompat.Object)
-			if message != nil && message.MustGet("kind") == "toolCall" && message.MustGet("backgroundTask") == true && message.MustGet("status") == "inProgress" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // steeredUserRecord recognises a person's message the agent took mid-turn:
@@ -428,7 +428,16 @@ func steeredPrompt(event *jsoncompat.Object) string {
 	return acpview.Text(attachment.MustGet("prompt"))
 }
 
-func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTasks, outputs map[string]string) string {
+// queuedNotification returns a task notification the running turn took in.
+func queuedNotification(event *jsoncompat.Object) string {
+	attachment, _ := event.MustGet("attachment").(*jsoncompat.Object)
+	if attachment == nil || attachment.MustGet("type") != "queued_command" || attachment.MustGet("commandMode") != "task-notification" {
+		return ""
+	}
+	return acpview.Text(attachment.MustGet("prompt"))
+}
+
+func applyClaudeUser(builder *acpview.NativeBuilder, event *jsoncompat.Object, content any, background *backgroundTasks) string {
 	if text, ok := content.(string); ok {
 		// String content gets the same display cleanup as block content
 		// (reminders, paste wrappers); acpview.Text applies it to both shapes.
@@ -438,31 +447,18 @@ func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTask
 	if blocks == nil {
 		return ""
 	}
-	hasToolResult := false
+	results := []*jsoncompat.Object{}
 	for _, item := range blocks.Items {
-		block, _ := item.(*jsoncompat.Object)
-		if block == nil || block.MustGet("type") != "tool_result" {
-			continue
-		}
-		hasToolResult = true
-		id, _ := block.MustGet("tool_use_id").(string)
-		failed, _ := block.MustGet("is_error").(bool)
-		result := block.MustGet("content")
-		if taskID := backgroundTaskID(result); taskID != "" && id != "" {
-			backgroundTasks[taskID] = id
-			builder.ToolResult(id, result, failed)
-			builder.BackgroundTask(id, "in_progress", "命令已转入后台，Claude 将在完成后继续。")
-			if output := backgroundOutputPath(result, taskID); output != "" {
-				builder.BackgroundTaskSource(id, taskID)
-				if outputs != nil {
-					outputs[taskID] = output
-				}
-			}
-		} else {
-			builder.ToolResult(id, result, failed)
+		if block, _ := item.(*jsoncompat.Object); block != nil && block.MustGet("type") == "tool_result" {
+			results = append(results, block)
 		}
 	}
-	if hasToolResult {
+	for _, block := range results {
+		id, _ := block.MustGet("tool_use_id").(string)
+		failed, _ := block.MustGet("is_error").(bool)
+		background.toolResult(event, id, block.MustGet("content"), failed, len(results) == 1)
+	}
+	if len(results) > 0 {
 		return ""
 	}
 	text := acpview.Text(blocks)
@@ -476,65 +472,6 @@ func applyClaudeUser(builder *acpview.NativeBuilder, content any, backgroundTask
 		}
 	}
 	return foldUserText(builder, text, attachments...)
-}
-
-var backgroundTaskIDPattern = regexp.MustCompile(`(?m)^Command running in background with ID: ([^\s.]+)`)
-var backgroundExitCodePattern = regexp.MustCompile(`\bexit code (-?[0-9]+)\b`)
-
-func backgroundTaskID(content any) string {
-	match := backgroundTaskIDPattern.FindStringSubmatch(acpview.Text(content))
-	if len(match) < 2 {
-		return ""
-	}
-	return match[1]
-}
-
-func applyBackgroundTaskNotification(builder *acpview.NativeBuilder, content any, backgroundTasks map[string]string) bool {
-	text := acpview.Text(content)
-	if !strings.Contains(text, "<task-notification>") {
-		return false
-	}
-	taskID := notificationTag(text, "task-id")
-	toolUseID := notificationTag(text, "tool-use-id")
-	if toolUseID == "" {
-		toolUseID = backgroundTasks[taskID]
-	}
-	if toolUseID == "" {
-		return false
-	}
-	delete(backgroundTasks, taskID)
-	status := "outcome_unknown"
-	summary := notificationTag(text, "summary")
-	switch notificationTag(text, "status") {
-	case "completed":
-		status = "completed"
-		if match := backgroundExitCodePattern.FindStringSubmatch(summary); len(match) == 2 && match[1] != "0" {
-			status = "failed"
-		}
-	case "failed":
-		status = "failed"
-	}
-	if summary == "" {
-		summary = "后台任务已结束，等待 Claude 继续处理。"
-	} else {
-		summary = "后台任务结果：" + summary
-	}
-	builder.BackgroundTask(toolUseID, status, summary)
-	return true
-}
-
-func notificationTag(text, name string) string {
-	open, close := "<"+name+">", "</"+name+">"
-	start := strings.Index(text, open)
-	if start < 0 {
-		return ""
-	}
-	start += len(open)
-	end := strings.Index(text[start:], close)
-	if end < 0 {
-		return ""
-	}
-	return strings.TrimSpace(text[start : start+end])
 }
 
 // foldUserText handles one user-side text. Claude Code echoes a user

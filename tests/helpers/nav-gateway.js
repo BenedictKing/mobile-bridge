@@ -6,7 +6,8 @@
 // 用于带 truncated 预览的行。
 const HOUR=3600e3;
 
-function createGateway({rows,details}={}){
+// taskOutput 按请求地址返回后台任务的一段输出。
+function createGateway({rows,details,taskOutput}={}){
   const now=Date.now(),iso=offset=>new Date(now-offset).toISOString();
   const projects=[
     {key:'local|web',name:'web',cwd:'/projects/web',host:'local'},
@@ -99,6 +100,7 @@ function createGateway({rows,details}={}){
       const [,id,action]=match;
       if(action==='timeline')return json(page(id));
       if(action==='changes')return json({epoch:'nav',sequence:1,rows:[],hasMore:false,before:null,files:[],meta:meta(id)});
+      if(action==='task-output')return taskOutput?json(taskOutput(url)):json({error:'找不到这个后台任务的输出'},404);
       if(action==='detail'){
         const key=(url?.searchParams.get('key')||'').split('.').pop(),row=(rows||[]).find(item=>item.key===key);
         return json({offset:0,next:null,version:row?.version||'0',text:details?.[key]??row?.text??'',files:[]});

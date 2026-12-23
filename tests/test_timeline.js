@@ -730,6 +730,55 @@ test('background task output reports cleaned files and refused reads without ret
   timeline.dispose();
 });
 
+test('background agent keeps its card, stays visible and follows its steps while the card is open',async()=>{
+  const reads=[];let respond=()=>{throw Error('unexpected read');};
+  const{timeline}=setup({request:async target=>{reads.push(target);return respond(target);}});
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  const row={key:'bg-agent',role:'activity',kind:'subagent',title:'整理材料',subagentDescription:'整理材料',subagentPrompt:'整理第一项',text:'整理第一项',status:'inProgress',backgroundTaskId:'a1'};
+  timeline.rows.set(row.key,{row,sequence:1});
+  const node=timeline.renderRow(row,false);
+  assert.deepEqual(node.children[0].children.map(child=>child.textContent),['子 Agent · 整理材料','进行中']);
+  timeline.showProcess=false;
+  assert.equal(timeline.rowVisible(row),true,'running background work is never hidden');
+  assert.equal(timeline.rowVisible({...row,backgroundTaskId:undefined}),false);
+  const panel=node.children.find(child=>child.className==='background-output'),state=timeline.backgroundOutputs.get('a1');
+  assert.equal(panel.children[0].textContent,'查看执行过程');
+  panel.ontoggle();await settle();
+  assert.equal(reads.length,0,'a collapsed card reads nothing');
+  // 刚启动时还没有记录：继续等，不提示已清理。
+  respond=()=>({task:'a1',gone:true});
+  node.open=true;node.ontoggle();await settle();
+  assert.equal(panel.children[1].textContent,'暂无输出');
+  assert.ok(state.timer);
+  respond=()=>({task:'a1',text:'▸ 列出目录\n',offset:0,next:9,size:9,more:false,clipped:false});
+  await timeline.followBackgroundOutput(state);
+  assert.equal(panel.children[2].textContent,'▸ 列出目录\n');
+  assert.ok(state.timer,'a running agent keeps following');
+  node.open=false;node.ontoggle();
+  assert.equal(state.timer,0,'collapsing the card stops reading');
+  timeline.dispose();
+});
+
+test('a finished background agent does not open its steps by itself',()=>{
+  const{timeline}=setup();
+  const row={key:'bg-done',role:'activity',kind:'subagent',title:'整理材料',subagentPrompt:'整理第一项',text:'整理第一项\n三份材料已完成',status:'completed',backgroundTaskId:'a2'};
+  timeline.rows.set(row.key,{row,sequence:1});
+  const node=timeline.renderRow(row,false);
+  assert.equal(node.children.find(child=>child.className==='background-output').open,false);
+  assert.equal(node.children.find(child=>child.className==='subagent-collapsed').children[0].textContent,'三份材料已完成');
+  assert.equal(timeline.renderRow({...row,key:'bg-unknown',status:'outcome_unknown'},false).children[0].children[1].textContent,'结果待确认');
+  timeline.dispose();
+});
+
+test('background command card names its command',()=>{
+  const{timeline}=setup();
+  const row={key:'bg-cmd',role:'activity',kind:'toolCall',toolKind:'execute',title:'运行门禁',text:'make check',status:'inProgress',backgroundTask:true,backgroundTaskSummary:'命令已转入后台，Claude 将在完成后继续。'};
+  const heading=timeline.renderRow(row,false).children[0];
+  assert.equal(heading.children.find(child=>child.className==='tool-target').textContent,'运行门禁');
+  assert.ok(!timeline.renderRow({...row,key:'old',title:'后台任务'},false).children[0].children.some(child=>child.className==='tool-target'));
+  timeline.dispose();
+});
+
 test('notification-like user text stays a normal prompt',()=>{
   const{timeline}=setup();
   for(const text of ['请解释 <notification>标签','<notification>a</notification> 之后还有正文']){

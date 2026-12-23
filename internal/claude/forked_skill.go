@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -31,8 +30,7 @@ func parseForkedSkill(event *jsoncompat.Object) (forkedSkill, bool) {
 	if marker == "" || json.Unmarshal([]byte(marker), &skill) != nil || !forkedSkillID.MatchString(skill.ID) || strings.TrimSpace(skill.Name) == "" {
 		return skill, false
 	}
-	stamp, _ := event.MustGet("timestamp").(string)
-	skill.launchedAt, _ = time.Parse(time.RFC3339Nano, stamp)
+	skill.launchedAt = eventTime(event)
 	return skill, true
 }
 
@@ -65,16 +63,27 @@ func settleForkedSkill(builder *acpview.NativeBuilder, text string, forks map[st
 	return true
 }
 
+// forkedSkillWatch tells when a background task's file calls for a new fold.
 type forkedSkillWatch struct {
 	modified time.Time
 	size     int64
 	deadline time.Time
+	// quiet, when set, is how long the file may stay silent before the task's
+	// state is in doubt. Until then new writes only prove it is alive, and
+	// refolding the whole transcript for each of them would be waste.
+	quiet time.Duration
 }
 
 type forkedSkillWatches map[string]forkedSkillWatch
 
 func (w forkedSkillWatches) changed() bool {
 	for path, watch := range w {
+		if watch.quiet > 0 {
+			if now := time.Now(); now.Before(watch.deadline) || now.Before(forkedSkillStat(path).modified.Add(watch.quiet)) {
+				continue
+			}
+			return true
+		}
 		if !watch.deadline.IsZero() && !time.Now().Before(watch.deadline) {
 			return true
 		}
@@ -94,7 +103,7 @@ func forkedSkillStat(path string) forkedSkillWatch {
 }
 
 func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, watches forkedSkillWatches) {
-	path := filepath.Join(strings.TrimSuffix(mainPath, ".jsonl"), "subagents", "agent-"+s.ID+".jsonl")
+	path := agentTranscriptPath(mainPath, s.ID)
 	watch := forkedSkillStat(path)
 	last := s.launchedAt
 	if watch.modified.After(last) {

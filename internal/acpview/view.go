@@ -782,7 +782,7 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 	case "tool_call_update":
 		callID, _ := update.MustGet("toolCallId").(string)
 		message := v.toolIndex[callID]
-		if message == nil {
+		if message == nil || backgroundUpdate(message, callID, update) {
 			return
 		}
 		if status := getDefault(update, "status", nil); jsoncompat.Truthy(status) {

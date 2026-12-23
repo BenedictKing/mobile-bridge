@@ -178,7 +178,6 @@ func (b *NativeBuilder) BackgroundTask(id, status, summary string) {
 	update := jsoncompat.NewObject()
 	update.Set("sessionUpdate", "tool_call_update")
 	update.Set("toolCallId", id)
-	update.Set("title", "后台任务")
 	update.Set("status", status)
 	update.Set("backgroundTask", true)
 	update.Set("backgroundTaskSummary", summary)
@@ -186,11 +185,36 @@ func (b *NativeBuilder) BackgroundTask(id, status, summary string) {
 	b.view.OnUpdate(update)
 }
 
-// BackgroundTaskSource names the agent's own id for a background task row so
-// a client can ask the gateway for its output; where the output lives stays
-// server-side.
+// BackgroundAgent reports a sub-agent that runs beside the turn. Its row keeps
+// the sub-agent's card; output, when known, is what the agent answered.
+func (b *NativeBuilder) BackgroundAgent(id, status, output string) {
+	if id == "" {
+		return
+	}
+	update := jsoncompat.NewObject()
+	update.Set("sessionUpdate", "tool_call_update")
+	update.Set("toolCallId", id)
+	update.Set("status", status)
+	if output != "" {
+		content := jsoncompat.NewObject()
+		content.Set("type", "text")
+		content.Set("text", output)
+		update.Set("content", &jsoncompat.Array{Items: []any{content}})
+	}
+	b.view.OnUpdate(update)
+}
+
+// BackgroundTaskSource marks a row as background work, so a later read can
+// update it in place (see View.SyncBackground). taskID, when its progress is
+// readable, is the agent's own id a client asks the gateway with; where the
+// progress lives stays server-side.
 func (b *NativeBuilder) BackgroundTaskSource(id, taskID string) {
-	if message := b.view.toolIndex[id]; message != nil && taskID != "" {
+	message := b.view.toolIndex[id]
+	if message == nil {
+		return
+	}
+	message.Set(backgroundKey, id)
+	if taskID != "" {
 		message.Set("backgroundTaskId", taskID)
 	}
 }

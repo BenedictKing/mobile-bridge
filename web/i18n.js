@@ -1702,6 +1702,8 @@ const en={
   "命令输出": "Command output",
   "后台任务": "Background task",
   "查看输出": "View output",
+  "查看执行过程": "View progress",
+  "任务说明": "Task brief",
   "正在读取输出…": "Loading output…",
   "暂无输出": "No output yet",
   "只显示最近的输出": "Showing the most recent output only",

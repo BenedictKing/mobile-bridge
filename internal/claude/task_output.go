@@ -32,18 +32,22 @@ var (
 // ErrTaskOutputUnknown means the session has no readable output for the task.
 var ErrTaskOutputUnknown = errors.New("找不到这个后台任务的输出")
 
-// backgroundOutputPath extracts the output file a background launch result
-// names, or "" when it is missing or does not have Claude's task layout.
-func backgroundOutputPath(content any, taskID string) string {
-	match := backgroundOutputPattern.FindStringSubmatch(acpview.Text(content))
-	if len(match) < 2 {
-		return ""
+// backgroundOutputPath returns the output file a background launch names, or
+// "" when it is missing or does not have Claude's task layout. The structured
+// result carries it since 2.1.3xx; before that only the receipt text does,
+// possibly after what the command had already printed.
+func backgroundOutputPath(response *jsoncompat.Object, content any, taskID string) string {
+	if response != nil {
+		if path, _ := response.MustGet("backgroundOutputPath").(string); taskOutputPathValid(path, taskID) {
+			return path
+		}
 	}
-	path := strings.TrimRight(match[1], ".")
-	if !taskOutputPathValid(path, taskID) {
-		return ""
+	for _, match := range backgroundOutputPattern.FindAllStringSubmatch(acpview.Text(content), -1) {
+		if path := strings.TrimRight(match[1], "."); taskOutputPathValid(path, taskID) {
+			return path
+		}
 	}
-	return path
+	return ""
 }
 
 // taskOutputPathValid accepts only <claude root>/<project>/<session>/tasks/<task>.output.

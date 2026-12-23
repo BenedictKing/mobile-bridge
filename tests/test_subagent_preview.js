@@ -82,3 +82,43 @@ for(const layout of ['desktop','compact']){
     }finally{await context.close();}
   });
 }
+
+for(const layout of ['desktop','compact']){
+  test(`${layout} · 运行中的后台子 Agent 展开即显示执行过程并跟随更新`,{skip},async()=>{
+    const steps=Array.from({length:40},(_,index)=>`\n22:0${index%10}:00 ▸ 第 ${index+1} 步：渲染说明书并检查成品页\n  $ cd /tmp/work && pdftoppm -r 45 -png -f ${index} -l ${index} manual.pdf /tmp/check/page-with-a-very-long-name\n  └ 完成\n`);
+    let sent=0;const reads=[];
+    const taskOutput=url=>{
+      reads.push(url.searchParams.get('task'));
+      const text=sent===0?steps.slice(0,39).join(''):sent===1?steps[39]:'',offset=sent;sent=Math.min(sent+1,2);
+      return {task:'a1',text,offset,next:sent,size:2,more:false,clipped:false};
+    };
+    const background=[rows[0],{...agent('bg',1,'inProgress',prompt),title:'整理第一项材料',subagentDescription:'整理第一项材料',backgroundTaskId:'a1'},
+      {key:'cmd',order:2,version:'1',role:'activity',kind:'toolCall',toolKind:'execute',title:'在测试机上跑完整门禁并汇总失败用例',text:'make check',status:'inProgress',backgroundTask:true,backgroundTaskId:'b1',backgroundTaskSummary:'命令已转入后台，Claude 将在完成后继续。'}];
+    const {page,context,errors}=await openApp(browser,{layout,hash:'#chat-web~local',gateway:createGateway({rows:background,taskOutput})});
+    try{
+      const card=page.locator(row('bg')),output=card.locator('.background-output-body');
+      await card.waitFor();await settle(page);
+      assert.equal(await card.locator('.subagent-status').innerText(),'进行中');
+      assert.equal(reads.length,0,'收起时不读取执行过程');
+      await card.locator(':scope>summary').click();
+      await page.waitForFunction(()=>document.querySelector('[data-key="bg"] .background-output-body').textContent.includes('第 40 步'),null,{timeout:8000});
+      const info=await output.evaluate(node=>{
+        const box=node.getBoundingClientRect(),brief=node.closest('.activity').querySelector('.subagent-brief');
+        return {atEnd:node.scrollHeight-node.scrollTop-node.clientHeight<24,scrolls:node.scrollHeight>node.clientHeight,height:box.height,
+          sideways:node.scrollWidth-node.clientWidth,visible:box.bottom<=innerHeight&&box.bottom>0,briefBelow:box.bottom<=brief.getBoundingClientRect().top+1&&!brief.open,page:document.documentElement.scrollWidth-innerWidth};
+      });
+      assert.ok(info.scrolls&&info.height<=await page.evaluate(()=>innerHeight*.61),`过程区限高滚动：${JSON.stringify(info)}`);
+      assert.ok(info.atEnd,'跟随到最新一步');
+      assert.ok(info.sideways<=1&&info.page<=0,`长命令换行，不撑宽页面：${JSON.stringify(info)}`);
+      assert.ok(info.visible&&info.briefBelow,'最新进展留在屏幕内，任务说明折叠在后面');
+      if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/agent-${layout}.png`});
+      await card.locator('.subagent-brief>summary').click();
+      await page.waitForFunction(text=>document.querySelector('.subagent-brief-body').textContent===text,prompt);
+      await card.locator(':scope>summary').click();
+      const count=reads.length;
+      await page.waitForTimeout(2300);
+      assert.equal(reads.length,count,'收起后停止读取');
+      assert.deepEqual(errors,[],'页面脚本报错');
+    }finally{await context.close();}
+  });
+}
