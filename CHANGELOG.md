@@ -8,6 +8,8 @@
 
 ### Changed / Fixed
 
+- **gateway / agents**：包装层升级时漏装平台二进制包，不再被当成升级成功。Claude 的原生程序（约 340MB）是按平台拆分的 npm 可选依赖，下载失败时 npm 不报错、退出码仍为 0；网关只检查启动入口，于是删掉能用的旧版本，换上残缺的新版本，所有 Claude 聊天报 “Claude native binary not found”，而且版本号已一致，重启也不会重装。现在安装后按锁文件核对本机平台的二进制包（`internal/acpagents/platform.go`），缺包算安装失败并保留旧版本；启动时发现已有安装缺包，版本相同也会重装，`manual` 只重装原版本；安装命令加 `--include=optional`，不受用户 npm 配置里 `omit=optional` 的影响。
+
 - **gateway / deploy**：默认数据目录从项目内的 `.local/` 改为用户主目录的 `~/.mobile-bridge/`（Windows 为 `%USERPROFILE%\.mobile-bridge\`），账号、发送记录、附件等不再与代码和验证产物混在一起。以默认目录启动（`make start` / `make serve` / `start.cmd`）且新目录还没有 `config.json` 时，网关把旧 `.local/` 中自己的数据迁移过去（`internal/datadir`）：约 50 项网关文件逐项改名移动，`config.json` 最后移动，中途失败重跑会接着搬；附件元数据里的绝对路径随之改写（`uploads.Rebase`），Codex CLI 常驻运行时的 socket 链接一起搬，新网关继续连同一个进程。验证截图、测试日志、旧版遗留留在 `.local/`，由用户确认后删除。旧目录仍被运行中的网关占用时拒绝迁移并退出，不会另起一份新配置；显式指定 `--data-dir` / `GATEWAY_DATA_DIR`（隔离验证、NAS）时不迁移，目标位于旧目录内时也不迁移。launchd 模板与 Agent Host socket 改用新目录，`scripts/tunnel-watchdog.sh` 改读数据目录（迁移前继续读旧目录）。
 
 - **gateway / windows**：`stop.cmd` 重新可用。11 月清理桌面壳协议时删掉了网关的 `stop` 子命令，`stop.cmd` 调用后只会报“未知子命令”。现在 `codex-mobile-gateway stop [--data-dir DIR]` 校验控制记录后写入 `gateway.stop`，等网关优雅退出再返回；控制记录残留但进程已退出时提示未在运行，全程不发信号，不会误杀复用了旧 PID 的进程。默认目录尚未迁移时回退到启动目录下的 `.local`，升级前也能停掉旧版网关。launchd 托管的网关设了 KeepAlive，仍用 `make stop`。

@@ -11,7 +11,9 @@ import (
 // fakeNpm puts an `npm` on PATH that records each run and, unless fail is
 // set, lays out node_modules/.bin/<binary> and the package manifest with the
 // requested version under the --prefix it was given. `npm view` answers with
-// the content of <bin>/latest (0.2.0 unless a test rewrites it).
+// the content of <bin>/latest (0.2.0 unless a test rewrites it). The package
+// has a native binary package for this machine; with <bin>/drops-native present
+// the install leaves it out and still exits 0, as npm does on a failed download.
 func fakeNpm(t *testing.T, binary string, fail bool) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -35,6 +37,11 @@ name="${last%@*}"; version="${last##*@}"
 printf '{"version":"%s"}' "$version" > "$prefix/node_modules/$name/package.json"
 printf '#!/bin/sh\necho ok\n' > "$prefix/node_modules/.bin/` + binary + `"
 /bin/chmod 755 "$prefix/node_modules/.bin/` + binary + `"
+printf '{"packages":{"node_modules/%s":{"optionalDependencies":{"fake-native":"1.0.0"}},"node_modules/fake-native":{"optional":true,"os":["` +
+		npmOS(runtime.GOOS) + `"],"cpu":["` + npmCPU(runtime.GOARCH) + `"]}}}' "$name" > "$prefix/package-lock.json"
+[ -f "` + bin + `/drops-native" ] && exit 0
+/bin/mkdir -p "$prefix/node_modules/fake-native"
+echo '{}' > "$prefix/node_modules/fake-native/package.json"
 `
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -211,5 +218,91 @@ func TestManagedSyncManualAndConfigError(t *testing.T) {
 	status := wrapper.Sync()
 	if status.State != "failed" || status.Installed != "0.2.0" || !strings.Contains(status.Message, "配置坏了") || npmRuns(t, log) != runs {
 		t.Fatalf("配置错误应提示且不升级：%+v", status)
+	}
+}
+
+func setDropsNative(t *testing.T, log string, drops bool) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(log), "drops-native")
+	if !drops {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestManagedSyncRejectsInstallWithoutNativeBinary npm 静默跳过平台二进制包时算安装失败，
+// 旧版本原样保留，下次启动再升级。
+func TestManagedSyncRejectsInstallWithoutNativeBinary(t *testing.T) {
+	log := fakeNpm(t, "claude-agent-acp", false)
+	_, wrapper := wrapperArgv(emptyEnv, t.TempDir(), "", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
+	wrapper.Sync()
+	setLatest(t, log, "0.3.0")
+	setDropsNative(t, log, true)
+	status := wrapper.Sync()
+	if status.State != "failed" || status.Installed != "0.2.0" || status.Target != "0.3.0" ||
+		!strings.Contains(status.Message, "升级到 0.3.0 失败，继续使用 0.2.0") || !strings.Contains(status.Message, "fake-native") {
+		t.Fatalf("残缺的新版本不得替换旧版本：%+v", status)
+	}
+	if missing := missingPlatformPackage(wrapper.dir()); missing != "" {
+		t.Fatalf("旧安装应保持完整，缺少 %s", missing)
+	}
+	setDropsNative(t, log, false)
+	if status := wrapper.Sync(); status.State != "ready" || status.Installed != "0.3.0" {
+		t.Fatalf("下次启动应升级成功：%+v", status)
+	}
+	if !strings.Contains(npmLog(t, log), "--include=optional") {
+		t.Fatalf("安装应覆盖用户的 omit=optional：%s", npmLog(t, log))
+	}
+}
+
+// TestManagedEnsureRejectsInstallWithoutNativeBinary 首次安装就残缺时不落地，启动时报出缺的包。
+func TestManagedEnsureRejectsInstallWithoutNativeBinary(t *testing.T) {
+	log := fakeNpm(t, "claude-agent-acp", false)
+	setDropsNative(t, log, true)
+	_, wrapper := wrapperArgv(emptyEnv, t.TempDir(), "", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
+	if err := wrapper.Ensure(); err == nil || !strings.Contains(err.Error(), "fake-native") || wrapper.installed() {
+		t.Fatalf("残缺安装应报错且不落地：%v", err)
+	}
+	setDropsNative(t, log, false)
+	if err := wrapper.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestManagedSyncRepairsIncompleteInstall 已有安装缺平台二进制包时，版本相同也重装；
+// manual 只补齐当前版本，不升级。
+func TestManagedSyncRepairsIncompleteInstall(t *testing.T) {
+	for _, spec := range []string{"latest", "0.2.0", ManualVersionSpec} {
+		t.Run(spec, func(t *testing.T) {
+			log := fakeNpm(t, "claude-agent-acp", false)
+			_, wrapper := wrapperArgv(emptyEnv, t.TempDir(), "", "claude-agent-acp", "@agentclientprotocol/claude-agent-acp")
+			wrapper.Sync()
+			wrapper.SetSpec(spec)
+			if spec == ManualVersionSpec {
+				setLatest(t, log, "0.3.0")
+			}
+			if err := os.RemoveAll(filepath.Join(wrapper.dir(), "node_modules", "fake-native")); err != nil {
+				t.Fatal(err)
+			}
+			setDropsNative(t, log, true)
+			status := wrapper.Sync()
+			if status.State != "failed" || status.Installed != "0.2.0" ||
+				!strings.Contains(status.Message, "重装 0.2.0 失败，当前安装的 0.2.0 不完整（缺少 fake-native）") {
+				t.Fatalf("补不齐时应如实报告：%+v", status)
+			}
+			setDropsNative(t, log, false)
+			status = wrapper.Sync()
+			if status.State != "ready" || status.Installed != "0.2.0" || status.Message != "已重装 0.2.0，补齐缺少的 fake-native" {
+				t.Fatalf("应重装同一版本：%+v", status)
+			}
+			if missing := missingPlatformPackage(wrapper.dir()); missing != "" {
+				t.Fatalf("重装后仍缺少 %s", missing)
+			}
+		})
 	}
 }

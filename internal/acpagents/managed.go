@@ -206,8 +206,10 @@ func (w *ManagedWrapper) Ensure() error {
 
 // Sync brings the install in line with the configured spec: manual only
 // installs a missing wrapper, an exact version is installed when it differs
-// (downgrades included), a dist-tag is resolved through `npm view` first. A
-// failed check or install keeps the previous install usable and says so.
+// (downgrades included), a dist-tag is resolved through `npm view` first. An
+// install that lacks its native binary package is reinstalled even when the
+// version already matches; manual keeps its version then. A failed check or
+// install keeps the previous install and says so.
 func (w *ManagedWrapper) Sync() WrapperStatus {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -216,15 +218,25 @@ func (w *ManagedWrapper) Sync() WrapperStatus {
 	if !w.installed() {
 		installed = ""
 	}
+	missing, keeping := "", ""
+	if installed != "" {
+		keeping = "继续使用 " + installed
+		if missing = missingPlatformPackage(w.dir()); missing != "" {
+			keeping = fmt.Sprintf("当前安装的 %s 不完整（缺少 %s），聊天可能无法连接", installed, missing)
+		}
+	}
 	if spec == ManualVersionSpec {
-		if installed != "" {
+		if installed != "" && missing == "" {
 			message := "手动管理，不自动更新"
 			if w.hasConfigError() {
-				message = "继续使用 " + installed
+				message = keeping
 			}
 			return w.setStatus("ready", installed, message)
 		}
 		spec = DefaultVersionSpec
+		if installed != "" {
+			spec = installed
+		}
 	}
 	w.setStatus("checking", "", "")
 	target := spec
@@ -233,24 +245,31 @@ func (w *ManagedWrapper) Sync() WrapperStatus {
 		if err != nil {
 			message := fmt.Sprintf("查询 %s@%s 失败：%v", w.npmPackage, spec, err)
 			if installed != "" {
-				message += "；继续使用 " + installed
+				message += "；" + keeping
 			}
 			return w.setStatus("failed", "", message)
 		}
 		target = resolved
 	}
-	if installed == target {
+	if installed == target && missing == "" {
 		return w.setStatus("ready", target, "")
 	}
 	if err := w.installLocked(target); err != nil {
 		message := err.Error()
 		if installed != "" {
-			message = fmt.Sprintf("升级到 %s 失败，继续使用 %s：%v", target, installed, err)
+			action := "升级到"
+			if installed == target {
+				action = "重装"
+			}
+			message = fmt.Sprintf("%s %s 失败，%s：%v", action, target, keeping, err)
 		}
 		return w.setStatus("failed", target, message)
 	}
 	if installed == "" {
 		return w.setStatus("ready", target, "已安装 "+target)
+	}
+	if installed == target {
+		return w.setStatus("ready", target, fmt.Sprintf("已重装 %s，补齐缺少的 %s", target, missing))
 	}
 	return w.setStatus("ready", target, fmt.Sprintf("已从 %s 切换到 %s", installed, target))
 }
@@ -296,10 +315,17 @@ func (w *ManagedWrapper) installLocked(spec string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, npm, "install", "--prefix", staging,
+	// --include=optional overrides an omit=optional in the user's npm config,
+	// which would leave out the native binary package.
+	output, err := exec.CommandContext(ctx, npm, "install", "--prefix", staging, "--include=optional",
 		"--no-audit", "--no-fund", "--loglevel=error", w.npmPackage+"@"+spec).CombinedOutput()
 	if err == nil && !installedAt(binPath(staging, w.binary)) {
 		err = errors.New("安装结果缺少可执行入口")
+	}
+	if err == nil {
+		if missing := missingPlatformPackage(staging); missing != "" {
+			err = fmt.Errorf("缺少本机平台的二进制包 %s，npm 没有报错，通常是下载中断", missing)
+		}
 	}
 	if err != nil {
 		_ = os.RemoveAll(staging)
