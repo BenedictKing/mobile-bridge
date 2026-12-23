@@ -1321,6 +1321,26 @@ test('Claude compaction summary folds behind a heading with its trigger',()=>{
   timeline.dispose();
 });
 
+test('short local command output shows in full without a fold triangle',()=>{
+  const{timeline}=setup();
+  // 活动行一律标 truncated；不足 180 字的预览已是全文，不该再给折叠三角和「展开完整内容」。
+  const node=timeline.renderRow({key:'model-output',role:'activity',kind:'localCommandOutput',status:'completed',truncated:true,
+    text:'Set model to `opus (claude-opus-5-5)`'},false);
+  assert.equal(node.tagName,'DIV');
+  assert.equal(node.attributes.open,'');
+  assert.equal(node.children[0].tagName,'SPAN');
+  assert.equal(node.children[0].textContent,'命令输出');
+  assert.equal(node.children[1].hidden,false);
+  assert.equal(node.children[1].textContent,'Set model to `opus (claude-opus-5-5)`');
+  assert.equal(node.children[2].hidden,true);
+  // 预览到了上限，可能还有后文：保留折叠，展开时读取全文。
+  const long=timeline.renderRow({key:'context-output',role:'activity',kind:'localCommandOutput',status:'completed',truncated:true,text:'x'.repeat(180)},false);
+  assert.equal(long.tagName,'DETAILS');
+  assert.equal(long.children[0].tagName,'SUMMARY');
+  assert.equal(long.children[2].hidden,false);
+  timeline.dispose();
+});
+
 test('truncated legacy compaction stays conservative then updates on full detail',async()=>{
   const{timeline}=setup();
   const full=JSON.stringify({type:'contextCompaction',id:'i'.repeat(200),completed:true,source:'automatic'});

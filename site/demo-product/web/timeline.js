@@ -150,6 +150,11 @@ const approvedReview=(row,text)=>{
 const compactionRow=row=>row.role==='activity'&&(row.kind==='contextCompaction'||row.title==='contextCompaction');
 // Claude 原生压缩把整段摘要放进正文：按普通活动行折叠，只露三行预览，点开再看全文。
 const compactionSummaryRow=row=>compactionRow(row)&&!!String(row.text||'').trim()&&!/^\s*[\[{]/.test(String(row.text||''));
+// /model、/compact 这类本地命令的输出多是一两行，折叠起来与展开没有差别，只多一个无用的三角：
+// 整段直接显示，不做折叠。活动行只带前 180 字预览（internal/timeline 的 activityPreview），
+// 不足 180 字就是全文；更长的输出仍按活动行折叠，展开时再读全文。
+const ACTIVITY_PREVIEW_CHARS=180;
+const plainCommandOutput=row=>row.role==='activity'&&row.kind==='localCommandOutput'&&[...String(row.text||'')].length<ACTIVITY_PREVIEW_CHARS;
 const compactionHeading=(status,source)=>timelineText('上下文压缩')+' · '+compactionStatusText(status)+(source==='manual'||source==='automatic'?' · '+timelineText(source==='manual'?'手动触发':'自动触发'):'');
 const webAddress=text=>{
   if(!/^https?:\/\/\S+$/i.test(text))return null;
@@ -805,10 +810,12 @@ class ChatTimeline {
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
           steered=steeredRow(row),maintenance=maintenanceRow(row),
           planEntries=activity&&row.kind==='plan'&&row.entries?.length?row.entries:null,
-          compaction=compactionRow(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&(!compaction||compactionSummaryRow(row))&&!row.backgroundTask&&(!(toolRow(row)||imageViewRow(row))||row.truncated||hasVisibleText(row.text)),
+          compaction=compactionRow(row),plainOutput=plainCommandOutput(row),collapsible=activity&&!reasoning&&!steered&&!maintenance&&!plainOutput&&(!compaction||compactionSummaryRow(row))&&!row.backgroundTask&&(!(toolRow(row)||imageViewRow(row))||row.truncated||hasVisibleText(row.text)),
           node=document.createElement(collapsible?'details':'div');
     node.className=activity?'activity timeline-row'+((steered||maintenance)?' status-event':''):'message timeline-row '+row.role;
     if(activity&&row.kind)node.dataset.kind=row.kind;
+    // 与思考摘要相同，用 open 属性让 div 退出收起态样式（三行截断），整段输出照常显示。
+    if(plainOutput)node.setAttribute('open','');
     // 全部完成的计划收起时只留标题（计划 · N/N ✓），进行中的仍列出条目看进度。
     if(planEntries&&planEntries.every(entry=>entry.status==='completed'))node.dataset.planDone='';
     if(row.backgroundTask)node.dataset.backgroundTask='';
@@ -917,7 +924,7 @@ class ChatTimeline {
           body.append(slashCommandNode(row.slashCommand));
         }else if(activity&&!reasoning)body.textContent=text;else this.renderText(body,reasoning?reasoningDisplayText(text):row.role==='error'?codexErrorText(text):text,[...this.files.values()],()=>this.fullText(row));
         if(activity)body.hidden=staticCompaction||!text;
-        more.hidden=detail?detail.next===null:!row.truncated;
+        more.hidden=plainOutput||(detail?detail.next===null:!row.truncated);
         more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       }
       if(reasoning)this.reasoningMeasures.get(body)?.();

@@ -283,6 +283,8 @@ main{background:var(--page);overflow:hidden}
 .activity:not([open])>.reasoning-body pre{overflow:visible;max-height:none;padding-top:13px;padding-bottom:0}
 .activity:not([open])>.reasoning-body .code-copy{display:none}
 .activity[data-command]>summary{overflow-wrap:anywhere}
+/* 短命令输出不折叠（timeline.js plainCommandOutput），标题沿用折叠标题的行高，与输出框留出同样的间距 */
+.activity[data-kind=localCommandOutput]>span:first-child{display:flex;align-items:center;min-height:32px}
 /* 层次：正文 > 进度说明（--muted）> 过程记录。工具、命令、文件改动与上下文压缩是过程记录，
    标题再小一号、再淡一档，让位于说明文字；展开或悬停时恢复正文色便于阅读。 */
 .activity:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction])>:is(summary,span:first-child){font-size:12px;font-weight:450;color:color-mix(in srgb,var(--muted) 75%,var(--page))}
