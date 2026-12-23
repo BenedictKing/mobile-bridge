@@ -102,7 +102,7 @@ func forkedSkillStat(path string) forkedSkillWatch {
 	return forkedSkillWatch{}
 }
 
-func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, watches forkedSkillWatches) {
+func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, watches forkedSkillWatches) acpview.BackgroundWork {
 	path := agentTranscriptPath(mainPath, s.ID)
 	watch := forkedSkillStat(path)
 	last := s.launchedAt
@@ -111,12 +111,14 @@ func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, wa
 	}
 	summary := "@" + s.Name
 	status := "in_progress"
+	work := acpview.BackgroundWork{StartedAt: s.launchedAt}
 	if !last.IsZero() {
 		deadline := last.Add(historyStaleAfter)
 		if time.Now().Before(deadline) {
 			watch.deadline = deadline
 		} else {
 			status = "outcome_unknown"
+			work.Until = s.launchedAt.Add(backgroundRunLimit)
 		}
 	}
 	if progress := forkedSkillProgress(path, watch.size); progress != "" {
@@ -124,6 +126,7 @@ func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, wa
 	}
 	watches[path] = watch
 	builder.BackgroundTask(s.rowID(), status, summary)
+	return work
 }
 
 // The newest readable assistant update or tool description is enough for the parent row.

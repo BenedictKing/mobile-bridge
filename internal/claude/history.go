@@ -359,10 +359,11 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		return nil, "", err
 	}
 	flushCompaction()
+	open := []acpview.BackgroundWork{}
 	if watches != nil {
 		for _, skill := range forks {
 			if !skill.settled {
-				skill.project(builder, path, watches)
+				open = append(open, skill.project(builder, path, watches))
 			}
 		}
 	}
@@ -370,11 +371,14 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 	if info, err := file.Stat(); err == nil {
 		modified = info.ModTime()
 	}
-	background.finish(stale, modified, watches)
+	open = append(open, background.finish(stale, modified, watches)...)
 	if outputs != nil {
 		background.sources(outputs)
 	}
 	snapshot := builder.Snapshot(stale)
+	if snapshot != nil {
+		snapshot.Background = open
+	}
 	if snapshot != nil && contextUsed >= 0 {
 		// The transcript has no window; the runtime borrows the last reported one.
 		snapshot.Usage = acpview.NativeUsage(contextUsed, 0)

@@ -4,9 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -157,6 +159,90 @@ func TestSweepIdlePreservesManagedBackgroundGoal(t *testing.T) {
 	}
 	if manager.Get("sess-goal") != session {
 		t.Fatal("background Goal session was evicted")
+	}
+}
+
+// Closing the process stops the background work it owns, so an unwatched
+// session stays open until that work has an outcome.
+func TestSweepIdleKeepsRunningBackgroundWork(t *testing.T) {
+	argv, _ := silentAgent(t)
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for name, test := range map[string]struct {
+		work     []acpview.BackgroundWork
+		readOnly bool
+		closed   int
+	}{
+		"running agent":              {work: []acpview.BackgroundWork{{StartedAt: ago(3 * time.Hour)}}},
+		"silent command":             {work: []acpview.BackgroundWork{{StartedAt: ago(time.Hour), Until: time.Now().Add(time.Hour)}}},
+		"silent beyond the limit":    {work: []acpview.BackgroundWork{{StartedAt: ago(3 * time.Hour), Until: ago(time.Hour)}}, closed: 1},
+		"started by another process": {work: []acpview.BackgroundWork{{StartedAt: ago(5 * time.Hour)}}, closed: 1},
+		"one of several still runs":  {work: []acpview.BackgroundWork{{StartedAt: ago(5 * time.Hour)}, {StartedAt: ago(time.Minute)}}},
+		"read-only history":          {work: []acpview.BackgroundWork{{StartedAt: ago(time.Minute)}}, readOnly: true, closed: 1},
+		"nothing in the background":  {closed: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager := NewCommand(argv)
+			defer manager.Close()
+			session, err := manager.Open("sess-bg", "/work", 3*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.mu.Lock()
+			session.openedAt, session.touched = ago(4*time.Hour), ago(10*time.Minute)
+			session.background, session.readOnly = test.work, test.readOnly
+			session.mu.Unlock()
+			if closed := manager.SweepIdle(5 * time.Minute); closed != test.closed {
+				t.Fatalf("closed=%d, want %d", closed, test.closed)
+			}
+		})
+	}
+}
+
+// The transcript decides: the hold starts with a launch and ends with its
+// outcome, without anyone reading the session.
+func TestBackgroundHoldFollowsTheTranscript(t *testing.T) {
+	argv, _ := silentAgent(t)
+	manager := NewCommand(argv)
+	defer manager.Close()
+	var mu sync.Mutex
+	next := &acpview.NativeSnapshot{Turns: []*jsoncompat.Object{nativeTurn("t1", "completed", "并行整理")}}
+	manager.NativeInterval = 5 * time.Millisecond
+	manager.Native = func(string) (*acpview.NativeSnapshot, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		snapshot := next
+		next = nil // an unchanged transcript reads as nil
+		return snapshot, nil
+	}
+	session, err := manager.Open("sess-bg", "/work", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		work := []acpview.BackgroundWork{}
+		if want {
+			work = append(work, acpview.BackgroundWork{StartedAt: time.Now()})
+		}
+		mu.Lock()
+		next = &acpview.NativeSnapshot{Background: work, Turns: []*jsoncompat.Object{nativeTurn("t1", "completed", "并行整理")}}
+		mu.Unlock()
+		deadline := time.Now().Add(3 * time.Second)
+		for session.holdsBackground() != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("hold=%v, want %v", !want, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(30 * time.Millisecond) // later nil reads keep the state
+		if session.holdsBackground() != want {
+			t.Fatal("an unchanged transcript changed the hold")
+		}
+		session.mu.Lock()
+		session.touched = time.Now().Add(-10 * time.Minute)
+		session.mu.Unlock()
+		if closed := manager.SweepIdle(5 * time.Minute); (closed == 0) != want {
+			t.Fatalf("closed=%d with hold=%v", closed, want)
+		}
 	}
 }
 

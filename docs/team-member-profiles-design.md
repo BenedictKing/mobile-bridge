@@ -59,7 +59,7 @@ type Team struct { …; LeadSessionID string }   // 唯一保留的长期会话�
    - 会话设置随工作线绑定和 journal 保存；旧记录缺少设置时仍可恢复既有绑定，但不参与跨 Run 续用。交接包与增量简报过滤同批无依赖任务的各项任务记录。
 2. **建会话**：`EnsureExecutionSession(team, threadKey, profile, cwd)`，键改为 `team:run:thread`；建好后按能力档 `UpdateSettings(model, effort)`，Codex 走 `Codex.UpdateSettings`。设置失败 → 派发失败并给出“模型不可用”原因，不静默降级。
 3. **会话失效**（被清理 / 进程退出且无法 load）：工作线换新会话 + 交接包，不再有“成员会话恢复”。
-4. **空闲回收**：沿用 `SweepIdle(5min)` 关进程（会话本身仍可 load）；Run 结束后的会话保留给续用，不删除。
+4. **空闲回收**：沿用 `SweepIdle(5min)` 关进程（会话本身仍可 load；Claude 会话有后台任务在跑时暂不关闭）；Run 结束后的会话保留给续用，不删除。
 5. **可见性**：团队工作线会话不进主聊天列表，只从团队的 Run / 任务卡“打开会话”进入。
 
 ## 5. 并发与资源上限

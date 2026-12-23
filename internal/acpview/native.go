@@ -2,6 +2,7 @@ package acpview
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
@@ -21,6 +22,17 @@ type NativeSnapshot struct {
 	// "size" when the store knows the model's window. nil leaves the gauge to
 	// live updates and the ledger.
 	Usage *jsoncompat.Object
+	// Background lists work that runs beside the turns and has no outcome
+	// yet. The agent's process owns it: closing the process cuts it off.
+	Background []BackgroundWork
+}
+
+// BackgroundWork is one piece of unfinished background work.
+type BackgroundWork struct {
+	StartedAt time.Time
+	// Until is when the work can no longer be running, even if nothing reports
+	// its end. Zero means it showed a recent sign of life.
+	Until time.Time
 }
 
 // nativeUsageSource tags a gauge value read from the agent's transcript so a

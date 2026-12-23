@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -269,6 +270,78 @@ func TestBackgroundCommandSettlesWithoutItsOwnTurn(t *testing.T) {
 			f := newBackgroundFixture(t)
 			wantRow(t, f.rows(test.events...)[0], record{"backgroundTask": true, "status": test.status})
 		})
+	}
+}
+
+func TestSnapshotListsUnfinishedBackgroundWork(t *testing.T) {
+	f := newBackgroundFixture(t)
+	read := func(records ...record) []acpview.BackgroundWork {
+		t.Helper()
+		f.write(f.path, records...)
+		f.reader.Reset("session-bg")
+		snapshot, err := f.reader.Load("session-bg")
+		if err != nil || snapshot == nil {
+			t.Fatalf("snapshot=%v err=%v", snapshot, err)
+		}
+		return snapshot.Background
+	}
+	launch := agentLaunch()
+	if open := read(launch...); len(open) != 1 || !open[0].Until.IsZero() || time.Since(open[0].StartedAt) > time.Minute {
+		t.Fatalf("running agent: %+v", open)
+	}
+	done := enqueued(notice("a1b2c3", "call-1", "completed", "finished", "好了"))
+	if open := read(append(launch, done)...); len(open) != 0 {
+		t.Fatalf("finished agent: %+v", open)
+	}
+	resumed := toolResult("call-2", "Resuming agent", record{"resumedAgentId": "a1b2c3"})
+	if open := read(append(launch, done, toolUse("call-2", "SendMessage", record{}), resumed)...); len(open) != 1 {
+		t.Fatalf("resumed agent: %+v", open)
+	}
+	launch[2]["timestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	f.write(f.path, launch...)
+	f.age(f.path, time.Hour)
+	f.reader.Reset("session-bg")
+	snapshot, err := f.reader.Load("session-bg")
+	if err != nil || len(snapshot.Background) != 1 || time.Until(snapshot.Background[0].Until).Round(time.Minute) != time.Hour {
+		t.Fatalf("silent agent: %+v err=%v", snapshot, err)
+	}
+	skill := record{"type": "system", "subtype": "local_command", "timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"content": `<forked-skill-launch>{"agentId":"s1","skillName":"check"}</forked-skill-launch>`}
+	if open := read(launch[0], skill); len(open) != 1 || !open[0].Until.IsZero() {
+		t.Fatalf("background skill: %+v", open)
+	}
+}
+
+// A Monitor wakes the model from inside the agent's process, so it counts as
+// open work until it ends, is stopped, or reaches its own time limit.
+func TestSnapshotListsArmedMonitors(t *testing.T) {
+	f := newBackgroundFixture(t)
+	arm := []record{{"type": "user", "cwd": "/work", "message": record{"role": "user", "content": "盯着日志"}}, toolUse("call-1", "Monitor", record{"command": "tail -f run.log"}),
+		toolResult("call-1", "Monitor started (task m1)", record{"taskId": "m1", "timeoutMs": 900000, "persistent": false})}
+	event := enqueued("<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event</summary>\n<event>50%</event>\n</task-notification>")
+	ended := enqueued(notice("m1", "call-1", "completed", "Monitor stream ended", ""))
+	stop := toolResult("call-2", "stopped", record{"task_id": "m1", "message": "Successfully stopped task: m1"})
+	for name, test := range map[string]struct {
+		records []record
+		open    int
+	}{
+		"armed":                {arm, 1},
+		"reported an event":    {append(arm[:3:3], event), 1},
+		"ended":                {append(arm[:3:3], ended), 0},
+		"ended before receipt": {[]record{arm[0], arm[1], ended, arm[2]}, 0},
+		"stopped by the model": {append(arm[:3:3], toolUse("call-2", "TaskStop", record{"task_id": "m1"}), stop), 0},
+	} {
+		f.write(f.path, test.records...)
+		f.reader.Reset("session-bg")
+		snapshot, err := f.reader.Load("session-bg")
+		if err != nil || snapshot == nil || len(snapshot.Background) != test.open {
+			t.Fatalf("%s: snapshot=%+v err=%v", name, snapshot, err)
+		}
+		for _, work := range snapshot.Background {
+			if work.Until.Sub(work.StartedAt) != 15*time.Minute {
+				t.Fatalf("%s: %+v", name, work)
+			}
+		}
 	}
 }
 

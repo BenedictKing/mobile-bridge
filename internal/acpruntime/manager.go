@@ -82,6 +82,11 @@ type Session struct {
 	// touched moves on gateway-side reads (HTTP/SSE polling); the idle
 	// sweeper evicts sessions nobody has read for a while.
 	touched time.Time
+	// openedAt is when this handle's process started; background holds the
+	// unfinished background work the last transcript read found. Together they
+	// tell what closing the process would cut off.
+	openedAt   time.Time
+	background []acpview.BackgroundWork
 	// activitySlice is the prompt wait slice (Python ACTIVITY_SLICE); the
 	// default matches, tests shrink it.
 	activitySlice        time.Duration
@@ -918,12 +923,13 @@ func (m *Manager) newView(id string, title, cwd any) *acpview.View {
 }
 
 func (m *Manager) openFresh(id, cwd string, timeout time.Duration) (*Session, error) {
+	openedAt := time.Now()
 	process, err := m.start()
 	if err != nil {
 		return nil, err
 	}
 	session := &Session{ID: id, Cwd: cwd, Process: process,
-		View: m.newView(id, nil, cwd), active: true, mediaDir: m.MediaDir, usage: m.Usage, kind: m.Kind, pending: map[string]*jsoncompat.Object{}, pendingIDs: map[string]any{}, pendingKinds: map[string]string{}, changed: make(chan struct{}), touched: time.Now(), lastActivity: time.Now()}
+		View: m.newView(id, nil, cwd), active: true, mediaDir: m.MediaDir, usage: m.Usage, kind: m.Kind, pending: map[string]*jsoncompat.Object{}, pendingIDs: map[string]any{}, pendingKinds: map[string]string{}, changed: make(chan struct{}), touched: time.Now(), lastActivity: time.Now(), openedAt: openedAt}
 	session.autoApprove = m.AutoApprove
 	session.autoContinue = m.AutoContinue
 	session.Commands = m.Commands
@@ -1141,13 +1147,14 @@ func (e *CreateNotSentError) Unwrap() error { return e.Err }
 // materializes on the first prompt, which is exactly why the creating
 // process must stay alive as the session handle.
 func (m *Manager) Create(id, cwd, title string, timeout time.Duration) (*Session, error) {
+	openedAt := time.Now()
 	process, err := m.start()
 	if err != nil {
 		return nil, err
 	}
 	createdAt := int64(m.now() * 1000)
 	session := &Session{ID: id, Cwd: cwd, Title: title, CreatedAtMs: createdAt, Process: process, creating: true,
-		View: m.newView(id, title, cwd), active: true, mediaDir: m.MediaDir, usage: m.Usage, kind: m.Kind, pending: map[string]*jsoncompat.Object{}, pendingIDs: map[string]any{}, pendingKinds: map[string]string{}, changed: make(chan struct{}), touched: time.Now(), lastActivity: time.Now()}
+		View: m.newView(id, title, cwd), active: true, mediaDir: m.MediaDir, usage: m.Usage, kind: m.Kind, pending: map[string]*jsoncompat.Object{}, pendingIDs: map[string]any{}, pendingKinds: map[string]string{}, changed: make(chan struct{}), touched: time.Now(), lastActivity: time.Now(), openedAt: openedAt}
 	session.interactionReady = true
 	session.autoApprove = m.AutoApprove
 	session.autoContinue = m.AutoContinue
@@ -2733,7 +2740,9 @@ func (m *Manager) Get(id string) *Session {
 // than idle (mirroring the Python maintain loop's 300s eviction). A session
 // with a turn in flight is never evicted: a main agent waiting on a long
 // child agent can stay silent for minutes while nobody watches, and a wedged
-// turn is already bounded by awaitPrompt's own idle timeout. Returns the
+// turn is already bounded by awaitPrompt's own idle timeout. Neither is one
+// whose process still runs background work: the agent stops that work when it
+// exits, and nobody has to watch a sub-agent for it to matter. Returns the
 // number of closed sessions.
 func (m *Manager) SweepIdle(idle time.Duration) int {
 	m.mu.Lock()
@@ -2747,7 +2756,9 @@ func (m *Manager) SweepIdle(idle time.Duration) int {
 		if m.KeepAlive != nil && m.KeepAlive(session.ID) {
 			continue
 		}
-		if session.IdleFor() < idle || session.PromptRunning() {
+		// The hold comes first: work that ends in between also counts as
+		// activity, so the idle check then spares the agent's follow-up turn.
+		if session.holdsBackground() || session.IdleFor() < idle || session.PromptRunning() {
 			continue
 		}
 		session.Close()
@@ -2759,6 +2770,26 @@ func (m *Manager) SweepIdle(idle time.Duration) int {
 		closed++
 	}
 	return closed
+}
+
+// holdsBackground reports whether closing this session's process would cut off
+// background work. Work started before the process belongs to an earlier one,
+// or to the desktop, and does not depend on it.
+func (s *Session) holdsBackground() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readOnly {
+		return false
+	}
+	for _, work := range s.background {
+		if work.StartedAt.Before(s.openedAt) {
+			continue
+		}
+		if work.Until.IsZero() || time.Now().Before(work.Until) {
+			return true
+		}
+	}
+	return false
 }
 
 // PromptRunning reports whether a turn is in flight.
@@ -3120,6 +3151,7 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 	}
 	if snapshot != nil {
 		s.nativeDeferred = snapshot
+		s.background = snapshot.Background
 	}
 	// Background work outlives its turn, so its state follows the transcript
 	// even where the ACP-built conversation stays authoritative.
