@@ -326,11 +326,14 @@ class PoolPanel {
     return box;
   }
   // 一条额度窗口：标题 + 读数 + 进度条 + 重置/到期说明；非辅助窗口用量 ≥85% 时用警示色突出。
-  quotaWindow(box,{label,value,pct=null,meta='',title='',hint='',high=false}){
+  // note 是跟在读数后面的说明；inline 用于没有进度条的行（套餐）：标题、读数、说明连着排在左侧。
+  quotaWindow(box,{label,value,pct=null,meta='',note='',title='',hint='',high=false,inline=false}){
     const t=BridgeI18n.t,line=this.node('div',undefined,'pool-window'+(high?' high':''));
-    const head=this.node('div',undefined,'pool-window-title'),name=this.node('span',label);
+    const head=this.node('div',undefined,'pool-window-title'+(inline?' inline':'')),name=this.node('span',label);
     if(hint)name.title=hint;
-    head.append(name,this.node('strong',value));line.append(head);
+    head.append(name,this.node('strong',value));
+    if(note)head.append(this.node('span',' · '+note,'pool-window-note'));
+    line.append(head);
     if(pct!=null){const progress=this.node('progress',undefined,'pool-meter');progress.max=100;progress.value=pct;progress.setAttribute('aria-label',t('已用额度'));line.append(progress);}
     if(meta)line.append(this.node('p',meta,'pool-window-meta'));
     if(title)line.title=title;
@@ -352,7 +355,7 @@ class PoolPanel {
     else if(membership&&membership.tier)box.append(this.node('p',membership.tier,'account-muted'));
     if(this.kind==='zcode'){
       const plan=this.planText(row);
-      if(plan)this.quotaWindow(box,{label:t('套餐'),value:plan,meta:this.planMeta(row.plan)});
+      if(plan)this.quotaWindow(box,{label:t('套餐'),value:plan,note:this.planMeta(row.plan),inline:true});
       if(quota.resetCredits)this.resetRows(box,row,quota.resetCredits);
     }
     const credits=quota.credits;

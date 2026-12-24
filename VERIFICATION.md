@@ -1,3 +1,13 @@
+## ZCode 账号卡片的套餐行并成一行（2026-12-24）
+
+- 改动：`web/pool.js` 的 `quotaWindow` 增加 `note`（跟在读数后面的说明）与 `inline`（标题、读数、说明连着排在左侧），套餐行改用它们；`web/presentation.css` 给这一行加了 `flex-wrap` 和较小的间距。计费周期与日期的文案没有变。
+- 页面用例：`tests/test_pool.js` 改为断言套餐行的结构（「套餐」、套餐名、说明三段依次排列，行内没有另起的说明），覆盖包月续费、包年到期、没有计费周期、读不到订阅四种情况。新增 `tests/test_pool_plan_line.js`（真实 Chrome）：1280px 与 390px、中文与英文各一档，断言套餐行只有一个行高、「套餐」从行首开始、套餐名与说明依次紧跟、不溢出卡片。
+- 实测（playwright-core + 本机 Chrome，假网关数据）：1280px 双栏、390px、360px 下中英文都是一行；320px 下中文仍是一行，英文因为更长，把「· Quarterly · Renews …」整段折到第二行，不溢出。深色主题下说明是弱化色。检查了桌面、手机、320px 英文和深色主题的截图。
+- HTTP 对拍 27 条，只有首页静态基线变化（`presentation.css` 换了缓存标签），已重录。展示站镜像已重建。
+- `make check-web` 通过（类型检查、前端 827 项、展示站校验）。
+- `make check` 第一次没有通过：`go test ./...` 阶段 `internal/httpd` 的 `TestMigrateTargetSettings` 读到 `order = set_model=m2,set_thought=high`，少了末尾的 `prompt`。这条用例在响应返回后立刻读假 Agent 的日志，`prompt` 由假 Agent 稍后才写入，全量并行时偶尔晚一步；单独重跑 30 次全过，本次没有改 Go 代码。整套重跑通过（build、vet、test、`-race`，各 47 个包）。这条用例的竞态没有修。
+- 需要重启网关加载。**没有**在 Safari 内核里验证（本机只能驱动 Chrome）。折行后的英文第二行以「· 」开头，只出现在 320px 宽度以下的英文界面。
+
 ## Claude 实时压缩完成后显示状态（2026-12-24）
 
 - 原因核对：截图里的「Compact conversation · 进行中」是 `claude-agent-acp` 0.119.2 的合成工具调用（客户端没有声明 ACP 压缩能力时走这条通道），网关此前按普通工具行显示：收到 `completed` 后只剩英文标题，失败原因只在折叠正文里，中途停止后一直停在「进行中」。同一次压缩重新打开后走历史投影，显示的却是「上下文压缩 · 已完成 · 手动触发」。
