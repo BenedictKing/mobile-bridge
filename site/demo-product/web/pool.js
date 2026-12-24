@@ -117,7 +117,7 @@ class PoolPanel {
   planText(row){return [row.plan?.version,row.quota?.levelName||row.levelName].filter(Boolean).join(' ');}
   planMeta(plan){
     const t=BridgeI18n.t,cycle=String(plan?.billingCycle||'');
-    const label=/year/i.test(cycle)?t('包年'):/quarter/i.test(cycle)?t('包季'):/month/i.test(cycle)?t('包月'):'';
+    const label=/year|^annual/i.test(cycle)?t('包年'):/quarter/i.test(cycle)?t('包季'):/month/i.test(cycle)?t('包月'):'';
     const date=plan?.renewDate?t('{date} 自动续费').replace('{date}',plan.renewDate):plan?.expireDate?t('{date} 到期').replace('{date}',plan.expireDate):'';
     return [label,date].filter(Boolean).join(' · ');
   }

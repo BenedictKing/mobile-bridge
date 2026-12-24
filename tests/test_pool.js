@@ -629,6 +629,9 @@ test('a ZCode card shows the plan generation, level and subscription date',()=>{
   for(const text of ['套餐','V2 Pro','包月 · 2027-01-24 自动续费'])assert.ok(texts().includes(text),text+' in '+JSON.stringify(texts()));
   ({texts}=zcodeCards(zcodeAccount({levelName:'Lite',plan:{version:'V1',billingCycle:'',renewDate:'',expireDate:'2027-02-01'}},{levelName:'Lite',weekly:null})));
   assert.ok(texts().includes('V1 Lite'));assert.ok(texts().includes('2027-02-01 到期'));
+  // 官方对包年返回 ANNUALLY，不是 YEARLY。
+  ({texts}=zcodeCards(zcodeAccount({levelName:'Lite',plan:{version:'V1',billingCycle:'annually',renewDate:'',expireDate:'2027-03-28'}},{levelName:'Lite',weekly:null})));
+  assert.ok(texts().includes('包年 · 2027-03-28 到期'),JSON.stringify(texts()));
   // 版本或订阅读不到时只显示能确定的部分。
   ({texts}=zcodeCards(zcodeAccount({plan:undefined,levelName:'Start Plan'},{levelName:'Start Plan'})));
   assert.ok(texts().includes('Start Plan'));
