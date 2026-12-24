@@ -477,7 +477,8 @@ main{background:var(--page);overflow:hidden}
 .picker{padding:24px;border-color:var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow-3);background:var(--page)}
 .picker::backdrop{background:var(--backdrop)}
 .picker[open]{display:flex;flex-direction:column;overflow:hidden}
-.picker .picker-body{overflow:auto;min-height:0;-webkit-overflow-scrolling:touch}
+/* 滚动区向右伸进弹窗的内边距，滚动条落在留白里，不盖住内容，也不改变内容宽度。 */
+.picker .picker-body{--scroll-gutter:18px;overflow:auto;min-height:0;margin-right:calc(-1*var(--scroll-gutter));padding-right:var(--scroll-gutter);-webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:var(--control) transparent}
 .picker-head{gap:12px;margin-bottom:16px}
 .picker h2{font-size:20px;line-height:28px;letter-spacing:-.02em}
 .picker .picker-head .icon-button{min-width:40px;min-height:40px}
@@ -629,6 +630,7 @@ main{background:var(--page);overflow:hidden}
   .picker h2{font-size:20px}
   .picker .picker-head .icon-button{min-width:44px;min-height:44px}
   .picker select,.picker input:not([type=checkbox]):not([type=range]){min-height:44px;font-size:16px}
+  .picker .picker-body{--scroll-gutter:12px}
   .picker .primary{min-height:44px}
   .picker-actions button{min-height:44px}
   .appearance-grid{grid-template-columns:1fr}
