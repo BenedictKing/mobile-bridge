@@ -12,7 +12,7 @@ func TestTerminalWaitingReadsOnlyLiveTerminalClients(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	waiting := terminalWaiting(filepath.Join(config, "projects"), func(pid int) bool { return pid != 9 })
+	waiting := TerminalWaiting(filepath.Join(config, "projects"), func(pid int) bool { return pid != 9 })
 	cases := []struct {
 		name, body string
 		want       bool
