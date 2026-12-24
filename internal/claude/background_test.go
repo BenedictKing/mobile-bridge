@@ -373,7 +373,7 @@ func TestQuietMainTranscriptDoesNotDoubtAWorkingAgent(t *testing.T) {
 func TestAgentLogReadsStepsIncrementally(t *testing.T) {
 	f := newBackgroundFixture(t)
 	f.rows(agentLaunch()...)
-	missing, err := f.reader.TaskOutput("session-bg", "a1b2c3", -1)
+	missing, err := f.reader.TaskOutput("session-bg", "a1b2c3", "", -1)
 	if err != nil || outputField(t, missing, "gone") != true {
 		t.Fatalf("agent without a transcript yet: %v, %v", missing, err)
 	}
@@ -387,7 +387,7 @@ func TestAgentLogReadsStepsIncrementally(t *testing.T) {
 		toolResult("step-1", "\x1b[31m1\x1b[0m\n2\n3\n4\n5\n6\n7\n8", nil),
 	}
 	f.write(child, steps...)
-	first, err := f.reader.TaskOutput("session-bg", "a1b2c3", -1)
+	first, err := f.reader.TaskOutput("session-bg", "a1b2c3", "", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestAgentLogReadsStepsIncrementally(t *testing.T) {
 		if _, err := file.WriteString(part); err != nil {
 			t.Fatal(err)
 		}
-		chunk, err := f.reader.TaskOutput("session-bg", "a1b2c3", next)
+		chunk, err := f.reader.TaskOutput("session-bg", "a1b2c3", "", next)
 		if err != nil || outputInt(t, chunk, "offset") != next || outputField(t, chunk, "more") != false {
 			t.Fatalf("chunk=%v err=%v", chunk, err)
 		}
@@ -422,7 +422,7 @@ func TestAgentLogReadsStepsIncrementally(t *testing.T) {
 			t.Fatalf("part %d text=%q", index, got)
 		}
 	}
-	if _, err := f.reader.TaskOutput("other-session", "a1b2c3", -1); err == nil {
+	if _, err := f.reader.TaskOutput("other-session", "a1b2c3", "", -1); err == nil {
 		t.Fatal("agent log must stay scoped to its session")
 	}
 }

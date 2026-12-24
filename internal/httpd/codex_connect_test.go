@@ -511,7 +511,7 @@ func TestDesktopIPCQueuedAttachmentSteersThroughLoadedDaemon(t *testing.T) {
 		}
 	}
 	input, _ := f.steerInput.Load().(string)
-	if f.steers.Load() != 1 || f.sends.Load() != 0 || !strings.Contains(input, file+"/internal/original.txt") || b.IsCLI(id) {
+	if f.steers.Load() != 1 || f.sends.Load() != 0 || !strings.Contains(input, file+"/internal/original/note.txt") || b.IsCLI(id) {
 		t.Fatalf("incorrect native delivery: %s", input)
 	}
 }

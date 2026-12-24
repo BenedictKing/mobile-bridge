@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,22 +77,35 @@ func imageType(data []byte) string {
 	}
 }
 
-func suffix(name, mime string) string {
-	switch mime {
-	case "image/png":
-		return ".png"
-	case "image/jpeg":
-		return ".jpg"
-	case "image/gif":
-		return ".gif"
-	case "image/webp":
-		return ".webp"
+// imageSuffixes lists the extensions that already say what an image is; the
+// first one is added when a name says something else.
+var imageSuffixes = map[string][]string{
+	"image/png":  {".png"},
+	"image/jpeg": {".jpg", ".jpeg"},
+	"image/gif":  {".gif"},
+	"image/webp": {".webp"},
+}
+
+var reservedName = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)`)
+
+// diskName is the name an upload is stored under. Several agents are told
+// nothing but the path, so it keeps the name the person knows the file by; only
+// characters a file system or a quoted path cannot carry are replaced.
+func diskName(name, mime string) string {
+	clean := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	clean = strings.TrimRight(strings.TrimSpace(clean), " .")
+	if clean == "" || reservedName.MatchString(clean) {
+		clean = "_" + clean
 	}
-	ext := strings.ToLower(filepath.Ext(name))
-	if regexp.MustCompile(`^\.[a-z0-9]{1,16}$`).MatchString(ext) {
-		return ext
+	if suffixes := imageSuffixes[mime]; len(suffixes) > 0 && !slices.Contains(suffixes, strings.ToLower(filepath.Ext(clean))) {
+		clean += suffixes[0]
 	}
-	return ".bin"
+	return clean
 }
 
 func (m *Manager) folder(thread, id string) string { return filepath.Join(m.Root, thread, id) }
@@ -115,8 +130,8 @@ func (m *Manager) Put(thread, id, name string, data []byte) (*jsoncompat.Object,
 		return public(existing), nil
 	}
 	dir := m.folder(thread, id)
-	internal := filepath.Join(dir, "internal")
-	path := filepath.Join(internal, "original"+suffix(name, imageType(data)))
+	// A directory of its own keeps the name clear of the thumbnail beside it.
+	path := filepath.Join(dir, "internal", "original", diskName(name, imageType(data)))
 	if err := atomicfile.WriteWithParents(path, data); err != nil {
 		return nil, err
 	}
@@ -233,6 +248,74 @@ func (m *Manager) Get(thread, id string) (*jsoncompat.Object, error) {
 		return nil, errors.New("附件已不可用，请重新上传")
 	}
 	return row, nil
+}
+
+// Available returns the public rows of the given uploads that can still be
+// sent, in the order asked for.
+func (m *Manager) Available(thread string, ids []string) []*jsoncompat.Object {
+	rows := []*jsoncompat.Object{}
+	for _, id := range ids {
+		if row, err := m.Get(thread, id); err == nil {
+			rows = append(rows, public(row))
+		}
+	}
+	return rows
+}
+
+// Adopt copies uploads of one chat into another that takes over its unsent
+// draft, under the same ids. The copies start a new retention period; the
+// originals stay until theirs ends. Uploads that are gone are left out, and
+// repeating the call returns the copies already made.
+func (m *Manager) Adopt(from, to string, ids []string) ([]*jsoncompat.Object, error) {
+	if !safeThread.MatchString(from) || !safeThread.MatchString(to) || from == to {
+		return nil, errors.New("会话标识无效")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := []*jsoncompat.Object{}
+	for _, id := range ids {
+		if row, err := m.Get(to, id); err == nil {
+			rows = append(rows, public(row))
+			continue
+		}
+		row, err := m.Get(from, id)
+		if err != nil {
+			continue
+		}
+		source, target := m.folder(from, id), m.folder(to, id)
+		stored, _ := row.MustGet("localPath").(string)
+		rel, err := filepath.Rel(source, stored)
+		if err != nil {
+			return nil, err
+		}
+		if err := copyTree(source, target); err != nil {
+			return nil, err
+		}
+		row.Set("localPath", filepath.Join(target, rel))
+		row.Set("createdAt", time.Now().Unix())
+		if err := m.writeMeta(to, id, row); err != nil {
+			return nil, err
+		}
+		rows = append(rows, public(row))
+	}
+	return rows, nil
+}
+
+func copyTree(source, target string) error {
+	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return atomicfile.WriteWithParents(filepath.Join(target, rel), data)
+	})
 }
 
 func (m *Manager) Artifact(thread, digest string) (*jsoncompat.Object, error) {

@@ -269,7 +269,7 @@ func TestAnnotateAttachmentsUploadLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = upload
-	localPath := filepath.Join(dir, "uploads", "thread-1", id, "internal", "original.png")
+	localPath := filepath.Join(dir, "uploads", "thread-1", id, "internal", "original", "photo.png")
 
 	agentPath := filepath.Join(dir, "shot.png")
 	if err := os.WriteFile(agentPath, png, 0o600); err != nil {
@@ -327,7 +327,7 @@ func TestAnnotateFileAttachmentsUseUploadName(t *testing.T) {
 	if _, err := server.Uploads.Put("thread-1", id, "组织OS.md", []byte("# title\n")); err != nil {
 		t.Fatal(err)
 	}
-	localPath := filepath.Join(dir, "uploads", "thread-1", id, "internal", "original.md")
+	localPath := filepath.Join(dir, "uploads", "thread-1", id, "internal", "original", "组织OS.md")
 	row := func(path string) *jsoncompat.Object {
 		attachment := jsoncompat.NewObject()
 		attachment.Set("type", "file")
@@ -403,7 +403,7 @@ func TestAnnotateInlineUploadImageUsesUploadByEnvelopeSource(t *testing.T) {
 	attachment.Set("type", "image")
 	attachment.Set("name", "original.png")
 	attachment.Set("path", filepath.Join(dir, "media", "persisted.png"))
-	attachment.Set("sourcePath", filepath.Join(dir, "uploads", "thread-1", id, "internal", "original.png"))
+	attachment.Set("sourcePath", filepath.Join(dir, "uploads", "thread-1", id, "internal", "original", "截屏.png"))
 	message := jsoncompat.NewObject()
 	message.Set("role", "user")
 	message.Set("attachments", &jsoncompat.Array{Items: []any{attachment}})

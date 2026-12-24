@@ -33,7 +33,7 @@ func TestRebaseReanchorsMovedAttachments(t *testing.T) {
 		t.Fatalf("rebase: %d %v", count, err)
 	}
 	for id, want := range map[string]string{
-		file:   filepath.Join(newDir, "uploads", "thread-1", file, "internal", "original.png"),
+		file:   filepath.Join(newDir, "uploads", "thread-1", file, "internal", "original", "photo.png"),
 		folder: filepath.Join(newDir, "uploads", "thread-1", folder, "internal", "src"),
 	} {
 		row, err := moved.Get("thread-1", id)

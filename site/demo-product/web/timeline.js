@@ -136,7 +136,9 @@ const subagentRow=row=>row.role==='activity'&&row.kind==='subagent';
 const imageViewRow=row=>row.role==='activity'&&/^(ImageView|imageView)$/.test(row.kind);
 // 后台子 Agent：与主对话并行，状态和过程由网关按任务 ID 提供。
 const backgroundAgentRow=row=>subagentRow(row)&&!!row.backgroundTaskId;
-const activeSubagentRow=row=>subagentRow(row)&&/^(open|running|inProgress)$/.test(row.status||'');
+// Claude Code 工作流：卡片由 workflow.js 画，排布规则与后台子 Agent 相同。
+const workflowRow=row=>row.role==='activity'&&!!row.workflow&&typeof WorkflowRun!=='undefined';
+const activeSubagentRow=row=>(subagentRow(row)||workflowRow(row))&&/^(open|running|inProgress)$/.test(row.status||'');
 const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||commandRow(row)||sleepRow(row));
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
 const maintenanceRow=row=>row.role==='activity'&&(row.kind==='gatewayMigration'||row.kind==='gatewayCompaction');
@@ -435,7 +437,7 @@ class ChatTimeline {
     this.initialTurnId=initialTurnId;
     this.abort=new AbortController();this.rows=new Map();this.nodes=new Map();this.details=new Map();this.browserRows=new Set();
     this.toolBatches=new Set();this.toolBatchByRow=new Map();this.subagentAfter=new Map();this.subagentLoaders=new Map();
-    this.detailReads=new Map();this.backgroundOutputs=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
+    this.detailReads=new Map();this.backgroundOutputs=new Map();this.workflowRuns=new Map();this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
@@ -473,7 +475,7 @@ class ChatTimeline {
     // 运行中的 ! 命令卡由 meta.shellRuns 驱动，挂在消息流末尾（shell-command.js）。
     this.shellCards=typeof BridgeShellCards==='undefined'?null:BridgeShellCards.create({container:this.container,url:action=>this.url(action),request:(target,body,signal)=>this.request(target,body,signal),signal:this.abort.signal,label:toolLabel,notify:message=>globalThis.toast?.(message)});
   }
-  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();for(const state of this.backgroundOutputs.values())clearTimeout(state.timer);clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);document.removeEventListener?.('click',this.onMessageTap);this.newer.hidden=true;this.userJump.hidden=true;}
+  dispose(){this.subscription?.();this.subscription=null;this.abort.abort();this.shellCards?.dispose();for(const state of this.backgroundOutputs.values())clearTimeout(state.timer);for(const run of this.workflowRuns.values())run.dispose();clearTimeout(this.startRetry);this.loadErrorEl?.remove();this.resize.disconnect();this.reasoningResize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);document.removeEventListener?.('click',this.onMessageTap);this.newer.hidden=true;this.userJump.hidden=true;}
   replaceRow(old,node){
     const body=old.querySelector('.reasoning-body');
     if(body)this.reasoningResize.unobserve(body);
@@ -489,7 +491,7 @@ class ChatTimeline {
   rowVisible(row){
     if(codexControlRow(row,this.meta?.agent))return false;
     if(this.hideInternalTeamMessages&&internalTeamProtocolRow(row))return false;
-    if(row.backgroundTask||backgroundAgentRow(row))return true;
+    if(row.backgroundTask||backgroundAgentRow(row)||workflowRow(row))return true;
     if(row.role==='assistant'&&!row.truncated&&!row.attachments?.length&&!hasVisibleText(row.text))return false;
     if(row.role==='user'||row.role==='error'||maintenanceRow(row))return true;
     if(reasoningRow(row))return this.showReasoning&&(row.truncated===true||!!row.text?.trim());
@@ -812,6 +814,10 @@ class ChatTimeline {
     return recovery.promise;
   }
   renderRow(row,open){
+    if(workflowRow(row)){
+      if(!this.workflowRuns.has(row.key))this.workflowRuns.set(row.key,new WorkflowRun(this));
+      return this.workflowRuns.get(row.key).mount(row,open);
+    }
     const sourceRow=row,shell=shellResult(row);
     if(shell)row={...row,role:'activity',kind:'commandExecution',shellCommand:shell.command,status:shell.cancelled?'cancelled':shell.exitCode===0?'completed':'failed',exitCode:shell.exitCode,text:shellDisplay(shell)};
     const notice=taskNotice(row),activity=row.role==='activity'||!!notice,reasoning=reasoningRow(row),
@@ -1103,7 +1109,7 @@ class ChatTimeline {
       if(reasoningRow(row)&&!row.text?.trim()&&!row.truncated)continue;
       if(row.turnId&&!row.backgroundTask&&activeSubagentRow(row)){
         flushTools();
-      }else if(subagentRow(row))flushTools();
+      }else if(subagentRow(row)||workflowRow(row))flushTools();
       else if(row.turnId&&!row.backgroundTask&&(toolRow(row)||row.role==='activity'&&row.kind==='fileChange')){
         toolRun.push(row);
       }else flush();
@@ -1152,11 +1158,17 @@ class ChatTimeline {
   // 不可见，不读取；仍在运行的子 Agent 展开卡片即可看到过程，不必再点一次。
   backgroundOutput(row,host=null){
     const task=row.backgroundTaskId;
-    let state=this.backgroundOutputs.get(task);
-    if(!state){state={task,text:'',next:-1,clipped:false,gone:false,loaded:false,error:'',open:!!host&&row.status==='inProgress',loading:false,timer:0,view:null,host:null};this.backgroundOutputs.set(task,state);}
-    state.host=host;
+    return this.outputPanel(task,{params:{task},host,label:host||row.kind==='backgroundTask'?'查看执行过程':'查看输出',
+      open:!!host&&row.status==='inProgress',running:()=>this.backgroundRunning(task)});
+  }
+  // params 指明向网关读什么，running 判断要不要继续跟随。工作流的单个 Agent 另给 shown
+  // （外层卡片收起也算看不见）和 onRead（同一次读取还带回任务说明与结果）。
+  outputPanel(key,{params,host=null,label,open,running,shown,onRead}){
+    let state=this.backgroundOutputs.get(key);
+    if(!state){state={text:'',next:-1,clipped:false,gone:false,loaded:false,error:'',open,loading:false,timer:0,view:null};this.backgroundOutputs.set(key,state);}
+    Object.assign(state,{params,host,running,shown,onRead});
     const panel=document.createElement('details');panel.className='background-output';
-    const summary=document.createElement('summary');summary.textContent=timelineText(host||row.kind==='backgroundTask'?'查看执行过程':'查看输出');
+    const summary=document.createElement('summary');summary.textContent=timelineText(label);
     const note=document.createElement('small');note.className='background-output-note';
     const body=document.createElement('pre');body.className='background-output-body';
     panel.append(summary,note,body);panel.open=state.open;
@@ -1179,11 +1191,16 @@ class ChatTimeline {
     panel.ontoggle=()=>{if(!panel.open||drawn)return;drawn=true;this.renderText(body,row.subagentPrompt,[...this.files.values()],()=>row.subagentPrompt);};
     return panel;
   }
-  toggleBackgroundHost(task,host){
-    const state=this.backgroundOutputs.get(task);
+  toggleBackgroundHost(key,host){
+    const state=this.backgroundOutputs.get(key);
     if(state?.host===host)this.resumeBackgroundOutput(state);
   }
-  backgroundShown(state){return state.open&&(!state.host||!!state.host.open);}
+  backgroundShown(state){return state.shown?state.shown():state.open&&(!state.host||!!state.host.open);}
+  refreshOutput(key){
+    const state=this.backgroundOutputs.get(key);
+    if(!state||!this.backgroundShown(state))return;
+    if(state.loading)state.again=true;else this.followBackgroundOutput(state);
+  }
   resumeBackgroundOutput(state){
     if(this.backgroundShown(state))this.followBackgroundOutput(state);
     else{clearTimeout(state.timer);state.timer=0;}
@@ -1197,10 +1214,11 @@ class ChatTimeline {
     try{
       let result;
       do{
-        result=await this.read('task-output',{task:state.task,after:state.next});
+        result=await this.read('task-output',{...state.params,after:state.next});
         if(this.abort.signal.aborted)return;
+        state.onRead?.(result);
         // 刚启动的子 Agent 可能还没写下第一条记录，不能当成已清理。
-        if(result.gone){state.gone=!(state.host&&this.backgroundRunning(state.task));state.loaded=true;break;}
+        if(result.gone){state.gone=!(state.host&&state.running());state.loaded=true;break;}
         const text=String(result.text??''),offset=Number(result.offset);
         // 首次读取或文件被改写（起点对不上）时整体替换，否则接在已读内容后面。
         if(state.next<0||offset!==state.next){state.text=text;state.clipped=!!result.clipped;}else state.text+=text;
@@ -1215,7 +1233,8 @@ class ChatTimeline {
       retry=!(error?.status>=400&&error?.status<500);
     }finally{state.loading=false;}
     this.paintBackgroundOutput(state);
-    if(retry&&this.backgroundShown(state)&&!state.gone&&!this.abort.signal.aborted&&this.backgroundRunning(state.task))
+    if(state.again){state.again=false;if(this.backgroundShown(state))return this.followBackgroundOutput(state);}
+    if(retry&&this.backgroundShown(state)&&!state.gone&&!this.abort.signal.aborted&&state.running())
       state.timer=setTimeout(()=>{state.timer=0;this.followBackgroundOutput(state);},state.error?5000:2000);
   }
   paintBackgroundOutput(state){

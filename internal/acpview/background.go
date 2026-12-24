@@ -1,6 +1,8 @@
 package acpview
 
 import (
+	"bytes"
+
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -37,6 +39,17 @@ func backgroundUpdate(message *jsoncompat.Object, callID string, update *jsoncom
 		return false
 	}
 	switch {
+	case response.MustGet("taskType") == "local_workflow",
+		claudeCode.MustGet("toolName") == "Workflow" && response.MustGet("status") == "async_launched":
+		// Some adapter versions forward only the status; the transcript read
+		// fills in the rest.
+		card := jsoncompat.NewObject()
+		name, _ := response.MustGet("workflowName").(string)
+		description, _ := response.MustGet("summary").(string)
+		card.Set("name", name)
+		card.Set("description", description)
+		workflowRow(message, card)
+		message.Set("output", "")
 	case response.MustGet("isAsync") == true:
 		message.Set("output", "")
 	case jsoncompat.Truthy(response.MustGet("backgroundTaskId")):
@@ -48,6 +61,14 @@ func backgroundUpdate(message *jsoncompat.Object, callID string, update *jsoncom
 	message.Set(backgroundKey, callID)
 	message.Set("status", "inProgress")
 	return true
+}
+
+// workflowRow turns a tool row into the card of a workflow run. The call's
+// input is a whole script, so the row shows the run's description instead.
+func workflowRow(message, card *jsoncompat.Object) {
+	message.Set("title", "Workflow")
+	message.Set("text", card.MustGet("description"))
+	message.Set("workflow", card)
 }
 
 // backgroundRows visits every row whose work runs beside its turn.
@@ -100,12 +121,16 @@ func (v *View) SyncBackground(snapshot *NativeSnapshot) bool {
 		if source == nil {
 			return
 		}
-		for _, field := range [...]string{"status", "output", "backgroundTask", "backgroundTaskSummary", "backgroundTaskId"} {
+		fields := []string{"status", "output", "backgroundTask", "backgroundTaskSummary", "backgroundTaskId"}
+		if source.MustGet("workflow") != nil {
+			fields = append(fields, "title", "text", "workflow")
+		}
+		for _, field := range fields {
 			value, ok := source.Get(field)
 			if !ok {
 				continue
 			}
-			if current, exists := row.Get(field); exists && current == value {
+			if current, exists := row.Get(field); exists && sameValue(current, value) {
 				continue
 			}
 			row.Set(field, value)
@@ -113,4 +138,14 @@ func (v *View) SyncBackground(snapshot *NativeSnapshot) bool {
 		}
 	})
 	return changed
+}
+
+// sameValue compares scalars directly and objects by content: every transcript
+// read builds its objects anew.
+func sameValue(a, b any) bool {
+	left, right := obj(a), obj(b)
+	if left == nil || right == nil {
+		return a == b
+	}
+	return bytes.Equal(jsoncompat.EncodeCompact(left), jsoncompat.EncodeCompact(right))
 }

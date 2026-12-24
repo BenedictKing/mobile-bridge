@@ -141,7 +141,13 @@ const attachments=new ChatAttachments({root:$('attachment-list'),button:$('attac
   const image=await attachments.thumbnailBlob(file);
   const response=await BridgeConnection.request(sessionUrl(thread,'uploads/'+encodeURIComponent(id)+'/thumb',host)+'&width='+image.width+'&height='+image.height,{method:'POST',credentials:'same-origin',headers:{'Content-Type':image.mime,'X-CSRF-Token':csrf},body:image.data});
   const result=await response.json();if(!response.ok){if(response.status===401)showLogin();throw Error(result.error||t('缩略图生成失败'));}return result;
-},upload:uploadAttachmentWithRetry});
+},upload:uploadAttachmentWithRetry,store:(()=>{try{return localStorage;}catch{return null;}})(),available:async(key,ids)=>{
+  const at=key.indexOf('|'),result=await api(sessionUrl(key.slice(at+1),'uploads',key.slice(0,at))+'&ids='+ids.map(encodeURIComponent).join(','));
+  return result.uploads.map(row=>row.id);
+},adopt:async(from,to,ids)=>{
+  const at=to.indexOf('|'),result=await api(sessionUrl(to.slice(at+1),'adopt-uploads',to.slice(0,at)),{from:from.slice(from.indexOf('|')+1),ids});
+  return result.uploads.map(row=>row.id);
+}});
 function visibleChat(){return currentId&&state&&!state.loadingHistory&&!document.hidden&&!$('app').hidden&&$('app').classList.contains('chat-open')?chatKey():null;}
 function acknowledgeVisibleActivity(){
   const key=visibleChat();if(!key)return;
@@ -232,7 +238,7 @@ function renderLoginStatus(status=loginStatus){
 }
 function showLogin(passwordless=false,status){pendingInbox.reset();rememberChatPosition();BridgeConnection.unauthenticated();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();accountPanel?.clear();chatTimeline?.dispose();chatTimeline=null;if(typeof teamDashboardPage!=='undefined'&&teamDashboardPage)teamDashboardPage.hidden=true;if(typeof teamsPanel!=='undefined')teamsPanel?.stopPolling();document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless;$('login-attempts').hidden=passwordless;renderLoginStatus(status);BridgeBootstrap?.ready();}
 async function start(){
-  const auth=await api('/api/auth');BridgeConnection.configure(auth);if(auth.instanceId)composerDrafts.configure(auth.instanceId);
+  const auth=await api('/api/auth');BridgeConnection.configure(auth);if(auth.instanceId){composerDrafts.configure(auth.instanceId);attachments.configure(auth.instanceId);}
   if(!auth.authenticated){showLogin(auth.passwordless,auth.loginStatus);return;}csrf=auth.csrf;BridgeConnection.authenticated(csrf);await enter();
 }
 async function enter(){
@@ -251,7 +257,7 @@ async function enter(){
 }
 $('login-form').addEventListener('submit',async event=>{event.preventDefault();if(loginStatus.blocked)return;$('login-button').disabled=true;$('login-error').textContent='';try{const result=await api('/api/login',{username:$('username').value,password:$('password').value,remember:$('remember-login').checked});renderLoginStatus({attemptsRemaining:5,attemptLimit:5,blocked:false});csrf=result.csrf;BridgeConnection.authenticated(csrf);$('password').value='';await enter();}catch(error){$('login-error').textContent=loginErrorText(error);renderLoginStatus(error.loginStatus);}finally{$('login-button').disabled=loginStatus.blocked;}});
 // 注销失败时不能静默当成成功：本地凭据已清但服务端会话可能仍然有效，必须在登录页明确告警。
-$('logout').onclick=async()=>{const button=$('logout'),label=button.querySelector('span');if(button.disabled)return;const original=label.textContent;button.disabled=true;label.textContent=t('正在退出…');let logoutFailed=false;try{logoutFailed=await BridgeConnection.logout();}catch(error){logoutFailed=true;}csrf='';state=null;currentId=null;currentTeam=null;teamChat?.close();listRevision=null;applyFollowUps();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('sessions').replaceChildren();$('message').value='';composerDrafts.clearAll();sessionStorage.clear();try{window.BridgePendingCommands.clear();}catch{}attachments.reset();localSends.clear();renderLocalSends();sessionActivity.clear();recentInteractions.clear();showLogin();button.disabled=false;label.textContent=original;if(logoutFailed)$('login-error').textContent=t('本地已退出，但服务端注销失败；请重新登录后再退出一次，或关闭浏览器清除会话。');};
+$('logout').onclick=async()=>{const button=$('logout'),label=button.querySelector('span');if(button.disabled)return;const original=label.textContent;button.disabled=true;label.textContent=t('正在退出…');let logoutFailed=false;try{logoutFailed=await BridgeConnection.logout();}catch(error){logoutFailed=true;}csrf='';state=null;currentId=null;currentTeam=null;teamChat?.close();listRevision=null;applyFollowUps();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('sessions').replaceChildren();$('message').value='';composerDrafts.clearAll();sessionStorage.clear();try{window.BridgePendingCommands.clear();}catch{}attachments.forget();localSends.clear();renderLocalSends();sessionActivity.clear();recentInteractions.clear();showLogin();button.disabled=false;label.textContent=original;if(logoutFailed)$('login-error').textContent=t('本地已退出，但服务端注销失败；请重新登录后再退出一次，或关闭浏览器清除会话。');};
 function dateText(value){if(!value)return '';const date=new Date(value*1000),now=new Date();if(date.getFullYear()===now.getFullYear()&&date.getMonth()===now.getMonth()&&date.getDate()===now.getDate())return date.toLocaleTimeString(BridgeI18n.locale(),{hour:'2-digit',minute:'2-digit'});return date.toLocaleDateString(BridgeI18n.locale(),{month:'numeric',day:'numeric'});}
 let listMode=localStorage.getItem('list-mode')==='project'?'project':'recent';
 function renderListMode(){const label=listMode==='project'?'按项目':'最近交互';$('list-mode-label').textContent=t(label);$('list-mode-label').dataset.i18n=label;}
@@ -830,8 +836,19 @@ function syncChatStatus(view){
   setChatStatus(text);
 }
 // 网关建过但从未发过消息的空聊天：Agent 没写转录，网关重启或空闲回收后既读不到
-// 也无法恢复。移除这条失效记录，在同一 Agent、同一目录下重建，并把草稿带过去。
+// 也无法恢复。移除这条失效记录，在同一 Agent、同一目录下重建，并把文字和附件草稿带过去。
 let staleRecreating=null;
+// 返回没能带过去的附件名。
+function moveChatDraft(oldId,oldHost,newId,newHost){
+  if(currentId===oldId&&currentHost===oldHost)saveDraft();
+  if(loadComposerDraft(oldId,oldHost))composerDrafts.move(oldId,oldHost,newId,newHost);
+  else{
+    const oldKey='draft:'+chatKey(oldId,oldHost),legacy=sessionStorage.getItem(oldKey);
+    if(legacy!==null)sessionStorage.setItem('draft:'+chatKey(newId,newHost),legacy);
+    sessionStorage.removeItem(oldKey);
+  }
+  return attachments.move(chatKey(oldId,oldHost),chatKey(newId,newHost));
+}
 function recreateStaleChat(id,host,info){
   if(staleRecreating||currentId!==id||currentHost!==host)return staleRecreating;
   if(currentTeam&&host==='local'&&currentTeam.leadSessionId===id)return recoverStaleTeamLead(id,currentTeam);
@@ -839,18 +856,12 @@ function recreateStaleChat(id,host,info){
   staleRecreating=(async()=>{
     try{
       const result=await api('/api/sessions',{id:uuid(),agent:info.agent,cwd:info.cwd,title:info.title||t('新聊天')});
+      // 附件存在旧聊天名下，接管之后才能移除旧聊天。
+      const lost=await moveChatDraft(id,host,result.id,result.host||'local');
       await api(sessionUrl(id,'delete',host),{}).catch(()=>{});
-      saveDraft();
-      const oldKey='draft:'+chatKey(id,host),newKey='draft:'+chatKey(result.id,result.host||'local'),saved=loadComposerDraft(id,host);
-      if(saved)composerDrafts.move(id,host,result.id,result.host||'local');
-      else{
-        const legacy=sessionStorage.getItem(oldKey);if(legacy!==null)sessionStorage.setItem(newKey,legacy);
-        sessionStorage.removeItem(oldKey);
-      }
-      const hadAttachments=currentId===id&&attachments.ids().length>0;
       listRevision=null;loadList(true).catch(e=>toast(e.message));
       if(currentId===id&&currentHost===host)await openChat(result.id,result.host||'local');
-      toast(hadAttachments?t('原空聊天已失效，已重新创建；附件需重新添加'):t('原空聊天已失效，已重新创建'));
+      toast(lost.length?'原空聊天已失效，已重新创建；部分附件需重新添加':'原空聊天已失效，已重新创建');
     }catch(error){toast(error.message);}
     finally{staleRecreating=null;}
   })();
@@ -863,9 +874,11 @@ function recoverStaleTeamLead(id,team){
     try{
       const result=await teamRequest('/api/teams/'+encodeURIComponent(team.id)+'/lead-context',{method:'POST',body:{id:uuid(),action:'recover',expectedSessionId:id,version:team.version}});
       const fresh=result.team||{...team,leadSessionId:result.sessionId};
+      const lost=fresh.leadSessionId&&fresh.leadSessionId!==id?await moveChatDraft(id,'local',fresh.leadSessionId,'local'):[];
       const teams=(teamChat?.teams||[]).filter(row=>row.id!==fresh.id);teams.push(fresh);
       teamChat?.setTeams(teams);renderTeamSidebarTeams(teams);
       if(currentTeam?.id===team.id&&currentId===id)await openTeamChat(fresh);
+      if(lost.length)toast('主控会话已换新；部分附件需重新添加');
     }catch(error){if(currentId===id)setChatStatus(error.message,true);}
     finally{staleRecreating=null;}
   })();

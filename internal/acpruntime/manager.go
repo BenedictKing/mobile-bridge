@@ -308,7 +308,7 @@ type Manager struct {
 	// NativeTaskOutput reads one chunk of a background task's output from the
 	// agent's own store, by the task id its transcript recorded. after < 0
 	// asks for the tail. Nil means the agent offers no task output.
-	NativeTaskOutput func(sessionID, taskID string, after int64) (*jsoncompat.Object, error)
+	NativeTaskOutput func(sessionID, taskID, agentID string, after int64) (*jsoncompat.Object, error)
 	// NativeList, when set, enumerates sessions from the agent's own on-disk
 	// store as session/list-shaped rows. It supplements incomplete ACP pages
 	// (kimi) and is the fallback for agents without session/list (workbuddy).

@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read|follow-up|task-output))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read|follow-up|task-output|adopt-uploads))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -312,6 +312,19 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 	}
 	if write && action != "delete" && action != "read" && action != "notifications" && action != "follow-up" && h.server.codexArchived(threadID) {
 		h.fail(http.StatusConflict, errorBody(archivedHint))
+		return true
+	}
+	if !write && action == "uploads" && h.server.Uploads != nil {
+		ids := strings.Split(queryValue(query, "ids", ""), ",")
+		if len(ids) > maxDraftUploads {
+			h.fail(http.StatusBadRequest, errorBody("附件数量过多"))
+			return true
+		}
+		h.outputUploads(h.server.Uploads.Available(threadID, ids))
+		return true
+	}
+	if write && action == "adopt-uploads" && h.server.Uploads != nil {
+		h.handleAdoptUploads(threadID)
 		return true
 	}
 	if write && action == "uploads" && h.server.Uploads != nil {
@@ -805,7 +818,8 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 // events) return false here and flow through the same live-projection paths
 // codex uses, so cursors and SSE semantics stay uniform across agents.
 // handleACPTaskOutput serves one chunk of a background task's output. The
-// client names the task id its timeline row carries; the agent's reader maps
+// client names the task id its timeline row carries, and for one agent of a
+// workflow that agent's id too; the agent's reader maps
 // it to a file from this session's transcript, so no path crosses the wire.
 func (h *handler) handleACPTaskOutput(manager *acpruntime.Manager, threadID string, query map[string][]string) {
 	if manager.NativeTaskOutput == nil {
@@ -821,7 +835,7 @@ func (h *handler) handleACPTaskOutput(manager *acpruntime.Manager, threadID stri
 	if err != nil {
 		after = -1
 	}
-	result, err := manager.NativeTaskOutput(sessionID, queryValue(query, "task", ""), after)
+	result, err := manager.NativeTaskOutput(sessionID, queryValue(query, "task", ""), queryValue(query, "agent", ""), after)
 	if err != nil {
 		h.fail(http.StatusNotFound, errorBody(err.Error()))
 		return
@@ -1050,7 +1064,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 				attachmentFiles = append(attachmentFiles, acpadapter.FileSpec{Name: name, Path: path, Image: image != ""})
 			}
 		}
-		blocks, blockErr := acpadapter.AttachmentBlocks(session.Process.Capabilities, attachmentFiles)
+		extra, blockErr := acpadapter.PromptAttachments(session.Process.Capabilities, attachmentFiles)
 		if blockErr != nil {
 			h.fail(http.StatusBadRequest, errorBody(blockErr.Error()))
 			return true
@@ -1078,13 +1092,7 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 				h.fail(http.StatusBadRequest, errorBody("当前 Agent 的补充任务不支持附件，请使用排队发送"))
 				return true
 			}
-			var steerExtra []*jsoncompat.Object
-			for _, value := range blocks.Items {
-				if block, ok := value.(*jsoncompat.Object); ok {
-					steerExtra = append(steerExtra, block)
-				}
-			}
-			injected, steerErr := session.Steer(manager.SteerMethod, text, steerExtra, attachmentFiles...)
+			injected, steerErr := session.Steer(manager.SteerMethod, text, extra, attachmentFiles...)
 			if steerErr != nil {
 				// Request errors also cover lost acknowledgments after a write.
 				// Leave the durable claim unknown; never turn it into a prompt.
@@ -1109,12 +1117,6 @@ func (h *handler) handleACPRoute(kind string, manager *acpruntime.Manager, threa
 			if modeErr := session.ApplyWorkMode(workMode, manager.ModeMap); modeErr != nil {
 				h.fail(http.StatusBadRequest, errorBody(modeErr.Error()))
 				return true
-			}
-		}
-		var extra []*jsoncompat.Object
-		for _, value := range blocks.Items {
-			if block, ok := value.(*jsoncompat.Object); ok {
-				extra = append(extra, block)
 			}
 		}
 		// Result-visibility convention: when enabled, phone-initiated turns

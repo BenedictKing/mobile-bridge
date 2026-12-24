@@ -202,7 +202,7 @@ func TestQueuedAttachmentAutoSteersRunningTurn(t *testing.T) {
 	if steers := recordedFile(agentDir, "steers.txt"); steers != "看这张图\n再补一句\n" {
 		t.Fatalf("steers=%q", steers)
 	}
-	if blocks := recordedFile(agentDir, "steer-blocks.txt"); blocks != "text,image\ntext\n" {
+	if blocks := recordedFile(agentDir, "steer-blocks.txt"); blocks != "text,text,image\ntext\n" {
 		t.Fatalf("steer blocks=%q", blocks)
 	}
 	for _, id := range []string{shotID, textID} {

@@ -164,6 +164,7 @@ func StripInternalReminders(text string) string {
 	cleaned = environmentContext.ReplaceAllString(cleaned, "")
 	cleaned = agentsInstructions.ReplaceAllString(cleaned, "")
 	cleaned = pastedContent.ReplaceAllString(cleaned, "$1")
+	cleaned = attachedFiles.ReplaceAllString(cleaned, "")
 	cleaned = StripArtifactPathHint(cleaned)
 	if cleaned == text {
 		return text
@@ -239,7 +240,8 @@ func shellCommandTitle(text string) (string, bool) {
 // reminders, local-command blocks, Team envelopes (the real task follows the
 // last `[Assigned task]` header), and migration/fork transcript envelopes.
 func titleBody(text string) string {
-	text = strings.TrimSpace(localCommandBlock.ReplaceAllString(StripInternalReminders(text), ""))
+	text = attachedFilesTail.ReplaceAllString(StripInternalReminders(text), "")
+	text = strings.TrimSpace(localCommandBlock.ReplaceAllString(text, ""))
 	if title, ok := shellCommandTitle(text); ok {
 		return title
 	}

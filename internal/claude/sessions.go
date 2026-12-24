@@ -141,7 +141,8 @@ const (
 
 // lastActivityMs is the session's last interaction across its main
 // transcript and its background subagents' transcripts
-// (<id>/subagents/*.jsonl). While subagents work, the main transcript stays
+// (<id>/subagents/*.jsonl, and a directory below it per workflow run). While
+// subagents work, the main transcript stays
 // silent until they report back, yet the chat is not idle. A file's records
 // are never newer than its mtime, so only subagent files modified after the
 // current best are tail-scanned; settled ones cost a single stat.
@@ -151,6 +152,18 @@ func lastActivityMs(path string) int64 {
 		return best
 	}
 	directory := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
+	best = latestActivityMs(directory, best)
+	runs, _ := os.ReadDir(filepath.Join(directory, "workflows"))
+	for _, run := range runs {
+		if run.IsDir() {
+			best = latestActivityMs(filepath.Join(directory, "workflows", run.Name()), best)
+		}
+	}
+	return best
+}
+
+// latestActivityMs is best, or a later record of the transcripts in directory.
+func latestActivityMs(directory string, best int64) int64 {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return best

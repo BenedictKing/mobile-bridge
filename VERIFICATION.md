@@ -1,3 +1,18 @@
+## 附件原名、草稿附件与 Claude 工作流卡片（2026-12-24）
+
+- 原因核对：真实会话记录里，网关上传的文件在 Claude 侧显示为 `[@original.md](file://…)`，图片只有编码、没有名字；`claude-agent-acp` 0.119.2 的 `prompt-to-claude.js` 忽略附件块的 `name`，因此改为按原名存盘，并另附文件清单。
+- 新增 Go 用例：`internal/uploads/names_test.go`（命名、重名与缩略图冲突、复制到新聊天、保留期）、`internal/textutil/attached_files_test.go`、`internal/acpadapter/attachments_test.go`、`internal/httpd/draft_uploads_test.go`、`internal/claude/workflow_test.go`（启动、进度、结束、误报停止后恢复、续跑、单个 Agent 过程、脚本阶段解析、历史附件还原）。
+- 新增页面用例：`tests/test_workflow_card.js`（真实 Chrome，1280px 与 390px）、`tests/test_attachment_drafts_page.js`（不发送、关掉页面再打开、空聊天失效后换新）、`tests/test_attachment_drafts.js`。检查了浅色、深色和手机截图。
+- 用本机 4 次已结束的真实工作流（23 个 Agent）只读核对：工具调用次数与 Claude Code 的结束汇总完全一致，用时相差不到 0.1 秒；运行中的 tokens 按各 Agent 最近一次请求统计，单个 Agent 比汇总最多高约 7%，结束后改用汇总数字。
+- `go vet`、全部 Go 测试、822 项前端用例、类型检查、脚本测试和演示站校验通过。`-race` 全量没有数据竞争；`TestQueuedMessageAutoSteersRunningTurn` 断言通过但收尾删除临时目录失败一次，随后连续 25 次通过。`TestTeamIntegrationWriteLockMutualExclusion` 时过时不过，在未改动的 `HEAD` 与 `2ffbf853` 副本上同样会失败，与本次无关。
+- HTTP 对拍 27 条，只有 `timeline.js` 与首页共 4 条静态文件基线变化，已重录。
+- 需要重启网关加载。**没有**在真实网关上发送附件或启动新的工作流；正在运行的工作流只用夹具和已结束的记录验证过。
+
+## ZCode 备用账号自动使用重置卡（2026-12-24）
+
+- 新增用例在 `internal/accpool/zcode_reset_test.go`，从后台刷新一路走到用卡：达到核销阈值且有卡、当次刚申领到卡、恰好剩 30 分钟时用一张，当前账号不变且没有切换记录；不足 30 分钟、重置时间未知或已过、周额度用尽、没有卡、刷新失败、开关关闭或 `GATEWAY_POOL_AUTOSWITCH=0` 时不发出用卡请求；当前账号仍按 5 分钟宽限；手动用卡后官方数字未更新时不追加。
+- 测试使用模拟服务，**没有**用真实账号触发；需要用户重启网关加载。
+
 ## ZCode 重置卡手动使用、独立开关与套餐显示（2026-12-24）
 
 - 新增用例：`internal/accpool/zcode_reset_test.go`（手动用卡、不消耗卡的各种拒绝、结果不明后的重试、自动与手动并发、两个开关的组合）、`internal/accpool/zcode_plan_test.go`（版本推断、订阅解析与读取节奏）、`internal/httpd/pool_test.go`、`tests/test_pool.js`，以及 `tests/test_account_toast.js`（真实 Chrome，桌面与 390px：弹窗打开时提示的像素与没有弹窗时一致）。

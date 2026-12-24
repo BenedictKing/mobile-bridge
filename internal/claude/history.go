@@ -32,6 +32,10 @@ type historyReader struct {
 	// from. Kept here so clients ask by task id, never by path.
 	outputs  map[string]map[string]taskSource
 	mediaDir string
+	// workflows holds, per run directory, how far each agent's transcript has
+	// been read. workflowMu also keeps two reads from counting a step twice.
+	workflowMu sync.Mutex
+	workflows  map[string]map[string]*workflowAgentStat
 }
 
 // TranscriptReader loads Claude's persisted main-chain events without starting
@@ -49,7 +53,7 @@ func TranscriptReader(root string, mediaDirs ...string) func(string) (*acpview.N
 func NewTranscriptReader(root string, mediaDirs ...string) *historyReader {
 	reader := &historyReader{index: &transcriptIndex{root: root},
 		signatures: map[string][2]int64{}, pending: map[string]bool{}, forks: map[string]forkedSkillWatches{},
-		outputs: map[string]map[string]taskSource{}}
+		outputs: map[string]map[string]taskSource{}, workflows: map[string]map[string]*workflowAgentStat{}}
 	if len(mediaDirs) > 0 {
 		reader.mediaDir = mediaDirs[0]
 	}
@@ -63,19 +67,45 @@ func (r *historyReader) Load(sessionID string) (*acpview.NativeSnapshot, error) 
 
 // TaskOutput reads one chunk of a background task's progress for a session
 // this reader has projected: a command's output, or a sub-agent's steps (see
-// readTaskOutput for after). The file comes from the session's own
-// transcript, never from the caller.
-func (r *historyReader) TaskOutput(sessionID, taskID string, after int64) (*jsoncompat.Object, error) {
+// readTaskOutput for after). A workflow answers with the state of its run, and
+// with one agent's steps when agentID names it. The file comes from the
+// session's own transcript, never from the caller.
+func (r *historyReader) TaskOutput(sessionID, taskID, agentID string, after int64) (*jsoncompat.Object, error) {
 	r.mu.Lock()
 	source := r.outputs[sessionID][taskID]
 	r.mu.Unlock()
 	if source.path == "" {
 		return nil, ErrTaskOutputUnknown
 	}
-	if source.agent {
+	switch {
+	case source.workflow != nil && agentID != "":
+		return source.workflow.agentLog(agentID, after)
+	case source.workflow != nil:
+		return r.workflowProgress(source), nil
+	case agentID != "":
+		return nil, ErrTaskOutputUnknown
+	case source.agent:
 		return readAgentLog(source, taskID, after)
 	}
 	return readTaskOutput(source.path, taskID, after)
+}
+
+func (r *historyReader) workflowProgress(source taskSource) *jsoncompat.Object {
+	r.workflowMu.Lock()
+	defer r.workflowMu.Unlock()
+	stats := r.workflows[source.path]
+	if stats == nil {
+		stats = map[string]*workflowAgentStat{}
+		r.workflows[source.path] = stats
+	}
+	progress := source.workflow.progress(stats, time.Now())
+	if progress.MustGet("status") != workflowAgentRunning {
+		delete(r.workflows, source.path)
+	}
+	result := jsoncompat.NewObject()
+	result.Set("task", source.workflow.taskID)
+	result.Set("workflow", progress)
+	return result
 }
 
 // Reset clears the per-session signature cache so the next Load re-reads the
@@ -260,17 +290,17 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			// user record, so its enqueueing is the one reliable trace.
 			text := acpview.Text(event.MustGet("content"))
 			if !settleForkedSkill(builder, text, forks) {
-				background.notify(text, false)
+				background.notify(text, false, eventTime(event))
 			}
 			continue
 		}
 		if kind == "attachment" {
 			// A message typed while the turn was running reaches the model as a
 			// queued_command attachment, never as a user record.
-			if text := steeredPrompt(event); text != "" {
-				builder.SteerUser(text)
+			if text, attachments := steeredPrompt(event); text != "" || len(attachments) > 0 {
+				builder.SteerUser(text, attachments...)
 			} else if text := queuedNotification(event); text != "" {
-				background.notify(text, true)
+				background.notify(text, true, eventTime(event))
 			}
 			continue
 		}
@@ -327,7 +357,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 			}
 			if originKind == "task-notification" {
 				text := acpview.Text(content)
-				if settleForkedSkill(builder, text, forks) || background.notify(text, true) || applyTaskNotification(builder, text) {
+				if settleForkedSkill(builder, text, forks) || background.notify(text, true, eventTime(event)) || applyTaskNotification(builder, text) {
 					continue
 				}
 			}
@@ -398,11 +428,10 @@ func steeredUserRecord(originKind string, awaitingToolReply bool, content any) (
 	if originKind != "human" || !awaitingToolReply || userHasToolResult(content) {
 		return "", nil, false
 	}
-	text := acpview.Text(content)
+	text, attachments := userContent(content)
 	if localCommandText(text) != "" {
 		return "", nil, false
 	}
-	attachments := acpview.ContentAttachments(content)
 	if text == "" && len(attachments) == 0 {
 		return "", nil, false
 	}
@@ -422,18 +451,18 @@ func userHasToolResult(content any) bool {
 	return false
 }
 
-// steeredPrompt returns the text of a person's mid-turn message. Agent peers
-// and task notifications use the same attachment type and stay hidden.
-func steeredPrompt(event *jsoncompat.Object) string {
+// steeredPrompt returns a person's mid-turn message. Agent peers and task
+// notifications use the same attachment type and stay hidden.
+func steeredPrompt(event *jsoncompat.Object) (string, []*jsoncompat.Object) {
 	attachment, _ := event.MustGet("attachment").(*jsoncompat.Object)
 	if attachment == nil || attachment.MustGet("type") != "queued_command" || attachment.MustGet("commandMode") != "prompt" {
-		return ""
+		return "", nil
 	}
 	origin, _ := attachment.MustGet("origin").(*jsoncompat.Object)
 	if origin == nil || origin.MustGet("kind") != "human" {
-		return ""
+		return "", nil
 	}
-	return acpview.Text(attachment.MustGet("prompt"))
+	return userContent(attachment.MustGet("prompt"))
 }
 
 // queuedNotification returns a task notification the running turn took in.
@@ -469,8 +498,7 @@ func applyClaudeUser(builder *acpview.NativeBuilder, event *jsoncompat.Object, c
 	if len(results) > 0 {
 		return ""
 	}
-	text := acpview.Text(blocks)
-	attachments := acpview.ContentAttachments(blocks)
+	text, attachments := userContent(blocks)
 	if text == "" && len(attachments) == 0 {
 		for _, item := range blocks.Items {
 			if block, _ := item.(*jsoncompat.Object); block != nil && block.MustGet("type") == "image" {

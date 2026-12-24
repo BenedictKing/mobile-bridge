@@ -82,3 +82,44 @@ func TestLiveBackgroundCommandShowsAsRunningTask(t *testing.T) {
 		t.Fatalf("row=%s", jsoncompat.EncodeCompact(row))
 	}
 }
+
+func TestLiveWorkflowShowsItsDescriptionNotItsScript(t *testing.T) {
+	const receipt = `{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Workflow launched in background. Task ID: w1"}}],"_meta":{"claudeCode":{"toolName":"Workflow"}}}`
+	for name, response := range map[string]string{
+		"full response": `{"status":"async_launched","taskId":"w1","taskType":"local_workflow","workflowName":"plan-designs","runId":"wf_1","summary":"起草方案"}`,
+		"markers only":  `{"status":"async_launched","isAsync":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			view := NewView("s", nil, nil, func() float64 { return 0 })
+			view.BeginTurn("出方案")
+			liveUpdate(t, view, `{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Workflow","kind":"other","status":"pending","rawInput":{"script":"export const meta = {}"},"_meta":{"claudeCode":{"toolName":"Workflow"}}}`)
+			liveUpdate(t, view, `{"sessionUpdate":"tool_call_update","toolCallId":"call-1","_meta":{"claudeCode":{"toolName":"Workflow","toolResponse":`+response+`}}}`)
+			liveUpdate(t, view, receipt)
+			row := liveRow(view)
+			if row.MustGet("status") != "inProgress" || obj(row.MustGet("workflow")) == nil || row.MustGet("output") != "" || row.MustGet("text") == "export const meta = {}" {
+				t.Fatalf("row=%s", jsoncompat.EncodeCompact(row))
+			}
+
+			snapshot := func(status string, done int) *NativeSnapshot {
+				builder := NewNativeBuilder("s")
+				builder.User("出方案")
+				builder.TypedTool("call-1", "Workflow", "other", nil)
+				card := jsoncompat.NewObject()
+				card.Set("name", "plan-designs")
+				card.Set("description", "起草方案")
+				card.Set("done", jsoncompat.Num(done))
+				builder.Workflow("call-1", status, "w1", card, "")
+				return builder.Snapshot(false)
+			}
+			if !view.SyncBackground(snapshot("in_progress", 1)) || view.SyncBackground(snapshot("in_progress", 1)) {
+				t.Fatal("an unchanged card read again is no change")
+			}
+			if row.MustGet("text") != "起草方案" || row.MustGet("backgroundTaskId") != "w1" || !view.BackgroundOpen() {
+				t.Fatalf("synced row=%s", jsoncompat.EncodeCompact(row))
+			}
+			if !view.SyncBackground(snapshot("in_progress", 2)) || !view.SyncBackground(snapshot("completed", 2)) || view.BackgroundOpen() {
+				t.Fatalf("finished row=%s", jsoncompat.EncodeCompact(row))
+			}
+		})
+	}
+}

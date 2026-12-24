@@ -210,14 +210,14 @@ func TestTranscriptReaderServesBackgroundOutputByTaskID(t *testing.T) {
 	if projected := string(jsoncompat.EncodeCompact(snapshot.Turns[0])); strings.Contains(projected, output) {
 		t.Fatalf("output path leaked into the conversation: %s", projected)
 	}
-	result, err := reader.TaskOutput(id, "bout1", -1)
+	result, err := reader.TaskOutput(id, "bout1", "", -1)
 	if err != nil || outputField(t, result, "text") != "building\nok\n" {
 		t.Fatalf("task output=%v err=%v", result, err)
 	}
-	if _, err := reader.TaskOutput(id, "other", -1); !errors.Is(err, ErrTaskOutputUnknown) {
+	if _, err := reader.TaskOutput(id, "other", "", -1); !errors.Is(err, ErrTaskOutputUnknown) {
 		t.Fatalf("unknown task: %v", err)
 	}
-	if _, err := reader.TaskOutput("another-session", "bout1", -1); !errors.Is(err, ErrTaskOutputUnknown) {
+	if _, err := reader.TaskOutput("another-session", "bout1", "", -1); !errors.Is(err, ErrTaskOutputUnknown) {
 		t.Fatalf("task output must stay scoped to its session: %v", err)
 	}
 }

@@ -537,6 +537,7 @@ var staticRoutes = map[string]staticRoute{
 	"/dialog-dismiss.js":          {"dialog-dismiss.js", "text/javascript; charset=utf-8"},
 	"/message-actions.js":         {"message-actions.js", "text/javascript; charset=utf-8"},
 	"/timeline.js":                {"timeline.js", "text/javascript; charset=utf-8"},
+	"/workflow.js":                {"workflow.js", "text/javascript; charset=utf-8"},
 	"/selection.js":               {"selection.js", "text/javascript; charset=utf-8"},
 	"/plan-review.js":             {"plan-review.js", "text/javascript; charset=utf-8"},
 	"/diff.js":                    {"diff.js", "text/javascript; charset=utf-8"},

@@ -2,8 +2,8 @@
 // 与网关 uploads.MaxFolderFiles 保持一致。
 const MAX_FOLDER_FILES=20;
 class ChatAttachments {
-  constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail}){
-    Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail,drop});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
+  constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail,store=null,available,adopt}){
+    Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail,drop,store,available,adopt,scope:'',expired:''});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
     button.onclick=()=>input.click();input.onchange=()=>{this.add([...input.files]);input.value='';};
     paste?.addEventListener('paste',event=>{
       const files=[...event.clipboardData?.files||[]];
@@ -54,8 +54,64 @@ class ChatAttachments {
     }catch{if(this.key===key){this.error='无法读取拖入的文件夹';this.render();}return;}
     if(this.key===key)this.add(items);
   }
-  open(key){this.key=key;this.error='';if(!this.drafts.has(key)){let saved=[];try{saved=JSON.parse(sessionStorage.getItem('attachments:'+key)||'[]');}catch{}this.drafts.set(key,saved.map(row=>({...row,status:'ready'})));}this.rows=this.drafts.get(key);this.render();}
-  save(key,rows){try{sessionStorage.setItem('attachments:'+key,JSON.stringify(rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files})=>({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files}))));}catch{}}
+  // 与文字草稿一致：按网关实例存进 localStorage，关掉页面或 App 再回来仍在。
+  configure(scope){this.scope=String(scope||'');}
+  storeKey(key){return 'attachments-v2:'+JSON.stringify([this.scope,key]);}
+  persistent(){return this.scope&&this.store?this.store:null;}
+  load(key){
+    const parse=text=>{try{const rows=JSON.parse(text||'[]');return Array.isArray(rows)?rows.filter(row=>row&&typeof row.id==='string').map(row=>({...row,status:'ready'})):[];}catch{return [];}};
+    let saved=[],legacy=null;
+    try{saved=parse(this.persistent()?.getItem(this.storeKey(key)));}catch{}
+    try{legacy=sessionStorage.getItem('attachments:'+key);}catch{}
+    // 旧版只存在当前标签页里：首次打开时迁过来。
+    if(!saved.length&&legacy){saved=parse(legacy);if(this.persistent())this.save(key,saved);}
+    return saved;
+  }
+  save(key,rows){
+    const kept=rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files})=>({id,name,size,image,thumb,thumbWidth,thumbHeight,folder,files}));
+    const store=this.persistent();
+    try{
+      if(!store){sessionStorage.setItem('attachments:'+key,JSON.stringify(kept));return;}
+      if(kept.length)store.setItem(this.storeKey(key),JSON.stringify(kept));else store.removeItem(this.storeKey(key));
+      sessionStorage.removeItem('attachments:'+key);
+    }catch{}
+  }
+  open(key){
+    this.key=key;this.error='';this.expired='';
+    if(!this.drafts.has(key)){const rows=this.load(key);this.drafts.set(key,rows);this.verify(key,rows);}
+    this.rows=this.drafts.get(key);this.render();
+  }
+  // 网关只保留未发送的附件一段时间。恢复出来的先核对一遍，过期的当场说明，
+  // 不等到发送时才失败。查询失败（断网、旧网关）时照旧保留。
+  async verify(key,rows){
+    const ids=rows.map(row=>row.id);if(!ids.length||!this.available)return;
+    let kept;try{kept=new Set(await this.available(key,ids));}catch{return;}
+    const gone=rows.filter(row=>ids.includes(row.id)&&!kept.has(row.id));
+    if(!gone.length||this.drafts.get(key)!==rows)return;
+    for(const row of gone)rows.splice(rows.indexOf(row),1);
+    this.save(key,rows);
+    if(this.key===key){this.expired=gone.map(row=>row.name).join('、');this.render();}
+  }
+  // 空聊天失效后由新聊天接替：附件归属于聊天，要随文字草稿一起过去。网关上还在的直接
+  // 接管，其余用页面里还留着的原文件重传。返回没能带过去的附件名。
+  async move(from,to){
+    const rows=this.drafts.get(from)||this.load(from),target=this.drafts.get(to)||[],lost=[];
+    const ids=rows.filter(row=>row.status==='ready').map(row=>row.id);
+    let adopted=new Set();
+    if(ids.length&&this.adopt)try{adopted=new Set(await this.adopt(from,to,ids));}catch{}
+    for(const row of rows){
+      if(row.status==='ready'&&adopted.has(row.id)){target.push(row);continue;}
+      const items=row.items||row.file;
+      if(!items){lost.push(row.name);continue;}
+      const {id,name,size,file,folder,files}=row,again={id:uuid(),name,size,folder,files,file,items:row.items,done:0,status:'pending'};
+      if(!folder&&file)again.objectUrl=this.objectUrl(file);
+      target.push(again);
+    }
+    this.drafts.set(to,target);this.drafts.delete(from);this.save(from,[]);this.save(to,target);
+    this.uploadPending(to,target);
+    return lost;
+  }
+  objectUrl(file){return typeof File!=='undefined'&&file instanceof File&&typeof URL?.createObjectURL==='function'?URL.createObjectURL(file):undefined;}
   add(files){
     if(!this.key||this.locked)return;
     const folders=files.filter(f=>f.folder),plain=files.filter(f=>!f.folder);
@@ -65,11 +121,11 @@ class ChatAttachments {
     if(folders.some(f=>f.items.length>MAX_FOLDER_FILES)){this.error='文件夹最多包含 20 个文件';this.render();return;}
     if(folders.some(f=>f.items.some(item=>item.file.size>20*1024*1024))){this.error='文件夹中的每个文件不能超过 20 MB';this.render();return;}
     if([...this.rows,...files].reduce((n,f)=>n+f.size,0)>100*1024*1024){this.error='每条消息的附件总计不能超过 100 MB';this.render();return;}
-    this.error='';const key=this.key,rows=this.rows;
+    this.error='';this.expired='';const key=this.key,rows=this.rows;
     for(const file of files){
       if(file.folder){rows.push({id:uuid(),name:file.name,size:file.size,folder:true,files:file.items.length,items:file.items,done:0,status:'pending'});continue;}
-      const row={id:uuid(),name:file.name,size:file.size,file,status:'pending'};
-      if(typeof File!=='undefined'&&file instanceof File&&typeof URL?.createObjectURL==='function')row.objectUrl=URL.createObjectURL(file);
+      const row={id:uuid(),name:file.name,size:file.size,file,status:'pending'},objectUrl=this.objectUrl(file);
+      if(objectUrl)row.objectUrl=objectUrl;
       rows.push(row);
     }
     this.render();this.uploadPending(key,rows);
@@ -120,7 +176,15 @@ class ChatAttachments {
   }
   reset(){
     for(const rows of this.drafts.values())for(const row of rows)if(row.objectUrl&&typeof URL?.revokeObjectURL==='function')URL.revokeObjectURL(row.objectUrl);
-    this.key=null;this.rows=[];this.drafts.clear();this.error='';this.render();
+    this.key=null;this.rows=[];this.drafts.clear();this.error='';this.expired='';this.render();
+  }
+  // 退出登录：连同所有网关实例留在本机的附件草稿一起清掉。
+  forget(){
+    try{
+      const keys=[];for(let index=0;index<(this.store?.length||0);index++){const key=this.store.key(index);if(key?.startsWith('attachments-v2:'))keys.push(key);}
+      for(const key of keys)this.store.removeItem(key);
+    }catch{}
+    this.reset();
   }
   async thumbnailBlob(file){
     let width,height,source;
@@ -146,6 +210,7 @@ class ChatAttachments {
     this.root.replaceChildren();this.button.disabled=!this.key||this.locked;
     this.drop?.setAttribute('data-drop-hint',t('松开以添加附件'));
     if(this.error)this.root.append(node('p',t(this.error),'error'));
+    if(this.expired)this.root.append(node('p',t('部分附件已过期，请重新添加：')+this.expired,'error'));
     for(const row of this.rows){
       const card=node('div',null,'attachment-chip'),info=node('div',null,'attachment-info');
       if(row.image){
@@ -168,9 +233,9 @@ class ChatAttachments {
         retry.onclick=()=>{row.status='pending';this.uploadPending(this.key,this.rows);};card.append(retry);
       }
       const remove=node('button',null,'attachment-remove');remove.append(BridgeIcons.close());remove.type='button';remove.disabled=this.locked;remove.setAttribute('aria-label',t('移除附件')+' '+row.name);
-      remove.onclick=()=>{this.rows.splice(this.rows.indexOf(row),1);this.error='';this.save(this.key,this.rows);this.render();};card.append(remove);this.root.append(card);
+      remove.onclick=()=>{this.rows.splice(this.rows.indexOf(row),1);this.error='';this.expired='';this.save(this.key,this.rows);this.render();};card.append(remove);this.root.append(card);
     }
-    this.root.hidden=!this.rows.length&&!this.error;this.onChange?.();
+    this.root.hidden=!this.rows.length&&!this.error&&!this.expired;this.onChange?.();
   }
 }
 if(typeof module!=='undefined')module.exports={ChatAttachments};

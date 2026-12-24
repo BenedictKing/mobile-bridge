@@ -647,17 +647,9 @@ func (s *Server) acpAttachmentInputs(threadID string, session *acpruntime.Sessio
 		image, _ := file.MustGet("image").(string)
 		files = append(files, acpadapter.FileSpec{Name: name, Path: path, Image: image != ""})
 	}
-	var extra []*jsoncompat.Object
-	if len(files) > 0 {
-		blocks, err := acpadapter.AttachmentBlocks(session.Process.Capabilities, files)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, value := range blocks.Items {
-			if block, ok := value.(*jsoncompat.Object); ok {
-				extra = append(extra, block)
-			}
-		}
+	extra, err := acpadapter.PromptAttachments(session.Process.Capabilities, files)
+	if err != nil {
+		return nil, nil, err
 	}
 	return files, extra, nil
 }

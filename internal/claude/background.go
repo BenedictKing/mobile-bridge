@@ -14,8 +14,9 @@ import (
 // Claude Code answers a background launch at once: the tool result is only a
 // receipt, and the work ends later with a <task-notification>. That holds for
 // shell commands (run_in_background, a timeout, a message arriving mid-run)
-// and for sub-agents alike, so a launched row stays in progress until the
-// notification, a TaskStop, or a long silence of both transcript and task.
+// and for sub-agents and workflows alike, so a launched row stays in progress
+// until the notification, a TaskStop, or a long silence of both transcript and
+// task.
 
 // agentStaleAfter outlasts Claude Code's longest foreground command (ten
 // minutes), during which a working sub-agent writes nothing.
@@ -55,6 +56,8 @@ type taskSource struct {
 	// toolID is the call that launched the agent. A fork's transcript repeats
 	// it, and it says nothing about the agent's own work.
 	toolID string
+	// workflow marks a run of many agents; path is then the run's directory.
+	workflow *workflowRun
 }
 
 type backgroundLaunch struct {
@@ -63,6 +66,14 @@ type backgroundLaunch struct {
 	source     taskSource
 	launchedAt time.Time
 	settled    bool
+	// The rest serves workflows, whose row is checked against the run's files
+	// once the transcript is folded (see trackWorkflow). lostAt is when a
+	// notice declared the run over without having seen its end; superseded says
+	// that a later call took the run over.
+	card           *jsoncompat.Object
+	status, detail string
+	lostAt         time.Time
+	superseded     bool
 }
 
 // backgroundTasks follows one transcript's launches while it is folded.
@@ -100,6 +111,15 @@ func (t *backgroundTasks) toolResult(event *jsoncompat.Object, toolID string, co
 	if sole {
 		response, _ = event.MustGet("toolUseResult").(*jsoncompat.Object)
 	}
+	if run := launchedWorkflow(t.mainPath, response, content, eventTime(event)); run != nil && !failed && toolID != "" {
+		t.resumeWorkflow(run.runID)
+		launch := &backgroundLaunch{taskID: run.taskID, toolID: toolID, launchedAt: run.launchedAt,
+			source: taskSource{path: run.dir(), workflow: run}, card: run.card(nil, nil)}
+		t.launches[run.taskID] = launch
+		t.show(launch, "in_progress", "")
+		t.settleEarly(launch)
+		return
+	}
 	taskID, agent := launchedTask(response, content)
 	if failed || toolID == "" || !taskIDPattern.MatchString(taskID) {
 		t.builder.ToolResult(toolID, content, failed)
@@ -124,9 +144,13 @@ func (t *backgroundTasks) toolResult(event *jsoncompat.Object, toolID string, co
 		}
 	}
 	t.builder.BackgroundTaskSource(toolID, readable)
-	if text, ok := t.early[taskID]; ok {
-		delete(t.early, taskID)
-		t.settle(launch, text)
+	t.settleEarly(launch)
+}
+
+func (t *backgroundTasks) settleEarly(launch *backgroundLaunch) {
+	if text, ok := t.early[launch.taskID]; ok {
+		delete(t.early, launch.taskID)
+		t.settle(launch, text, launch.launchedAt)
 	}
 }
 
@@ -193,7 +217,7 @@ func (t *backgroundTasks) control(response *jsoncompat.Object, at time.Time) {
 // notify applies a task notification to the launches it names and reports
 // whether it named any. The same notification is logged when it is enqueued
 // and, usually, again when the model receives it (delivered).
-func (t *backgroundTasks) notify(text string, delivered bool) bool {
+func (t *backgroundTasks) notify(text string, delivered bool, at time.Time) bool {
 	text = strings.TrimSpace(text)
 	if !strings.HasPrefix(text, "<task-notification>") {
 		return false
@@ -216,7 +240,7 @@ func (t *backgroundTasks) notify(text string, delivered bool) bool {
 		}
 		known = true
 		if !applied {
-			t.settle(launch, text)
+			t.settle(launch, text, at)
 		}
 	}
 	return known
@@ -238,9 +262,25 @@ func notificationTaskIDs(text string) []string {
 	return ids
 }
 
-func (t *backgroundTasks) settle(launch *backgroundLaunch, text string) {
+func (t *backgroundTasks) settle(launch *backgroundLaunch, text string, at time.Time) {
+	if launch.superseded {
+		return
+	}
 	status, summary := notificationOutcome(text)
 	launch.settled = status != "in_progress"
+	if launch.source.workflow != nil {
+		launch.lostAt = time.Time{}
+		switch {
+		case strings.Contains(summary, workflowLostNote):
+			launch.lostAt, summary = at, workflowLostText
+		case status == "completed" || status == "in_progress":
+			// The result is the script's return value, written for the model;
+			// the agents' own results are read with the progress.
+			summary = ""
+		}
+		t.show(launch, status, summary)
+		return
+	}
 	if !launch.source.agent {
 		t.show(launch, status, backgroundSummary(status, summary))
 		return
@@ -259,6 +299,18 @@ func (t *backgroundTasks) settle(launch *backgroundLaunch, text string) {
 }
 
 func (t *backgroundTasks) show(launch *backgroundLaunch, status, detail string) {
+	if run := launch.source.workflow; run != nil {
+		launch.status, launch.detail, run.ended = status, detail, status
+		if status == "in_progress" {
+			run.ended = ""
+		}
+		readable := launch.taskID
+		if launch.superseded {
+			readable = ""
+		}
+		t.builder.Workflow(launch.toolID, status, readable, launch.card, detail)
+		return
+	}
 	if launch.source.agent {
 		t.builder.BackgroundAgent(launch.toolID, status, detail)
 		return
@@ -308,6 +360,9 @@ func backgroundSummary(status, summary string) string {
 func (t *backgroundTasks) finish(stale bool, mainModified time.Time, watches forkedSkillWatches) []acpview.BackgroundWork {
 	open := []acpview.BackgroundWork{}
 	for _, launch := range t.launches {
+		if launch.source.workflow != nil && watches != nil {
+			t.trackWorkflow(launch, watches)
+		}
 		if launch.settled {
 			continue
 		}
@@ -329,7 +384,7 @@ func (t *backgroundTasks) finish(stale bool, mainModified time.Time, watches for
 			}
 		}
 		quiet := historyStaleAfter
-		if launch.source.agent {
+		if launch.source.agent || launch.source.workflow != nil {
 			quiet = agentStaleAfter
 		}
 		deadline := last.Add(quiet)
@@ -352,7 +407,7 @@ func (t *backgroundTasks) finish(stale bool, mainModified time.Time, watches for
 // sources lists the readable tasks by id.
 func (t *backgroundTasks) sources(into map[string]taskSource) {
 	for id, launch := range t.launches {
-		if launch.source.path != "" {
+		if launch.source.path != "" && !launch.superseded {
 			into[id] = launch.source
 		}
 	}

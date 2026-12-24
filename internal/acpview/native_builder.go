@@ -223,6 +223,21 @@ func (b *NativeBuilder) BackgroundAgent(id, status, output string) {
 	b.view.OnUpdate(update)
 }
 
+// Workflow reports a run of many agents that goes on beside the turn. card is
+// what the row shows about it (see workflowRow), output says why it failed, and
+// taskID is as for BackgroundTaskSource.
+func (b *NativeBuilder) Workflow(id, status, taskID string, card *jsoncompat.Object, output string) {
+	message := b.view.toolIndex[id]
+	if message == nil {
+		return
+	}
+	workflowRow(message, card)
+	message.Set("status", statusMap(status))
+	message.Set("output", output)
+	message.Set(backgroundKey, id)
+	message.Set("backgroundTaskId", taskID)
+}
+
 // BackgroundTaskSource marks a row as background work, so a later read can
 // update it in place (see View.SyncBackground). taskID, when its progress is
 // readable, is the agent's own id a client asks the gateway with; where the

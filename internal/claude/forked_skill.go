@@ -95,11 +95,29 @@ func (w forkedSkillWatches) changed() bool {
 	return false
 }
 
+// forkedSkillStat reads a file's state, or for a directory that of the files in
+// it taken together.
 func forkedSkillStat(path string) forkedSkillWatch {
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+	info, err := os.Stat(path)
+	if err != nil {
+		return forkedSkillWatch{}
+	}
+	if info.Mode().IsRegular() {
 		return forkedSkillWatch{modified: info.ModTime(), size: info.Size()}
 	}
-	return forkedSkillWatch{}
+	state := forkedSkillWatch{}
+	entries, _ := os.ReadDir(path)
+	for _, entry := range entries {
+		file, err := entry.Info()
+		if err != nil || !file.Mode().IsRegular() {
+			continue
+		}
+		state.size += file.Size()
+		if file.ModTime().After(state.modified) {
+			state.modified = file.ModTime()
+		}
+	}
+	return state
 }
 
 func (s forkedSkill) project(builder *acpview.NativeBuilder, mainPath string, watches forkedSkillWatches) acpview.BackgroundWork {

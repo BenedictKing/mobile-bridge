@@ -14,6 +14,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
+	"github.com/BenedictKing/mobile-bridge/internal/textutil"
 )
 
 // ImageType mirrors bridge/uploads.py image_type magic sniffing.
@@ -78,6 +79,32 @@ func AttachmentBlocks(capabilities *jsoncompat.Object, files []FileSpec) (*jsonc
 			block.Set("name", item.Name)
 			block.Set("uri", FileURI(item.Path))
 			blocks.Items = append(blocks.Items, block)
+		}
+	}
+	return blocks, nil
+}
+
+// PromptAttachments returns the content blocks a prompt carries for the given
+// files, led by a note that tells the agent what each one is called.
+func PromptAttachments(capabilities *jsoncompat.Object, files []FileSpec) ([]*jsoncompat.Object, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	list, err := AttachmentBlocks(capabilities, files)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]textutil.AttachedFile, 0, len(files))
+	for _, file := range files {
+		names = append(names, textutil.AttachedFile{Image: file.Image, Name: file.Name, Path: file.Path})
+	}
+	note := jsoncompat.NewObject()
+	note.Set("type", "text")
+	note.Set("text", textutil.AttachedFilesNote(names))
+	blocks := []*jsoncompat.Object{note}
+	for _, item := range list.Items {
+		if block, ok := item.(*jsoncompat.Object); ok {
+			blocks = append(blocks, block)
 		}
 	}
 	return blocks, nil

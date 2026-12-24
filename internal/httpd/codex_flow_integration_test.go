@@ -162,7 +162,7 @@ func TestOfficialCodexQueueDuringToolCall(t *testing.T) {
 		if !strings.Contains(body, "<persistent_mode>") {
 			t.Error("native persistent mode was not applied to the model request")
 		}
-		for _, token := range []string{"function_call_output", "extra-A", "extra-B", file + "/internal/original.txt", `"type":"input_image"`} {
+		for _, token := range []string{"function_call_output", "extra-A", "extra-B", file + "/internal/original/fixture.txt", `"type":"input_image"`} {
 			if strings.Count(body, token) != 1 {
 				t.Errorf("second request: %q count %d", token, strings.Count(body, token))
 			}
