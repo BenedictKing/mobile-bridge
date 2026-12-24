@@ -153,6 +153,133 @@ func TestToolCallWithoutDescriptionKeepsAgentTitle(t *testing.T) {
 	}
 }
 
+// claude-agent-acp 以合成工具调用「Compact conversation」上报上下文压缩：
+// 它归一成压缩行，终态报告落在同一行，并带上边界给出的触发方式。
+func TestCompactionToolCallBecomesCompactionRow(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("/compact")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"compact-1","title":"Compact conversation","kind":"think","status":"in_progress","_meta":{"claudeCode":{"toolName":"compact"}}}`))
+	messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	message, _ := messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("kind") != "contextCompaction" || message.MustGet("role") != "activity" ||
+		message.MustGet("status") != "inProgress" || message.MustGet("title") != "contextCompaction" {
+		t.Fatalf("压缩中: %s", jsoncompat.EncodeCompact(message))
+	}
+	if message.MustGet("compactionSource") != nil {
+		t.Fatalf("开场报告不带触发方式: %s", jsoncompat.EncodeCompact(message))
+	}
+
+	// 成功：先报终态，压缩边界随后才补触发方式与 token 数。
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"compact-1","status":"completed","_meta":{"claudeCode":{"toolName":"compact"}}}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"compact-1","rawOutput":{"trigger":"manual","preTokens":234689,"durationMs":100641},"_meta":{"claudeCode":{"toolName":"compact"}}}`))
+	view.EndTurn("end_turn")
+	messages, _ = view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	if len(messages.Items) != 2 {
+		t.Fatalf("各次报告应更新同一行，got %d 行: %s", len(messages.Items), jsoncompat.EncodeCompact(view.Turns[0]))
+	}
+	message, _ = messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("status") != "completed" || message.MustGet("compactionSource") != "manual" ||
+		message.MustGet("output") != "" {
+		t.Fatalf("已完成: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+func TestCompactionToolCallFailureKeepsReasonOnRow(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("/compact")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"compact-1","title":"Compact conversation","kind":"think","status":"in_progress"}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"compact-1","status":"failed","content":[{"type":"text","text":"Compaction failed: prompt is too long"}],"rawOutput":{"error":"prompt is too long"}}`))
+	message := compactionRowOf(t, view)
+	if message.MustGet("status") != "failed" || message.MustGet("output") != "Compaction failed: prompt is too long" {
+		t.Fatalf("失败原因应留在压缩行: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+// 开场状态可能缺席：首帧即终态时仍生成压缩行，不落到普通工具行。
+func TestTerminalCompactionToolCallWithoutOpening(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("继续")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"compact-1","title":"Compact conversation","kind":"think","status":"completed","rawOutput":{"trigger":"auto","preTokens":470000,"postTokens":18000}}`))
+	message := compactionRowOf(t, view)
+	if message.MustGet("kind") != "contextCompaction" || message.MustGet("status") != "completed" ||
+		message.MustGet("compactionSource") != "automatic" {
+		t.Fatalf("终态首帧: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+// 压缩中被打断：合成工具调用不会收到终态，回合结束时记为已中断；
+// 正常结束的回合不据此推断成功。
+func TestCompactionRowSettlesWithUnsuccessfulTurn(t *testing.T) {
+	for _, end := range []struct {
+		name string
+		run  func(*View)
+	}{
+		{"cancelled", func(view *View) { view.EndTurn("cancelled") }},
+		{"failed", func(view *View) { view.FailTurn("connection closed") }},
+	} {
+		view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+		view.BeginTurn("/compact")
+		view.OnUpdate(notification(t,
+			`{"sessionUpdate":"tool_call","toolCallId":"compact-1","title":"Compact conversation","kind":"think","status":"in_progress"}`))
+		end.run(view)
+		if message := compactionRowOf(t, view); message.MustGet("status") != "interrupted" {
+			t.Fatalf("%s: 压缩行 = %s，应为 interrupted", end.name, jsoncompat.EncodeCompact(message))
+		}
+	}
+
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("/compact")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"compact-1","title":"Compact conversation","kind":"think","status":"in_progress"}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"compact-1","status":"completed"}`))
+	view.BeginTurn("继续")
+	view.EndTurn("cancelled")
+	turns, _ := view.Snapshot().MustGet("turns").(*jsoncompat.Array)
+	first, _ := turns.Items[0].(*jsoncompat.Object)
+	messages, _ := first.MustGet("messages").(*jsoncompat.Array)
+	if message, _ := messages.Items[1].(*jsoncompat.Object); message.MustGet("status") != "completed" {
+		t.Fatalf("已报告完成的压缩不随后续回合改写: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+// 只有合成的压缩调用才归一；claude-agent-acp 转发的普通工具调用仍是工具行。
+func TestRegularClaudeCodeToolCallStaysToolRow(t *testing.T) {
+	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
+	view.BeginTurn("检查文件")
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Bash","kind":"execute","status":"in_progress","rawInput":{"command":"ls"},"_meta":{"claudeCode":{"toolName":"Bash"}}}`))
+	view.OnUpdate(notification(t,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","text":"file"}],"_meta":{"claudeCode":{"toolName":"Bash"}}}`))
+	messages, _ := view.Turns[0].MustGet("messages").(*jsoncompat.Array)
+	message, _ := messages.Items[1].(*jsoncompat.Object)
+	if message.MustGet("kind") != "toolCall" || message.MustGet("title") != "Bash" ||
+		message.MustGet("status") != "completed" || message.MustGet("compactionSource") != nil {
+		t.Fatalf("普通工具行被改写: %s", jsoncompat.EncodeCompact(message))
+	}
+}
+
+// compactionRowOf 返回当前回合里唯一的压缩行。
+func compactionRowOf(t *testing.T, view *View) *jsoncompat.Object {
+	t.Helper()
+	turn := view.Turns[len(view.Turns)-1]
+	messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+	for _, item := range messages.Items {
+		message, _ := item.(*jsoncompat.Object)
+		if message != nil && message.MustGet("kind") == "contextCompaction" {
+			return message
+		}
+	}
+	t.Fatalf("当前回合没有压缩行: %s", jsoncompat.EncodeCompact(turn))
+	return nil
+}
+
 func TestTerminalToolCallDoesNotMergeAmbiguousParallelCalls(t *testing.T) {
 	view := NewView("sess-1", "标题", "/work", func() float64 { return 0 })
 	view.BeginTurn("并行检查")

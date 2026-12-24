@@ -189,7 +189,7 @@ const webSearchContent=(row,text)=>{
   const status={inProgress:'进行中',failed:'失败',interrupted:'已中断',cancelled:'已取消'}[row.status];
   return {label:[timelineText(title),short,status&&timelineText(status)].filter(Boolean).join(' · '),body};
 };
-const compactionStatusText=status=>timelineText({inProgress:'压缩中',completed:'已完成',interrupted:'已中断'}[status]||'状态待同步');
+const compactionStatusText=status=>timelineText({inProgress:'压缩中',completed:'已完成',interrupted:'已中断',failed:'失败'}[status]||'状态待同步');
 const compactionContent=(row,text)=>{
   let status=row.status,source,value;
   try{value=JSON.parse(text);}catch{}

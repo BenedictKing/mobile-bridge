@@ -302,6 +302,7 @@ func (v *View) EndTurn(stopReason string) {
 			}
 			turn.Set("stopReason", stopReason)
 		}
+		settleCompaction(turn)
 	}
 	v.Status = "idle"
 }
@@ -318,6 +319,7 @@ func (v *View) FailTurn(message any) {
 			entry.Set("text", jsoncompat.PyStr(message))
 			messages(turn).Items = append(messages(turn).Items, entry)
 		}
+		settleCompaction(turn)
 	}
 	v.Status = "idle"
 }
@@ -605,6 +607,89 @@ func toolTitle(update *jsoncompat.Object) any {
 	return update.MustGet("title")
 }
 
+// compactionToolTitle is the fixed title of claude-agent-acp's synthetic tool
+// call: the presentation context compaction takes for clients that do not
+// advertise the ACP compaction updates. It is not a tool call; the view folds
+// it onto the compaction row the history projection already renders.
+const compactionToolTitle = "Compact conversation"
+
+// isCompactionToolCall recognizes that synthetic call. The wrapper names the
+// tool in _meta; the title alone covers builds without the key.
+func isCompactionToolCall(update *jsoncompat.Object, title string) bool {
+	if meta := obj(update.MustGet("_meta")); meta != nil {
+		if claudeCode := obj(meta.MustGet("claudeCode")); claudeCode != nil && claudeCode.MustGet("toolName") == "compact" {
+			return true
+		}
+	}
+	return title == compactionToolTitle
+}
+
+// compactionSource reads the trigger the wrapper reports in rawOutput on the
+// terminal update, in the trigger vocabulary of history compaction rows. An
+// idle compaction is one the adapter started on its own, so it is automatic.
+func compactionSource(update *jsoncompat.Object) string {
+	facts := obj(update.MustGet("rawOutput"))
+	if facts == nil {
+		return ""
+	}
+	switch facts.MustGet("trigger") {
+	case "manual":
+		return "manual"
+	case "auto", "automatic", "idle":
+		return "automatic"
+	}
+	return ""
+}
+
+// settleCompaction closes a compaction the agent never reported. A turn that
+// ends without success interrupts it: claude-agent-acp's legacy tool call
+// deliberately stays in_progress there. A completed turn leaves the row alone,
+// since only the agent's terminal report says the compaction succeeded.
+func settleCompaction(turn *jsoncompat.Object) {
+	if status, _ := turn.MustGet("status").(string); status == "completed" {
+		return
+	}
+	for _, item := range messages(turn).Items {
+		message := obj(item)
+		if message != nil && message.MustGet("kind") == "contextCompaction" && message.MustGet("status") == "inProgress" {
+			message.Set("status", "interrupted")
+		}
+	}
+}
+
+// compactionRow appends the live compaction row for a synthetic tool call,
+// keyed by call id so its later reports land on the same row.
+func (v *View) compactionRow(callID string, update *jsoncompat.Object) {
+	message := jsoncompat.NewObject()
+	message.Set("id", v.nextID("tool"))
+	message.Set("kind", "contextCompaction")
+	message.Set("role", "activity")
+	message.Set("title", "contextCompaction")
+	message.Set("text", "")
+	message.Set("output", "")
+	message.Set("status", statusMap(getDefault(update, "status", nil)))
+	updateCompaction(message, update)
+	messages(v.assistantTurn()).Items = append(messages(v.assistantTurn()).Items, message)
+	if callID != "" {
+		v.toolIndex[callID] = message
+	}
+}
+
+// updateCompaction applies one compaction report to its row: the status when
+// the agent sends one, the trigger once it is known, and the failure text the
+// wrapper puts in content as the row's readable body.
+func updateCompaction(message, update *jsoncompat.Object) {
+	if status := getDefault(update, "status", nil); jsoncompat.Truthy(status) {
+		message.Set("status", statusMap(status))
+	}
+	if source := compactionSource(update); source != "" {
+		message.Set("compactionSource", source)
+	}
+	if output := flattenContentText(update.MustGet("content")); output != "" {
+		message.Set("output", output)
+	}
+}
+
 // foldTerminalToolCall handles agents that report a result as a fresh
 // tool_call with a new event id instead of tool_call_update. CodeBuddy carries
 // the same command and description on both rows; only a unique pending match
@@ -732,6 +817,10 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		if v.foldTerminalToolCall(callID, update) {
 			return
 		}
+		if isCompactionToolCall(update, titleInput) {
+			v.compactionRow(callID, update)
+			return
+		}
 		metadata := SubagentMeta(update.MustGet("rawInput"), titleInput)
 		message := jsoncompat.NewObject()
 		message.Set("id", v.nextID("tool"))
@@ -783,6 +872,10 @@ func (v *View) apply(kind string, update *jsoncompat.Object) {
 		callID, _ := update.MustGet("toolCallId").(string)
 		message := v.toolIndex[callID]
 		if message == nil || backgroundUpdate(message, callID, update) {
+			return
+		}
+		if message.MustGet("kind") == "contextCompaction" {
+			updateCompaction(message, update)
 			return
 		}
 		if status := getDefault(update, "status", nil); jsoncompat.Truthy(status) {

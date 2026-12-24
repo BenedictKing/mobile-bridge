@@ -1370,6 +1370,29 @@ test('Claude compaction summary folds behind a heading with its trigger',()=>{
   timeline.dispose();
 });
 
+test('live Claude compaction reports read as the compaction status line',()=>{
+  const{timeline}=setup();
+  // claude-agent-acp 的合成工具调用由网关归一成压缩行：进行中、完成后带触发方式、
+  // 失败可展开原因、被打断记为已中断。完成后不能只剩标题，也不能停在「压缩中」。
+  const row={role:'activity',kind:'contextCompaction',title:'contextCompaction'};
+  for(const [status,label] of [['inProgress','上下文压缩 · 压缩中'],['completed','上下文压缩 · 已完成'],['interrupted','上下文压缩 · 已中断']]){
+    const node=timeline.renderRow({...row,key:status,status},false);
+    assert.equal(node.tagName,'DIV');
+    assert.equal(node.children[0].textContent,label);
+    assert.equal(node.children[1].hidden,true);
+  }
+  const manual=timeline.renderRow({...row,key:'manual',status:'completed',compactionSource:'manual'},false);
+  assert.equal(manual.children[0].textContent,'上下文压缩 · 已完成 · 手动触发');
+  const automatic=timeline.renderRow({...row,key:'automatic',status:'completed',compactionSource:'automatic'},false);
+  assert.equal(automatic.children[0].textContent,'上下文压缩 · 已完成 · 自动触发');
+  const failed=timeline.renderRow({...row,key:'failed',status:'failed',truncated:true,text:'Compaction failed: prompt is too long'},false);
+  assert.equal(failed.tagName,'DETAILS');
+  assert.equal(failed.children[0].textContent,'上下文压缩 · 失败');
+  assert.equal(failed.children[1].hidden,false);
+  assert.equal(failed.children[1].textContent,'Compaction failed: prompt is too long');
+  timeline.dispose();
+});
+
 test('short local command output shows in full without a fold triangle',()=>{
   const{timeline}=setup();
   // 活动行一律标 truncated；不足 180 字的预览已是全文，不该再给折叠三角和「展开完整内容」。
