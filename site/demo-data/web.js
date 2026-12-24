@@ -80,9 +80,10 @@ let userSettings={defaultCompact:'main',newChatWorktree:{enabled:false,base:'fre
 
 // 账号池夹具（模块作用域，各请求共用）：详情按 kind 现算。面板上的备注、切换、删除、设置改的就是它，
 // 刷新与读详情返回同一份，点完按钮池不会变空。
+const demoDay=days=>new Date(now+days*86400000).toISOString().slice(0,10);
 const poolFixtures={
  kimi:{accounts:[{id:'kimi-1',label:'Kimi 主号',active:true,status:'active',quota:{membership:{tier:'Andante'},windows:[{windowDurationMins:300,remainingPercent:64}]}}],autoSwitch:true,history:[]},
- zcode:{accounts:[{id:'zcode-1',label:'z.ai 账号',active:true,status:'active',quota:{resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1}}}],autoSwitch:true,history:[]},
+ zcode:{accounts:[{id:'zcode-1',label:'z.ai 账号',active:true,status:'active',levelName:'Pro',plan:{version:'V2',billingCycle:'monthly',renewDate:demoDay(24),expireDate:''},quotaUpdatedAt:now-4*60000,quota:{levelName:'Pro',limits:[{name:'Token 用量',windowUnit:'minute',windowDuration:300,used:860,limit:1000,resetAt:new Date(now+97*60000).toISOString()}],weekly:{name:'周额度',windowUnit:'week',used:320,limit:1000,resetAt:new Date(now+4*86400000).toISOString()},resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1,fiveHourExpireAt:now+21*86400000,weekExpireAt:now+26*86400000}}}],autoSwitch:true,autoResetCard:true,history:[]},
  minimax:{accounts:[{id:'minimax-1',label:T('MiniMax 国内版','MiniMax'),region:'cn',active:true,status:'active'}],autoSwitch:true,history:[]},
  workbuddy:{accounts:[{id:'workbuddy-1',label:T('CodeBuddy 国内版','CodeBuddy'),nickname:T('工作号','Work ID'),active:true,status:'active',quota:{membership:{tier:T('国内版','China')},credits:{resources:[{packageName:T('每日积分','Daily credits'),total:2000,remaining:1460}]}},checkinAt:now-3*3600000,checkinNote:T('签到成功，+100 积分','Checked in, +100 credits')}],autoSwitch:true,history:[]},
 };
@@ -182,13 +183,21 @@ window.fetch=async(input,options={})=>{
   return response(notificationPolicyDefaults);
  }
  if(p==='/api/notifications/defaults')return response({requests:true,completion:false});
- const poolAction=p.match(/^\/api\/pool\/(kimi|zcode|minimax|workbuddy)\/(remark|refresh|switch|remove|settings)$/);
+ const poolAction=p.match(/^\/api\/pool\/(kimi|zcode|minimax|workbuddy)\/(remark|refresh|switch|remove|settings|reset-card)$/);
  if(poolAction){
   const [,kind,action]=poolAction,pool=poolFixtures[kind];
   if(action==='remark')poolRemarks[body.id]=String(body.name||'').trim();
   if(action==='switch')for(const row of pool.accounts)row.active=row.id===body.id;
   if(action==='remove')pool.accounts=pool.accounts.filter(row=>row.id!==body.id);
   if(action==='settings'&&typeof body.autoSwitch==='boolean')pool.autoSwitch=body.autoSwitch;
+  if(action==='settings'&&typeof body.autoResetCard==='boolean')pool.autoResetCard=body.autoResetCard;
+  if(action==='reset-card'){
+   const quota=pool.accounts.find(row=>row.id===body.id)?.quota,cards=quota?.resetCredits,week=body.resetType==='WEEK';
+   if(!cards?.[week?'weekCards':'fiveHourCards'])return response({error:'当前没有可用重置卡'},400);
+   cards[week?'weekCards':'fiveHourCards']--;cards.availableCount--;
+   quota.limits[0].used=0;quota.limits[0].resetAt='';if(week)quota.weekly.used=0;
+   return response({...poolDetail(kind),resetCard:{id:body.id,outcome:'used',refreshed:true}});
+  }
   return response(poolDetail(kind));
  }
  if(p==='/api/pool/kimi')return response(poolDetail('kimi'));

@@ -225,6 +225,33 @@ func TestPoolThresholdSettingsRoute(t *testing.T) {
 	if response.Code != http.StatusOK || server.Pool.AutoSwitchEnabled("zcode") {
 		t.Fatalf("legacy autoSwitch request: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// 自动用卡是独立开关：关掉自动切换不影响它，只有 ZCode 有。
+	if !server.Pool.AutoResetCardEnabled("zcode") || jsonObject(t, response.Body.String()).MustGet("autoResetCard") != true {
+		t.Fatalf("autoResetCard must stay on: %s", response.Body.String())
+	}
+	response = poolRoute(t, server, http.MethodPost, "/api/pool/zcode/settings", `{"autoResetCard":false}`)
+	if response.Code != http.StatusOK || server.Pool.AutoResetCardEnabled("zcode") {
+		t.Fatalf("autoResetCard: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if response = poolRoute(t, server, http.MethodPost, "/api/pool/kimi/settings", `{"autoResetCard":true}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("kimi has no cards: status=%d", response.Code)
+	}
+}
+
+func TestPoolResetCardRouteValidates(t *testing.T) {
+	server := newPoolRouteServer(t)
+	for body, want := range map[string]string{
+		`{}`:          "缺少目标账号",
+		`{"id":"z1"}`: "请先确认",
+		`{"id":"z1","confirmed":true,"requestId":"request-0001"}`:                          "类型无效",
+		`{"id":"z1","confirmed":true,"resetType":"WEEK","requestId":"bad id"}`:             "标识无效",
+		`{"id":"zmissing","confirmed":true,"resetType":"WEEK","requestId":"request-0001"}`: "找不到账号",
+	} {
+		response := poolRoute(t, server, http.MethodPost, "/api/pool/zcode/reset-card", body)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {
+			t.Errorf("%s: status=%d body=%s", body, response.Code, response.Body.String())
+		}
+	}
 }
 
 // WorkBuddy 快照里的积分汇总是 float64，而 jsoncompat 只编码整数：视图层没

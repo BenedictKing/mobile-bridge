@@ -135,7 +135,7 @@ class AccountPanel {
     const prompt=(retry?t('确认重试同一次重置？'):t('确认使用一张重置卡？'))+'\n'+
       (value.email||t('ChatGPT 账号'))+'\n'+(card?.title||t('重置卡'))+'\n'+t('成功后会消耗一张卡，重置符合条件的账号额度。');
     if(!window.confirm(prompt))return;
-    const attempt=retry?this.pending:{requestId:crypto.randomUUID(),accountKey:value.accountKey,creditId};
+    const attempt=retry?this.pending:{requestId:typeof uuid==='function'?uuid():crypto.randomUUID(),accountKey:value.accountKey,creditId};
     if(!attempt)return;
     this.pending=attempt;this.busy=true;this.message='';this.error='';this.render();
     const generation=this.generation;

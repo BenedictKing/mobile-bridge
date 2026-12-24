@@ -314,6 +314,10 @@ type Quota struct {
 	ResetCredits *ZcodeResetStatus `json:"resetCredits,omitempty"`
 	LevelName    string            `json:"levelName,omitempty"`
 	Region       string            `json:"region,omitempty"`
+
+	// The zcode monitor endpoint and token that answered this read; the
+	// subscription query goes to the same host. Never stored.
+	monitorURL, monitorToken string
 }
 
 var windowUnitMap = map[string]string{

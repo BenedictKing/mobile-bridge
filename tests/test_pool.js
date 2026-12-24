@@ -607,3 +607,99 @@ test('a quota window is labelled by name and length without repeating the length
   for(const label of ['Token 用量 · 5 小时','积分用量 · 5 小时','5小时额度','MCP 用量 · 辅助','5 小时','周额度'])
     assert.ok(text.includes(label),`missing ${label} in ${JSON.stringify(text)}`);
 });
+
+function zcodeAccount(extra={},quota={}){
+  return {id:'z1',label:'账号-1766',status:'active',levelName:'Pro',plan:{version:'V2',billingCycle:'monthly',renewDate:'2027-01-24',expireDate:''},...extra,quota:{
+    levelName:'Pro',limits:[{name:'Token 用量',used:1000,limit:1000,windowUnit:'minute',windowDuration:300,resetAt:'2099-01-01T00:00:00Z'},{name:'MCP 用量',used:0,limit:1000,auxiliary:true}],
+    weekly:{name:'周额度',used:320,limit:1000,windowUnit:'week'},
+    resetCredits:{availableCount:1,fiveHourCards:1,weekCards:0,fiveHourExpireAt:Date.UTC(2099,0,20),weekExpireAt:null},...quota}};
+}
+function zcodeCards(row){
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new FakeNode(tag)};
+  const made=fixture('zcode');
+  made.panel.value.accounts=[row];made.panel.render();
+  made.texts=()=>find(made.root,node=>!!node.textContent).map(node=>node.textContent);
+  made.buttons=()=>find(made.root,node=>node.tag==='button'&&/卡$/.test(node.textContent));
+  return made;
+}
+
+test('a ZCode card shows the plan generation, level and subscription date',()=>{
+  let {texts}=zcodeCards(zcodeAccount());
+  for(const text of ['套餐','V2 Pro','包月 · 2027-01-24 自动续费'])assert.ok(texts().includes(text),text+' in '+JSON.stringify(texts()));
+  ({texts}=zcodeCards(zcodeAccount({levelName:'Lite',plan:{version:'V1',billingCycle:'',renewDate:'',expireDate:'2027-02-01'}},{levelName:'Lite',weekly:null})));
+  assert.ok(texts().includes('V1 Lite'));assert.ok(texts().includes('2027-02-01 到期'));
+  // 版本或订阅读不到时只显示能确定的部分。
+  ({texts}=zcodeCards(zcodeAccount({plan:undefined,levelName:'Start Plan'},{levelName:'Start Plan'})));
+  assert.ok(texts().includes('Start Plan'));
+});
+
+test('a held reset card can be used from the card after confirmation, standby accounts included',async()=>{
+  const {panel,calls,buttons,texts}=zcodeCards(zcodeAccount()),prompts=[],notices=[];
+  let agree=false;
+  globalThis.window={confirm:text=>{prompts.push(text);return agree;}};
+  globalThis.BridgeFeedback={ok:text=>notices.push(text)};
+  try{
+    assert.deepEqual(buttons().map(button=>[button.textContent,button.disabled]),[['使用 5 小时卡',false]],'只列出持有的卡');
+    assert.ok(texts().some(text=>/^5 小时：1 · 周卡：0 · 最早 .+ 到期$/.test(text)));
+    await buttons()[0].onclick();
+    assert.equal(calls.length,0,'取消确认不发请求');
+    assert.match(prompts[0],/账号-1766/);assert.match(prompts[0],/5 小时额度已用 100%/);assert.doesNotMatch(prompts[0],/周额度已用尽/);
+    agree=true;
+    await buttons()[0].onclick();
+    assert.equal(calls[0].action,'reset-card');
+    assert.deepEqual({...calls[0].payload,requestId:''},{id:'z1',resetType:'FIVE_HOUR',requestId:'',confirmed:true});
+    assert.match(calls[0].payload.requestId,/^[a-zA-Z0-9-]{8,64}$/);
+    assert.deepEqual(notices,['已使用重置卡，额度已刷新']);
+    await buttons()[0].onclick();
+    assert.notEqual(calls[1].payload.requestId,calls[0].payload.requestId,'成功后的下一次是新请求');
+    assert.equal(panel.resets.size,0);
+  }finally{delete globalThis.BridgeFeedback;}
+});
+
+test('a failed reset stays on its card and is retried under the same request id',async()=>{
+  const {panel,buttons,texts}=zcodeCards(zcodeAccount()),ids=[],notices=[];
+  globalThis.window={confirm:()=>true};
+  globalThis.BridgeFeedback={ok:text=>notices.push(text)};
+  try{
+    const value=panel.value;
+    panel.read=async()=>value;
+    panel.request=async(action,payload)=>{ids.push(payload.requestId);if(ids.length===1)throw Error('重置结果不明，请稍后重试：HTTP 502');return {...value,resetCard:{id:'z1',outcome:'used',refreshed:false}};};
+    await buttons()[0].onclick();
+    assert.ok(texts().includes('重置结果不明，请稍后重试：HTTP 502'));
+    assert.deepEqual(notices,[]);
+    await buttons()[0].onclick();
+    assert.equal(ids[1],ids[0]);
+    assert.deepEqual(notices,['已使用重置卡，额度稍后更新']);
+    assert.ok(!texts().some(text=>text.startsWith('重置结果不明')));
+  }finally{delete globalThis.BridgeFeedback;}
+});
+
+test('an untouched window disables its card and a used-up week is pointed out',async()=>{
+  const cards={availableCount:2,fiveHourCards:1,weekCards:1},idle=zcodeAccount({}, {resetCredits:cards});
+  idle.quota.limits[0].used=0;
+  let made=zcodeCards(idle);
+  assert.deepEqual(made.buttons().map(button=>[button.textContent,button.disabled]),[['使用 5 小时卡',true],['使用周卡',false]]);
+  assert.ok(made.texts().includes('5 小时额度还没有使用，暂时不用重置'));
+  const prompts=[];
+  globalThis.window={confirm:text=>{prompts.push(text);return false;}};
+  made=zcodeCards(zcodeAccount({}, {resetCredits:cards,weekly:{name:'周额度',used:995,limit:1000,windowUnit:'week'}}));
+  await made.buttons()[0].onclick();
+  await made.buttons()[1].onclick();
+  assert.match(prompts[0],/周额度已用尽，恢复 5 小时额度后仍然无法使用/);
+  assert.match(prompts[1],/5 小时额度会一起恢复/);
+  // V1 没有周额度窗口，周卡不提供按钮；没有卡时不显示按钮。
+  assert.deepEqual(zcodeCards(zcodeAccount({}, {resetCredits:cards,weekly:null})).buttons().map(button=>button.textContent),['使用 5 小时卡']);
+  assert.equal(zcodeCards(zcodeAccount({}, {resetCredits:{availableCount:0,fiveHourCards:0,weekCards:0}})).buttons().length,0);
+});
+
+test('automatic card use has its own switch on the ZCode panel only',async()=>{
+  const {panel,root,calls}=zcodeCards(zcodeAccount());
+  const boxes=()=>find(root,node=>node.type==='checkbox');
+  assert.deepEqual(boxes().map(box=>box.checked),[true,true]);
+  panel.value.autoSwitch=false;panel.render();
+  assert.deepEqual(boxes().map(box=>box.checked),[false,true],'关闭自动切换不影响自动用卡');
+  boxes()[1].checked=false;boxes()[1].onchange();
+  assert.deepEqual(calls[0],{action:'settings',payload:{autoResetCard:false}});
+  assert.equal(find(fixture('kimi').root,node=>node.type==='checkbox').length,1);
+});

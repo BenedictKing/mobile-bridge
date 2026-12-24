@@ -122,7 +122,15 @@ function hostUrl(path,host=currentHost){return /^\/api\/sessions\/[\w.-]+/.test(
 let catalogData={models:null,skills:null};let catalogResults={models:null,skills:null};let catalogTasks={models:null,skills:null};let selectedSkills=new Set(),invalidSkills=new Set(),skillIndex=new Map(),skillTotal=0,skillPages=[],skillQuery={q:'',offset:0,limit:200},skillSearchTimer,skillRequest=0;
 let skillSuggestionRows=[],skillSuggestionIndex=0,skillSuggestionRange=null,skillSuggestionQuery='',skillSuggestionRendered=-1,skillSuggestionDismissed='';
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
-function toast(text){text=t(text);$('toast').textContent=text;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4200);}
+// 弹窗（showModal）在浏览器顶层，普通元素会被它的遮罩盖住。提示以 popover 进入顶层；每次先收起再打开，才会排到当前弹窗之上。
+function toast(text){
+  const node=$('toast'),layered=typeof node.showPopover==='function';
+  const lower=()=>{if(layered&&node.matches(':popover-open'))node.hidePopover();};
+  clearTimeout(toast.timer);lower();
+  node.textContent=t(text);node.hidden=false;
+  if(layered){node.popover='manual';node.showPopover();}
+  toast.timer=setTimeout(()=>{lower();node.hidden=true;},4200);
+}
 // 页面过期时重试同一地址无济于事，直接提示刷新，不附带「重新打开重试」的引导。
 function lazyFailed(prefix,error){toast(error?.outdated?error.message:t(prefix)+error.message);}
 async function api(path,body,signal){const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}const response=await BridgeConnection.request(hostUrl(path),options);const data=await response.json().catch(()=>({}));if(!response.ok){if(response.status===401)showLogin();throw Object.assign(Error(data.error||t('请求失败')),{loginStatus:data.loginStatus,code:data.code,status:response.status,body:data});}if((data.status==='accepted'||data.status==='queued')&&data.inputId&&data.teamId&&data.associationStatus)globalThis.BridgeTeamCanvas?.accepted(data);return data;}

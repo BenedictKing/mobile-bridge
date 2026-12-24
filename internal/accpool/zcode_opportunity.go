@@ -15,8 +15,9 @@ import (
 // reports the cards already granted, POST /opportunity makes the server run
 // one eligibility check (off-peak window, 5-hour usage over its threshold,
 // daily issue count). The poller therefore asks on its own cadence while an
-// account is cardless and past the request threshold, instead of depending on
-// the desktop client being open.
+// account is past the request threshold, instead of depending on the desktop
+// client being open. Holding a card does not matter: the official conditions
+// do not mention it and the desktop client asks all the same.
 
 const (
 	// zcodeOpportunityMinRetry keeps a denied ask from following the server's
@@ -25,14 +26,14 @@ const (
 	zcodeOpportunityMinRetry = 5 * time.Minute
 	zcodeOpportunityCooldown = 10 * time.Minute
 	// zcodeOpportunitySpacing spaces the asks of different accounts out, so a
-	// pool of cardless accounts never fires a burst when the peak window ends.
+	// pool of accounts never fires a burst when the peak window ends.
 	zcodeOpportunitySpacing = time.Minute
 
 	// The server's cooldown is only a floor: asks also follow usage, so an
 	// account whose quota stands still is not asked again every few minutes.
 	// zcodeOpportunityStep is the rise in the Token window's used ratio (after
 	// at least zcodeOpportunityStepSpacing) that re-opens asking;
-	// zcodeOpportunityIdleSpacing is how long a cardless account waits when
+	// zcodeOpportunityIdleSpacing is how long an account waits when
 	// its usage does not move. zcodeOpportunityDailyGrants is the number of
 	// cards seen granted in one China-local day after which the usage step is
 	// dropped and only the idle spacing is left — an estimate, the server's
@@ -43,7 +44,7 @@ const (
 	zcodeOpportunityDailyGrants = 2
 
 	// zcodeOpportunityThreshold is the used ratio of the Token window from
-	// which a cardless account is asked for. Half is a product decision, not
+	// which a card is asked for. Half is a product decision, not
 	// a setting.
 	zcodeOpportunityThreshold = 0.5
 
@@ -182,12 +183,12 @@ func (s *zcodeOpportunitySchedule) pacingDue(now time.Time, used float64) bool {
 }
 
 // zcodeOpportunityTick asks the server for a five-hour reset card when the
-// account is cardless, past the request threshold and off-peak. It runs after
+// account is past the request threshold and off-peak. It runs after
 // every successful poller refresh. reload re-reads the account once a card is
 // granted so the snapshot (and the proactive burn) sees it.
 func (p *Poller) zcodeOpportunityTick(ctx context.Context, acc *Account, reload func(context.Context) *Account) {
 	now := p.Manager.now()
-	// An unknown card count (the status read failed) is not "no card".
+	// Without a card count, grants cannot be told apart; ask once it is back.
 	if acc.Status != StatusActive || acc.QuotaError != "" || acc.Quota == nil || acc.Quota.ResetCredits == nil {
 		return
 	}
@@ -199,7 +200,7 @@ func (p *Poller) zcodeOpportunityTick(ctx context.Context, acc *Account, reload 
 	used := float64(window.Used) / float64(window.Limit)
 	schedule := p.opportunitySchedule(acc.ID)
 	schedule.noteGrants(now, cards.FiveHourCards)
-	if cards.FiveHourCards > 0 || !zcodeOffPeak(now) || used < zcodeOpportunityThreshold {
+	if !zcodeOffPeak(now) || used < zcodeOpportunityThreshold {
 		return
 	}
 	if now.Before(schedule.nextAt) || (!schedule.retryPending && !schedule.pacingDue(now, used)) {

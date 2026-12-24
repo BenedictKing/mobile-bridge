@@ -62,6 +62,8 @@ func poolThresholdRatio(obj *jsoncompat.Object, key string, current float64) (fl
 //	POST /api/pool/{kind}/remove   delete one pooled snapshot ({id, confirmed})
 //	POST /api/pool/{kind}/remark   set the user's display name for one
 //	                               account ({id, name}; an empty name clears it)
+//	POST /api/pool/{kind}/reset-card  spend one held ZCode reset card ({id,
+//	                               resetType, requestId, confirmed})
 //	POST /api/pool/{kind}/login    start an in-gateway login ({provider?,
 //	                               reauthId?}) → {login, challenge}
 //	GET  /api/pool/{kind}/login    current/last login session status
@@ -200,9 +202,10 @@ func (h *handler) handlePool(write bool) {
 		h.output(http.StatusOK, detail, contentTypeJSON, "")
 	case "settings":
 		enabled, hasAutoSwitch := body.MustGet("autoSwitch").(bool)
+		useCards, hasAutoResetCard := body.MustGet("autoResetCard").(bool)
 		rawThresholds := body.MustGet("thresholds")
-		if !hasAutoSwitch && rawThresholds == nil {
-			h.fail(http.StatusBadRequest, errorBody("缺少 autoSwitch 或 thresholds 设置值"))
+		if !hasAutoSwitch && !hasAutoResetCard && rawThresholds == nil {
+			h.fail(http.StatusBadRequest, errorBody("缺少 autoSwitch、autoResetCard 或 thresholds 设置值"))
 			return
 		}
 		if rawThresholds != nil {
@@ -233,6 +236,12 @@ func (h *handler) handlePool(write bool) {
 				return
 			}
 		}
+		if hasAutoResetCard {
+			if err := pool.SetAutoResetCard(kind, useCards); err != nil {
+				h.fail(http.StatusBadRequest, errorBody(err.Error()))
+				return
+			}
+		}
 		detail, err := pool.Detail(kind)
 		if err != nil {
 			h.fail(http.StatusBadRequest, errorBody(err.Error()))
@@ -254,6 +263,34 @@ func (h *handler) handlePool(write bool) {
 			}
 			detail.Set("refreshErrors", errs)
 		}
+		h.output(http.StatusOK, detail, contentTypeJSON, "")
+	case "reset-card":
+		id, _ := body.MustGet("id").(string)
+		if id == "" {
+			h.fail(http.StatusBadRequest, errorBody("缺少目标账号 id"))
+			return
+		}
+		if confirmed, _ := body.MustGet("confirmed").(bool); !confirmed {
+			h.fail(http.StatusBadRequest, errorBody("请先确认使用重置卡"))
+			return
+		}
+		resetType, _ := body.MustGet("resetType").(string)
+		requestID, _ := body.MustGet("requestId").(string)
+		result, err := pool.UseResetCard(h.request.Context(), kind, id, resetType, requestID)
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
+		detail, err := pool.Detail(kind)
+		if err != nil {
+			h.fail(http.StatusBadRequest, errorBody(err.Error()))
+			return
+		}
+		reset := jsoncompat.NewObject()
+		reset.Set("id", id)
+		reset.Set("outcome", result.Outcome)
+		reset.Set("refreshed", result.Refreshed)
+		detail.Set("resetCard", reset)
 		h.output(http.StatusOK, detail, contentTypeJSON, "")
 	case "capture":
 		acc, created, err := pool.CaptureCurrent(h.request.Context(), kind)

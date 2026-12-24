@@ -261,15 +261,45 @@ main{background:var(--page);overflow:hidden}
 .activity[data-plan-done]:not([open]) .activity-body,.activity[data-kind=contextCompaction]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
 .activity[data-kind=subagent]>.subagent-collapsed{display:none}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
-.activity.timeline-row[data-kind=subagent]{margin-bottom:8px}
-.activity[data-kind=subagent]>summary{display:grid;grid-template-columns:7px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0;list-style:none;font-weight:500}
-.activity[data-kind=subagent]>summary::-webkit-details-marker{display:none}
-.activity[data-kind=subagent]>summary::before{content:"";width:0;height:0;border-block:4px solid transparent;border-inline-start:5px solid var(--muted)}
-.activity[data-kind=subagent][open]>summary::before{transform:rotate(90deg)}
+.activity.timeline-row:is([data-kind=subagent],[data-kind=workflow]){margin-bottom:8px}
+.activity:is([data-kind=subagent],[data-kind=workflow])>summary{display:grid;grid-template-columns:7px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0;list-style:none;font-weight:500}
+.activity:is([data-kind=subagent],[data-kind=workflow])>summary::-webkit-details-marker{display:none}
+.activity:is([data-kind=subagent],[data-kind=workflow])>summary::before{content:"";width:0;height:0;border-block:4px solid transparent;border-inline-start:5px solid var(--muted)}
+.activity:is([data-kind=subagent],[data-kind=workflow])[open]>summary::before{transform:rotate(90deg)}
 .subagent-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .subagent-status{color:var(--muted);font-size:12px;font-weight:400;white-space:nowrap}
 .subagent-status.failed{color:var(--error)}
 .subagent-rest{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:13px;line-height:1.6}
+/* 工作流：阶段与 Agent 用行距和小标题分组，不套卡片。.activity 让折叠内容保持可绘制
+   （见上文 ::details-content），这里要自己收起。 */
+.activity[data-kind=workflow]:not([open])>.workflow-body{display:none}
+.workflow-status{font-variant-numeric:tabular-nums}
+.workflow-body{padding:2px 0 6px 15px}
+.workflow-body p{margin:0;overflow-wrap:anywhere}
+.workflow-about{line-height:1.6}
+.workflow-totals,.workflow-note:not(.error),.workflow-phase-detail{color:var(--muted);font-size:12px;line-height:1.6;font-variant-numeric:tabular-nums}
+.workflow-phase{margin-top:12px}
+.workflow-phase-head{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--text)}
+.workflow-phase-head[hidden]{display:none}
+.workflow-phase-head strong{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.workflow-phase-count{color:var(--muted);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.workflow-phase.waiting .workflow-phase-head{color:var(--muted)}
+.workflow-agent>summary{display:grid;grid-template-columns:8px minmax(0,1fr);column-gap:8px;align-items:center;min-height:36px;padding:6px 0;list-style:none;cursor:pointer;color:var(--text)}
+.workflow-agent>summary::-webkit-details-marker{display:none}
+.workflow-dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.workflow-agent[data-state=done] .workflow-dot{background:var(--success)}
+.workflow-agent[data-state=failed] .workflow-dot{background:var(--error)}
+.workflow-agent[data-state=stopped] .workflow-dot{background:none;border:1.5px solid var(--muted)}
+.workflow-agent[data-state=running] .workflow-dot{background:var(--warning-text);animation:workflow-pulse 1.6s ease-in-out infinite}
+@keyframes workflow-pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.workflow-agent[data-state=running] .workflow-dot{animation:none}}
+.workflow-agent-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:500}
+.workflow-agent-meta,.workflow-agent-step{grid-column:2;color:var(--muted);font-size:12px;font-weight:400;line-height:1.5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.workflow-agent-step{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.workflow-agent[open]{padding-bottom:8px}
+.workflow-agent[open]>:not(summary){margin-left:16px}
+.workflow-agent[open]>summary .workflow-agent-name{white-space:normal;overflow-wrap:anywhere;font-weight:600}
+.workflow-result-title{display:block;margin:2px 0 4px;font-size:12px;font-weight:600}
 .activity>.reasoning-heading{color:var(--muted);font-weight:500}
 /* 思考正文用辅助色和舒展的行高，与黑色正文回复拉开层次。 */
 .activity>.reasoning-body{color:var(--muted);line-height:1.6}
@@ -1006,6 +1036,10 @@ body:has(#chat:not([hidden]) #composer.archived) .toast{bottom:calc(88px + env(s
 .pool-window.high .pool-meter::-webkit-progress-value{background:var(--warning-text)}
 .pool-window.high .pool-meter::-moz-progress-bar{background:var(--warning-text)}
 .accounts-panel .pool-window-meta{margin:0;font-size:12px;line-height:1.45;color:var(--muted);font-variant-numeric:tabular-nums}
+.pool-reset{display:grid;gap:6px;justify-items:start}
+.pool-reset-actions{display:flex;flex-wrap:wrap;gap:6px}
+.accounts-panel .pool-reset-actions button{min-height:34px;margin:0;padding:5px 10px;font-size:13px;border-radius:var(--r-sm)}
+.accounts-panel .pool-reset p{margin:0;font-size:12px;line-height:1.45}
 .accounts-panel .pool-card-empty{margin:0;font-size:13px;color:var(--muted)}
 .pool-card-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
 .pool-card.compact .pool-card-foot{padding-top:0;border-top:0}
@@ -1035,7 +1069,7 @@ body:has(#chat:not([hidden]) #composer.archived) .toast{bottom:calc(88px + env(s
 @media(max-width:720px){
   .accounts-panel .pool-controls button{flex:1 1 auto;min-height:44px}
   .pool-card{padding:12px 12px 10px}
-  .accounts-panel .pool-card-actions button,.accounts-panel .pool-card-actions summary,.accounts-panel .pool-remark-actions button{min-height:44px}
+  .accounts-panel .pool-card-actions button,.accounts-panel .pool-card-actions summary,.accounts-panel .pool-remark-actions button,.accounts-panel .pool-reset-actions button{min-height:44px}
   .accounts-panel .pool-more summary{width:44px}
   .accounts-panel .pool-menu button{min-height:44px}
 }
@@ -1507,6 +1541,8 @@ button,.session,.mode-option,.workspace-switch-item{transition:background-color 
 
 /* Floating surfaces */
 .toast{border-radius:var(--r-md);box-shadow:var(--shadow-3);font-weight:500}
+/* 以 popover 显示时，抵消浏览器给 popover 的居中与边框。 */
+.toast[popover]{inset-block-start:auto;inset-inline-end:auto;margin:0;border:0;overflow:visible}
 .timeline-overlay .working,.timeline-overlay .newer,.user-jump,.skill-suggestions{border-color:var(--line);box-shadow:var(--shadow-2)}
 .picker::backdrop{-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 .accent-swatch[aria-pressed=true]{box-shadow:0 0 0 2px var(--text)}

@@ -181,10 +181,20 @@ func TestPollerZcodeOpportunityAsksForCardlessAccountOffPeak(t *testing.T) {
 	if acc.Quota.ResetCredits == nil || acc.Quota.ResetCredits.FiveHourCards != 1 {
 		t.Fatalf("the granted card must reach the snapshot: %+v", acc.Quota.ResetCredits)
 	}
-	// A card is held now: nothing left to ask for.
+	// The grant starts the cooldown.
 	rig.poller.tick(ctx)
 	if calls := rig.asks.all(); len(calls) != 1 {
-		t.Fatalf("a cardless ask must not repeat while a card is held: %+v", calls)
+		t.Fatalf("an ask must not repeat within the cooldown: %+v", calls)
+	}
+}
+
+// 官方的发放条件不含「未持卡」，桌面端持卡时也照常申领；V2 Pro 账号手里有一张卡时
+// 曾因此一直没有申领。
+func TestPollerZcodeOpportunityAsksWhileHoldingACard(t *testing.T) {
+	rig := newZcodeOpportunityRig(t, 1, 55)
+	rig.poller.tick(context.Background())
+	if calls := rig.asks.all(); len(calls) != 1 {
+		t.Fatalf("opportunity asks: %d, want 1", len(calls))
 	}
 }
 
@@ -197,7 +207,6 @@ func TestPollerZcodeOpportunityHoldsOff(t *testing.T) {
 		at      time.Duration
 		prepare func(t *testing.T, rig *zcodeOpportunityRig)
 	}{
-		{name: "a card is already held", cards: 1, used: 99},
 		{name: "usage is below the request threshold", cards: 0, used: 49},
 		{name: "the card count could not be read", cards: 0, used: 55, prepare: func(t *testing.T, rig *zcodeOpportunityRig) {
 			rig.serve = func(path string, w http.ResponseWriter, _ *http.Request, _ *atomic.Int32) bool {
@@ -468,7 +477,7 @@ func TestPollerZcodeOpportunityCountsGrantsFromOtherClients(t *testing.T) {
 	rig.reply = denySoon
 	rig.probe(t, zcodeStep{0, 55, 1})
 	held.Store(1) // the desktop client got this account a card
-	rig.probe(t, zcodeStep{10 * time.Minute, 60, 1})
+	rig.probe(t, zcodeStep{10 * time.Minute, -1, 1})
 	held.Store(0)
 	rig.probe(t, zcodeStep{11 * time.Minute, 65, 2}) // one grant seen: the usage step still applies
 	held.Store(1)

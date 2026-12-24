@@ -23,7 +23,7 @@ func poolQuotaHook(pool *accpool.Manager, auto *accpool.AutoSwitcher, kind strin
 		// kind is the ACP agent kind; the pool speaks its own kind names
 		// (minimax pool vs mcode agent).
 		poolKind := accpool.PoolKind(kind)
-		if pool == nil || auto == nil || !pool.AutoSwitchEnabled(poolKind) {
+		if pool == nil || auto == nil || (!pool.AutoSwitchEnabled(poolKind) && !pool.AutoResetCardEnabled(poolKind)) {
 			return false
 		}
 		snapshot := session.Snapshot()

@@ -6,6 +6,8 @@ import (
 	"log"
 	"slices"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // AutoSwitcher drives quota-triggered failover. It is fed by two paths: the
@@ -64,8 +66,9 @@ func (a *AutoSwitcher) notify(title, body string) {
 	}
 }
 
-// HandleQuotaExhaustion confirms the active account is over the threshold and
-// switches to the best available account. It reports whether a switch
+// HandleQuotaExhaustion confirms the active account is over the threshold,
+// spends a held zcode reset card if there is one, and otherwise switches to the
+// best available account. The two steps have separate toggles. It reports whether a switch
 // happened; resuming interrupted sessions is the caller's job (it owns the
 // ACP managers and the resume budget). failedSessionID exempts the session
 // whose turn just died from the busy gate (empty on the poller path).
@@ -74,12 +77,23 @@ func (a *AutoSwitcher) HandleQuotaExhaustion(ctx context.Context, kind, failedSe
 		return false, nil
 	}
 	a.defaults()
-	if !a.Pool.AutoSwitchEnabled(kind) {
+	switching, useCards := a.Pool.AutoSwitchEnabled(kind), a.Pool.AutoResetCardEnabled(kind)
+	if !switching && !useCards {
 		return false, nil
 	}
 	active := a.Pool.activeID(kind)
 	if active == "" {
 		return false, nil
+	}
+
+	proactive := failedSessionID == ""
+	if !switching && proactive {
+		// The poller has just read this account and calls again within seconds
+		// while it stays exhausted: without a card there is nothing to do.
+		if snapshot, err := a.Pool.loadAccount(kind, active); err == nil && snapshot.Quota != nil &&
+			snapshot.Quota.ResetCredits != nil && snapshot.Quota.ResetCredits.FiveHourCards < 1 {
+			return false, nil
+		}
 	}
 
 	// Confirm with a fresh read: transient 429s look exactly like window
@@ -95,22 +109,23 @@ func (a *AutoSwitcher) HandleQuotaExhaustion(ctx context.Context, kind, failedSe
 	// poller path burns at the configured proactive threshold, even when that
 	// line is below the account-switch threshold; a failed turn uses the plain
 	// exhaustion threshold instead.
-	proactive := failedSessionID == ""
-	if kind == "zcode" && proactive &&
-		a.tryZcodeResetCard(ctx, account, primaryWindows(account.Quota), thresholds, true) {
+	if useCards && proactive && a.tryZcodeResetCard(ctx, account, thresholds, true) {
 		return false, nil
 	}
 	if len(exhausted) == 0 {
 		log.Printf("账号池: %s 故障疑似限流但额度未耗尽，不切换（账号 %s）", kind, active)
 		return false, nil
 	}
-	if kind == "zcode" && !proactive && a.tryZcodeResetCard(ctx, account, exhausted, thresholds, false) {
+	if useCards && !proactive && a.tryZcodeResetCard(ctx, account, thresholds, false) {
+		return false, nil
+	}
+	if !switching {
 		return false, nil
 	}
 	// Between the exhaustion and proactive lines a held card means the
 	// drain-aware poller will burn it within seconds — switching now would
 	// disturb every live session for nothing.
-	if kind == "zcode" && proactive && a.zcodeCardHeld(ctx, account, exhausted, thresholds.ResetCard) {
+	if useCards && proactive && a.zcodeCardHeld(ctx, account, exhausted, thresholds.ResetCard) {
 		log.Printf("账号池: zcode 账号 %s 额度未到主动核销线且持有重置卡，等待而非切换", account.ID)
 		return false, nil
 	}
@@ -189,9 +204,9 @@ func (a *AutoSwitcher) zcodeCardHeld(ctx context.Context, account *Account, exha
 // was consumed and a fresh quota read confirms the window recovered — the
 // caller then skips the switch (the account keeps serving; sessions stay
 // attached untouched).
-func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, exhausted []*WindowQuota, thresholds ThresholdSettings, proactive bool) bool {
-	window := zcodeTokenWindow(exhausted)
-	if window == nil {
+func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, thresholds ThresholdSettings, proactive bool) bool {
+	window := zcodeTokenWindow(primaryWindows(account.Quota))
+	if window == nil || window.Limit <= 0 {
 		return false
 	}
 	// A five-hour card leaves the weekly window as it is: with that one used
@@ -199,20 +214,26 @@ func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, 
 	if slices.Contains(ExhaustedWindows(account.Quota, thresholds.Switch, thresholds.LongTerm), account.Quota.Weekly) {
 		return false
 	}
-	if window.Limit > 0 {
-		minUsed := thresholds.Switch
-		if proactive {
-			minUsed = thresholds.ResetCard
-		}
-		if float64(window.Used)/float64(window.Limit) < minUsed {
-			return false
-		}
+	minUsed := thresholds.Switch
+	if proactive {
+		minUsed = thresholds.ResetCard
+	}
+	if float64(window.Used)/float64(window.Limit) < minUsed {
+		return false
 	}
 	// A window about to reset naturally must not burn a card (ResetGrace).
 	if resetAt, err := time.Parse(time.RFC3339, window.ResetAt); err == nil {
 		if until := resetAt.Sub(a.now()); until > 0 && until <= a.ResetGrace {
 			return false
 		}
+	}
+	ledger := &a.Pool.resets
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	if ledger.spentRecently(account.ID, a.now()) {
+		// Used by hand meanwhile, or the official numbers still lag.
+		log.Printf("账号池: zcode 账号 %s 刚用过重置卡，暂不再用", account.ID)
+		return false
 	}
 	status, err := zcodeResetStatus(ctx, account)
 	if err != nil {
@@ -222,14 +243,14 @@ func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, 
 	if status.FiveHourCards < 1 {
 		return false
 	}
-	used, err := useZcodeResetCard(ctx, account, "FIVE_HOUR")
+	used, err := a.Pool.spendZcodeResetCard(ctx, account, ResetCardFiveHour, uuid.NewString())
 	if err != nil || !used {
 		log.Printf("账号池: zcode 重置卡核销失败（账号 %s）：used=%v err=%v", account.ID, used, err)
 		return false
 	}
-	refreshed, rErr := a.Pool.RefreshQuota(ctx, "zcode", account.ID)
-	if rErr == nil && refreshed != nil && refreshed.Quota != nil &&
-		len(ExhaustedWindows(refreshed.Quota, thresholds.Switch, thresholds.LongTerm)) == 0 {
+	if _, restored := a.Pool.refreshAfterZcodeReset(ctx, account.ID, func(quota *Quota) bool {
+		return len(ExhaustedWindows(quota, thresholds.Switch, thresholds.LongTerm)) == 0
+	}); restored {
 		if proactive {
 			a.notify("账号池：已提前用重置卡恢复额度",
 				"zcode 账号 "+account.DisplayName()+" 的 5 小时额度达到主动核销阈值，提前消耗一张重置卡恢复，无需切换账号")
@@ -240,7 +261,7 @@ func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, 
 		log.Printf("账号池: zcode 账号 %s 消耗重置卡恢复 5 小时额度", account.ID)
 		return true
 	}
-	log.Printf("账号池: zcode 账号 %s 重置卡已核销但额度未恢复，继续走切换", account.ID)
+	log.Printf("账号池: zcode 账号 %s 重置卡已核销但额度未恢复", account.ID)
 	return false
 }
 

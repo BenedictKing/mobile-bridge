@@ -39,21 +39,23 @@ type Account struct {
 	// Remark is the user's own display name ("备注名"). It replaces Label
 	// wherever the account is named and, unlike Label, is never overwritten
 	// by a capture, import or re-login.
-	Remark       string `json:"remark,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Nickname     string `json:"nickname,omitempty"`
-	UserID       string `json:"userId,omitempty"`
-	Avatar       string `json:"avatar,omitempty"`
-	LevelName    string `json:"levelName,omitempty"`
-	Region       string `json:"region,omitempty"`
-	SubUserName  string `json:"subUserName,omitempty"` // MiniMax child-account name
-	AccessToken  string `json:"accessToken,omitempty"`
-	RefreshToken string `json:"refreshToken,omitempty"`
-	TokenType    string `json:"tokenType,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	ExpiresAt    int64  `json:"expiresAt,omitempty"`
-	ExpiresIn    int64  `json:"expiresIn,omitempty"`
-	DeviceID     string `json:"deviceId,omitempty"`
+	Remark    string `json:"remark,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Nickname  string `json:"nickname,omitempty"`
+	UserID    string `json:"userId,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
+	LevelName string `json:"levelName,omitempty"`
+	// Plan is the ZCode Coding Plan generation and subscription.
+	Plan         *ZcodePlan `json:"plan,omitempty"`
+	Region       string     `json:"region,omitempty"`
+	SubUserName  string     `json:"subUserName,omitempty"` // MiniMax child-account name
+	AccessToken  string     `json:"accessToken,omitempty"`
+	RefreshToken string     `json:"refreshToken,omitempty"`
+	TokenType    string     `json:"tokenType,omitempty"`
+	Scope        string     `json:"scope,omitempty"`
+	ExpiresAt    int64      `json:"expiresAt,omitempty"`
+	ExpiresIn    int64      `json:"expiresIn,omitempty"`
+	DeviceID     string     `json:"deviceId,omitempty"`
 	// Credentials/Config carry zcode's raw slot file texts (machine-bound
 	// enc:v1 fields included); Provider is the active provider id from the
 	// fingerprint. kimi accounts leave all three empty.
@@ -102,6 +104,8 @@ type Manager struct {
 	// mu because logins never touch credential slots until they complete.
 	loginsMu sync.Mutex
 	logins   map[string]*loginEntry
+	// resets guards ZCode reset cards. Its lock is taken before mu.
+	resets zcodeResetLedger
 }
 
 func New(dataDir, zcasDir string) *Manager {
@@ -835,6 +839,14 @@ func (m *Manager) view(acc *Account, activeID string) *jsoncompat.Object {
 	row.Set("userId", acc.UserID)
 	row.Set("provider", acc.Provider)
 	row.Set("levelName", acc.LevelName)
+	if acc.Plan != nil {
+		plan := jsoncompat.NewObject()
+		plan.Set("version", acc.Plan.Version)
+		plan.Set("billingCycle", acc.Plan.BillingCycle)
+		plan.Set("renewDate", acc.Plan.RenewDate)
+		plan.Set("expireDate", acc.Plan.ExpireDate)
+		row.Set("plan", plan)
+	}
 	// WorkBuddy keeps its tier in Variant; fall back to Region for display.
 	row.Set("region", firstNonEmpty(acc.Region, acc.Variant))
 	row.Set("status", acc.Status)
@@ -952,11 +964,20 @@ func quotaView(q *Quota) *jsoncompat.Object {
 		cards.Set("availableCount", q.ResetCredits.FiveHourCards+q.ResetCredits.WeekCards)
 		cards.Set("fiveHourCards", q.ResetCredits.FiveHourCards)
 		cards.Set("weekCards", q.ResetCredits.WeekCards)
+		cards.Set("fiveHourExpireAt", optionalMillis(q.ResetCredits.FiveHourExpireAt))
+		cards.Set("weekExpireAt", optionalMillis(q.ResetCredits.WeekExpireAt))
 		row.Set("resetCredits", cards)
 	} else {
 		row.Set("resetCredits", nil)
 	}
 	return row
+}
+
+func optionalMillis(value int64) any {
+	if value <= 0 {
+		return nil
+	}
+	return value
 }
 
 // creditsView renders the WorkBuddy credit summary for the API. Credits are
@@ -1048,6 +1069,9 @@ func (m *Manager) Detail(kind string) (*jsoncompat.Object, error) {
 	detail.Set("kind", kind)
 	detail.Set("activeId", active)
 	detail.Set("autoSwitch", m.AutoSwitchEnabled(kind))
+	if kind == "zcode" {
+		detail.Set("autoResetCard", m.AutoResetCardEnabled(kind))
+	}
 	thresholds := m.Thresholds(kind)
 	thresholdView := jsoncompat.NewObject()
 	thresholdView.Set("switch", json.Number(fmt.Sprintf("%g", thresholds.Switch*100)))

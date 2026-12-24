@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/atomicfile"
-	"github.com/google/uuid"
 )
 
 // The Start Plan balance endpoint returns both plan and quota data. It is a
@@ -899,6 +898,7 @@ func queryZcodeMonitor(ctx context.Context, tokens []string) (*Quota, error) {
 				continue
 			}
 			quota := normalizeZcodeMonitor(body)
+			quota.monitorURL, quota.monitorToken = endpoint, token
 			if len(quota.Limits) > 0 || quota.Weekly != nil {
 				return quota, nil
 			}
@@ -1391,6 +1391,9 @@ func zcodeResetRequest(ctx context.Context, method, endpoint string, auth *zcode
 type ZcodeResetStatus struct {
 	FiveHourCards int `json:"fiveHourCards"`
 	WeekCards     int `json:"weekCards"`
+	// The earliest expiry among the held cards of each type (Unix ms).
+	FiveHourExpireAt int64 `json:"fiveHourExpireAt,omitempty"`
+	WeekExpireAt     int64 `json:"weekExpireAt,omitempty"`
 }
 
 // zcodeResetStatus reads the held cards (GET /status).
@@ -1404,35 +1407,29 @@ func zcodeResetStatus(ctx context.Context, acc *Account) (*ZcodeResetStatus, err
 		return nil, err
 	}
 	status := &ZcodeResetStatus{}
-	if items, ok := data["available_five_hour_resets"].([]any); ok {
-		status.FiveHourCards = len(items)
-	}
-	if items, ok := data["available_week_resets"].([]any); ok {
-		status.WeekCards = len(items)
-	}
+	now := time.Now().UnixMilli()
+	status.FiveHourCards, status.FiveHourExpireAt = countResetCards(data["available_five_hour_resets"], now)
+	status.WeekCards, status.WeekExpireAt = countResetCards(data["available_week_resets"], now)
 	return status, nil
 }
 
-// useZcodeResetCard spends one card of resetType ("FIVE_HOUR" | "WEEK") and
-// reports whether the server consumed it.
-func useZcodeResetCard(ctx context.Context, acc *Account, resetType string) (bool, error) {
-	auth := zcodeResetAuthorization(acc)
-	if auth == nil {
-		return false, errors.New("账号快照缺少重置卡所需的 token")
+// countResetCards counts the cards that have not expired and finds the
+// earliest expiry among them.
+func countResetCards(value any, now int64) (int, int64) {
+	items, _ := value.([]any)
+	count, earliest := 0, int64(0)
+	for _, item := range items {
+		card, _ := item.(map[string]any)
+		expireAt := int64Or(card["expire_at"], 0)
+		if expireAt > 0 && expireAt <= now {
+			continue
+		}
+		count++
+		if expireAt > 0 && (earliest == 0 || expireAt < earliest) {
+			earliest = expireAt
+		}
 	}
-	body, err := json.Marshal(map[string]string{
-		"idempotency_key": uuid.NewString(),
-		"reset_type":      resetType,
-	})
-	if err != nil {
-		return false, err
-	}
-	data, err := zcodeResetRequest(ctx, http.MethodPost, zcodeResetBaseURL+"/use", auth, body)
-	if err != nil {
-		return false, err
-	}
-	used, _ := data["used"].(bool)
-	return used, nil
+	return count, earliest
 }
 
 // --- pool integration ---------------------------------------------------------
@@ -1476,7 +1473,7 @@ func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account
 	if err := m.zcodeLoginMismatch(acc); err != nil {
 		// Every number read with these tokens would be the other account's.
 		acc.Status, acc.StatusReason, acc.QuotaError = StatusReauthRequired, err.Error(), err.Error()
-		acc.Quota, acc.QuotaUpdatedAt, acc.LevelName = nil, 0, ""
+		acc.Quota, acc.QuotaUpdatedAt, acc.LevelName, acc.Plan = nil, 0, "", nil
 		_ = m.saveAccount("zcode", acc)
 		return acc, err
 	}
@@ -1497,6 +1494,7 @@ func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account
 	if quota.LevelName == "" {
 		quota.LevelName = acc.LevelName
 	}
+	acc.Plan = m.refreshZcodePlan(ctx, acc.Plan, acc.LevelName, quota)
 	if cards, cardErr := zcodeResetStatus(ctx, acc); cardErr == nil {
 		quota.ResetCredits = cards
 	} else if acc.Quota != nil {

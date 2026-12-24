@@ -38,6 +38,7 @@ class PoolPanel {
     this.editing=null; // 备注名编辑中的账号：{id, value(草稿), error, saving, focus, select}
     this.renderPending=false; // 输入备注时被推迟的重绘，编辑框失焦或关闭后补上
     this.composedAt=0; // 上次输入法组词结束的时刻
+    this.resets=new Map(); // 账号 id/卡类型 → {requestId, error}：没有成功的用卡请求，重试时沿用同一标识
   }
   node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
   button(text,fn){const n=this.node('button',text);n.type='button';n.onclick=fn;return n;}
@@ -97,7 +98,7 @@ class PoolPanel {
       // checkin/provision/capture 由服务端回执给出具体通知；阈值保存另有 notice，这里只补其余静默成功的动作。
       if(succeeded&&!this.error&&!this.value?.error){
         const notice=action==='settings'
-          ?(payload.autoSwitch===undefined?null:'自动切换设置已保存')
+          ?(payload.autoSwitch!==undefined?'自动切换设置已保存':payload.autoResetCard!==undefined?'自动用卡设置已保存':null)
           :({refresh:'额度已刷新',switch:'账号已切换',remove:'账号已删除'})[action];
         if(notice)globalThis.BridgeFeedback?.ok(notice);
       }
@@ -111,6 +112,71 @@ class PoolPanel {
       :'确认切换账号？有回合进行中时无法切换；可写会话将以新账号重连，只读历史保持可读。';
     if(!window.confirm(t(confirmation)+'\n'+this.accountRef(row)))return;
     await this.perform('switch',{id:row.id,confirmed:true});
+  }
+  // 套餐一行的读数：版本 + 等级，例如「V2 Pro」；只有其一时显示其一。
+  planText(row){return [row.plan?.version,row.quota?.levelName||row.levelName].filter(Boolean).join(' ');}
+  planMeta(plan){
+    const t=BridgeI18n.t,cycle=String(plan?.billingCycle||'');
+    const label=/year/i.test(cycle)?t('包年'):/quarter/i.test(cycle)?t('包季'):/month/i.test(cycle)?t('包月'):'';
+    const date=plan?.renewDate?t('{date} 自动续费').replace('{date}',plan.renewDate):plan?.expireDate?t('{date} 到期').replace('{date}',plan.expireDate):'';
+    return [label,date].filter(Boolean).join(' · ');
+  }
+  /* 重置卡：张数与最早到期日，持有的每种卡一个使用按钮（备用账号也能用）。
+     窗口没有已用额度时用卡没有意义，禁用并写明原因。 */
+  resetRows(box,row,resets){
+    const t=BridgeI18n.t,quota=row.quota;
+    const day=value=>new Date(value).toLocaleDateString(undefined,{month:'numeric',day:'numeric'});
+    const kinds=[
+      {type:'FIVE_HOUR',count:resets.fiveHourCards,expireAt:resets.fiveHourExpireAt,label:'使用 5 小时卡',idle:'5 小时额度还没有使用，暂时不用重置',
+        window:(quota.limits||[]).find(w=>!w.auxiliary&&w.windowDuration===300)||(quota.limits||[]).find(w=>!w.auxiliary)},
+      {type:'WEEK',count:resets.weekCards,expireAt:resets.weekExpireAt,label:'使用周卡',idle:'周额度还没有使用，暂时不用重置',window:quota.weekly},
+    ];
+    const held=kinds.filter(kind=>kind.count>0),expiries=held.map(kind=>kind.expireAt).filter(Boolean);
+    this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),
+      meta:[t('5 小时：')+resets.fiveHourCards,t('周卡：')+resets.weekCards,expiries.length?t('最早 {date} 到期').replace('{date}',day(Math.min(...expiries))):''].filter(Boolean).join(' · ')});
+    const usable=held.filter(kind=>kind.window?.limit>0);
+    const failed=kinds.map(kind=>this.resets.get(row.id+'/'+kind.type)?.error).filter(Boolean);
+    if(!usable.length&&!failed.length)return;
+    const area=this.node('div',undefined,'pool-reset'),actions=this.node('div',undefined,'pool-reset-actions');
+    for(const kind of usable){
+      const use=this.button(t(kind.label),()=>this.useResetCard(row,kind));
+      use.disabled=this.busy||this.loading||!(kind.window.used>0);actions.append(use);
+    }
+    if(usable.length)area.append(actions);
+    for(const kind of usable)if(!(kind.window.used>0))area.append(this.node('p',t(kind.idle),'account-muted'));
+    for(const text of failed){const line=this.node('p',this.resetError(text),'error');line.setAttribute('role','alert');area.append(line);}
+    box.append(area);
+  }
+  // 网关的失败说明是「结论：官方原文」，只翻译结论。
+  resetError(text){
+    const cut=text.indexOf('：'),t=BridgeI18n.t;
+    return cut<0?t(text):t(text.slice(0,cut))+t('：')+text.slice(cut+1);
+  }
+  // 用一张卡：逐次确认。请求没有成功时保留标识和原因，重试沿用同一标识，不会多用一张。
+  async useResetCard(row,{type,window:quotaWindow}){
+    if(this.busy||this.loading)return;
+    const t=BridgeI18n.t,week=type==='WEEK',weekly=row.quota?.weekly;
+    const percent=w=>Math.round(w.used/w.limit*1000)/10;
+    const lines=[t(week?'确认使用一张周重置卡？':'确认使用一张 5 小时重置卡？'),this.accountRef(row),
+      [t(week?'周额度已用 ':'5 小时额度已用 ')+percent(quotaWindow)+'%',quotaWindow.resetAt?this.resetMeta(quotaWindow.resetAt,'后重置'):''].filter(Boolean).join(' · ')];
+    if(week)lines.push(t('5 小时额度会一起恢复。'));
+    else if(weekly?.limit>0&&percent(weekly)>=(this.value?.thresholds?.longTerm??99))lines.push(t('周额度已用尽，恢复 5 小时额度后仍然无法使用。'));
+    lines.push(t('用掉的卡无法退回。'));
+    if(!window.confirm(lines.join('\n')))return;
+    // 局域网 http 页面不是安全上下文，没有 crypto.randomUUID，用 app.js 的 uuid()。
+    const key=row.id+'/'+type,attempt=this.resets.get(key)||{requestId:typeof uuid==='function'?uuid():crypto.randomUUID()};
+    attempt.error='';this.resets.set(key,attempt);
+    this.busy=true;this.error='';this.render();
+    try{
+      this.value=await this.request('reset-card',{id:row.id,resetType:type,requestId:attempt.requestId,confirmed:true});
+      this.resets.delete(key);
+      const done=this.value?.resetCard||{};
+      globalThis.BridgeFeedback?.ok(done.outcome==='nothingToReset'?'当前没有可重置的额度窗口':done.refreshed===false?'已使用重置卡，额度稍后更新':'已使用重置卡，额度已刷新');
+    }catch(error){
+      attempt.error=String(error?.message||error);
+      // 网关在用卡前会重读额度：重新取一次，让卡片与它看到的一致。读不到就保留原数据。
+      try{this.value=await this.read();}catch{/* 错误已写在卡片上 */}
+    }finally{this.busy=false;this.render();}
   }
   removeAccount(row){
     const t=BridgeI18n.t;
@@ -284,8 +350,11 @@ class PoolPanel {
     const membership=quota.membership;
     if(membership&&membership.hasTokenPlan===false)box.append(this.node('p',t('未订阅 Coding Plan'),'error'));
     else if(membership&&membership.tier)box.append(this.node('p',membership.tier,'account-muted'));
-    const resets=quota.resetCredits;
-    if(this.kind==='zcode'&&resets)this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),meta:t('5 小时：')+resets.fiveHourCards+' · '+t('周卡：')+resets.weekCards});
+    if(this.kind==='zcode'){
+      const plan=this.planText(row);
+      if(plan)this.quotaWindow(box,{label:t('套餐'),value:plan,meta:this.planMeta(row.plan)});
+      if(quota.resetCredits)this.resetRows(box,row,quota.resetCredits);
+    }
     const credits=quota.credits;
     if(credits){
       const asNumber=value=>typeof value==='number'?value:(Number(value)||0);
@@ -594,7 +663,16 @@ class PoolPanel {
     this.autoSwitch=document.createElement('input');this.autoSwitch.type='checkbox';
     this.autoSwitch.onchange=()=>{this.autoSwitch.disabled=true;this.perform('settings',{autoSwitch:this.autoSwitch.checked});};
     autoLabel.append(this.autoSwitch,this.node('strong',t('额度用尽时自动切换并继续')));
-    controls.append(autoLabel);root.append(controls);
+    controls.append(autoLabel);
+    if(this.kind==='zcode'){
+      // 与自动切换相互独立：用卡只恢复当前账号的额度，不换账号。
+      const cardLabel=this.node('label',undefined,'notification-option'),useCards=document.createElement('input');
+      useCards.type='checkbox';useCards.checked=value.autoResetCard!==false;useCards.disabled=disabled;
+      useCards.onchange=()=>{useCards.disabled=true;this.perform('settings',{autoResetCard:useCards.checked});};
+      cardLabel.append(useCards,this.node('strong',t('当前账号自动使用 5 小时重置卡')));
+      controls.append(cardLabel);
+    }
+    root.append(controls);
     this.autoSwitch.checked=value.autoSwitch!==false;
     this.autoSwitch.disabled=disabled;
     root.append(this.thresholdBox(value.thresholds||{}));
@@ -693,7 +771,7 @@ class PoolOverview {
   // 无脑重建会收起刚打开的 ⋯ 菜单。正在输入备注时同样推迟，草稿存在面板上，不会丢。
   render(){
     const signature=JSON.stringify([this.codex.value(),this.panels.map(panel=>[panel.error,panel.busy,panel.loading&&!panel.value,panel.value,
-      panel.editing?[panel.editing.id,panel.editing.saving,panel.editing.error]:null])]);
+      panel.editing?[panel.editing.id,panel.editing.saving,panel.editing.error]:null,[...panel.resets]])]);
     if(signature===this.rendered)return;
     if(this.panels.some(panel=>panel.editing&&!panel.editing.saving&&remarkTyping(this.root)))return;
     this.rendered=signature;

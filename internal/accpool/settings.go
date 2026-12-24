@@ -53,14 +53,17 @@ func validateThresholdSettings(s ThresholdSettings) error {
 // poolSettings is <dataDir>/pool/settings.json: per-agent auto-switch toggles
 // and threshold ratios. Missing entries use the defaults above.
 type poolSettings struct {
-	AutoSwitch map[string]bool              `json:"autoSwitch"`
-	Thresholds map[string]ThresholdSettings `json:"thresholds,omitempty"`
+	AutoSwitch map[string]bool `json:"autoSwitch"`
+	// AutoResetCard is zcode's own toggle: spending a held card keeps the
+	// account, so it is independent of switching away from it.
+	AutoResetCard map[string]bool              `json:"autoResetCard,omitempty"`
+	Thresholds    map[string]ThresholdSettings `json:"thresholds,omitempty"`
 }
 
 var settingsMu sync.Mutex
 
 func newPoolSettings() *poolSettings {
-	return &poolSettings{AutoSwitch: map[string]bool{}, Thresholds: map[string]ThresholdSettings{}}
+	return &poolSettings{AutoSwitch: map[string]bool{}, AutoResetCard: map[string]bool{}, Thresholds: map[string]ThresholdSettings{}}
 }
 
 func (m *Manager) settingsPath() string {
@@ -75,6 +78,9 @@ func (m *Manager) loadSettings() *poolSettings {
 	}
 	if settings.AutoSwitch == nil {
 		settings.AutoSwitch = map[string]bool{}
+	}
+	if settings.AutoResetCard == nil {
+		settings.AutoResetCard = map[string]bool{}
 	}
 	if settings.Thresholds == nil {
 		settings.Thresholds = map[string]ThresholdSettings{}
@@ -91,7 +97,8 @@ func (m *Manager) saveSettingsLocked(settings *poolSettings) error {
 }
 
 // AutoSwitchEnabled reports whether automatic quota failover is on for the
-// agent kind. GATEWAY_POOL_AUTOSWITCH=0 is the global kill switch.
+// agent kind. GATEWAY_POOL_AUTOSWITCH=0 is the global kill switch for all
+// automatic quota handling, reset cards included.
 func (m *Manager) AutoSwitchEnabled(kind string) bool {
 	if os.Getenv("GATEWAY_POOL_AUTOSWITCH") == "0" {
 		return false
@@ -111,6 +118,30 @@ func (m *Manager) SetAutoSwitch(kind string, enabled bool) error {
 	defer settingsMu.Unlock()
 	settings := m.loadSettings()
 	settings.AutoSwitch[kind] = enabled
+	return m.saveSettingsLocked(settings)
+}
+
+// AutoResetCardEnabled reports whether a held five-hour reset card is spent
+// automatically. Only zcode has cards; the global kill switch covers it too.
+func (m *Manager) AutoResetCardEnabled(kind string) bool {
+	if kind != "zcode" || os.Getenv("GATEWAY_POOL_AUTOSWITCH") == "0" {
+		return false
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	enabled, present := m.loadSettings().AutoResetCard[kind]
+	return !present || enabled
+}
+
+// SetAutoResetCard persists the reset-card toggle.
+func (m *Manager) SetAutoResetCard(kind string, enabled bool) error {
+	if kind != "zcode" {
+		return errors.New("该 Agent 没有重置卡")
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	settings := m.loadSettings()
+	settings.AutoResetCard[kind] = enabled
 	return m.saveSettingsLocked(settings)
 }
 
