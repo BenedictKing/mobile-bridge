@@ -1830,6 +1830,8 @@ const en={
   "切换 Codex 账号，管理 Kimi、ZCode 等账号池": "Switch Codex, manage Kimi, ZCode and other pools",
   "多 Agent 协作与运行记录": "Multi-agent teams and their runs",
   "Token 用量": "Token usage",
+  "积分用量": "Credit usage",
+  "5小时额度": "5-hour quota",
   "MCP 用量": "MCP usage",
   "分钟": "minutes",
   "小时": "hours",

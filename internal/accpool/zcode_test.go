@@ -577,7 +577,7 @@ func zcodeSlotWithJWT(t *testing.T, id string, issuedAt int64) zcodeSlot {
 	t.Helper()
 	slot := zcodeFixtureSlot(t, id)
 	credentials := parseJSONObject(slot.Credentials)
-	token, err := zcodeEncrypt(makeJWT(map[string]any{"user_id": "uid-" + id, "iat": issuedAt}), zcodeCredentialSecret())
+	token, err := zcodeEncrypt(makeJWT(map[string]any{"user_id": "uid-" + id + "-000000000000000", "iat": issuedAt}), zcodeCredentialSecret())
 	if err != nil {
 		t.Fatal(err)
 	}

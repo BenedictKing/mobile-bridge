@@ -231,6 +231,11 @@ func (m *Manager) persistLogin(kind string, candidate *Account, reauthID string)
 		if err != nil {
 			return nil, err
 		}
+		if kind == "zcode" {
+			if err := m.zcodeReauthMismatch(existing, candidate); err != nil {
+				return nil, err
+			}
+		}
 		merged := *existing
 		merged.AccessToken = candidate.AccessToken
 		if candidate.RefreshToken != "" {

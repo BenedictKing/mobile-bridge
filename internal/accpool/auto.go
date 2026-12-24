@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"time"
 )
 
@@ -147,11 +148,12 @@ func (a *AutoSwitcher) HandleQuotaExhaustion(ctx context.Context, kind, failedSe
 	return true, nil
 }
 
-// zcodeTokenWindow picks the Token 用量 (five-hour) row out of an exhausted
-// window list — the only window reset cards restore.
+// zcodeTokenWindow picks the five-hour model window (tokens or, on V3 plans,
+// credits) out of an exhausted window list — the only window reset cards
+// restore.
 func zcodeTokenWindow(exhausted []*WindowQuota) *WindowQuota {
 	for _, candidate := range exhausted {
-		if candidate.Name == "Token 用量" {
+		if candidate.Name == zcodeTokenWindowName || candidate.Name == zcodeCreditWindowName {
 			return candidate
 		}
 	}
@@ -164,6 +166,9 @@ func zcodeTokenWindow(exhausted []*WindowQuota) *WindowQuota {
 // instead of disturbing live sessions. A failed status check falls through to
 // the ordinary switch logic.
 func (a *AutoSwitcher) zcodeCardHeld(ctx context.Context, account *Account, exhausted []*WindowQuota, resetCardThreshold float64) bool {
+	if slices.Contains(exhausted, account.Quota.Weekly) {
+		return false
+	}
 	window := zcodeTokenWindow(exhausted)
 	if window == nil || window.Limit <= 0 {
 		return false
@@ -187,6 +192,11 @@ func (a *AutoSwitcher) zcodeCardHeld(ctx context.Context, account *Account, exha
 func (a *AutoSwitcher) tryZcodeResetCard(ctx context.Context, account *Account, exhausted []*WindowQuota, thresholds ThresholdSettings, proactive bool) bool {
 	window := zcodeTokenWindow(exhausted)
 	if window == nil {
+		return false
+	}
+	// A five-hour card leaves the weekly window as it is: with that one used
+	// up the account stays unusable and the card would be wasted.
+	if slices.Contains(ExhaustedWindows(account.Quota, thresholds.Switch, thresholds.LongTerm), account.Quota.Weekly) {
 		return false
 	}
 	if window.Limit > 0 {

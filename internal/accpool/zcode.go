@@ -20,6 +20,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -323,14 +324,63 @@ type zcodeFingerprint struct {
 	Provider   string
 	CustomerID string
 	UserKey    string
+	// userIDs lists every id the login is known by; UserID is the first.
+	userIDs []string
+}
+
+// matchesUser reports whether userID names the fingerprinted login.
+func (fp *zcodeFingerprint) matchesUser(userID string) bool {
+	return userID != "" && slices.Contains(fp.userIDs, userID)
+}
+
+// zcodeCredentialUserIDs reads who credentials.json is logged in as. The
+// zcodejwttoken is what the official client treats as the session identity, so
+// without a readable one the result is empty; the other ids only widen it.
+// Numeric ids belong to another id space and are ignored.
+func zcodeCredentialUserIDs(credentials map[string]any) []string {
+	var ids []string
+	add := func(payload map[string]any, keys ...string) {
+		for _, key := range keys {
+			if id, _ := payload[key].(string); id != "" && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	add(decodeJWTPayload(zcodeDecryptSafe(stringValue(credentials, "zcodejwttoken"))), "user_id", "sub")
+	if len(ids) == 0 {
+		return nil
+	}
+	profile := zcodeCredentialProfile(credentials)
+	add(map[string]any{"id": profile.UserID}, "id")
+	token := zcodeDecryptSafe(stringValue(credentials, "oauth:"+profile.ActiveProvider+":access_token"))
+	add(decodeJWTPayload(token), "customer_id", "user_id", "sub")
+	return ids
+}
+
+// zcodeForeignLogin returns the fingerprint of the login a snapshot carries
+// when it provably belongs to someone other than acc, nil otherwise.
+func zcodeForeignLogin(acc *Account) *zcodeFingerprint {
+	credentials := parseJSONObject(acc.Credentials)
+	if acc.UserID == "" || len(zcodeCredentialUserIDs(credentials)) == 0 {
+		return nil
+	}
+	fp := zcodeFingerprintFrom(credentials, parseJSONObject(acc.Config))
+	if fp.matchesUser(acc.UserID) || (acc.Email != "" && strings.EqualFold(acc.Email, fp.Email)) {
+		return nil
+	}
+	return fp
 }
 
 // zcodeFingerprintFrom parses the raw credentials.json/config.json contents.
-// Primary source: the enabled provider's plaintext apiKey JWT in config.json
-// (payload user_id/sub, must be a string); identity fields come from the
-// decrypted oauth user_info. Returns nil when no usable fingerprint exists.
+// The login identity comes from credentials.json: ZCode 4.x rewrites only that
+// file when another account logs in, leaving the previous account's keys in
+// config.json. The plaintext apiKey JWTs there (payload user_id/sub, must be a
+// string) name the account only when credentials carry no readable JWT, and
+// otherwise just supply the provider fields. Returns nil when no usable
+// fingerprint exists.
 func zcodeFingerprintFrom(credentials, config map[string]any) *zcodeFingerprint {
 	profile := zcodeCredentialProfile(credentials)
+	userIDs := zcodeCredentialUserIDs(credentials)
 	providers, _ := config["provider"].(map[string]any)
 	type candidate struct {
 		id     string
@@ -367,7 +417,15 @@ func zcodeFingerprintFrom(credentials, config map[string]any) *zcodeFingerprint 
 		if raw == "" {
 			continue
 		}
-		return buildZcodeFingerprint(raw, c.id, payload, profile)
+		if len(userIDs) == 0 {
+			return buildZcodeFingerprint([]string{raw}, c.id, payload, profile)
+		}
+		if slices.Contains(userIDs, raw) {
+			return buildZcodeFingerprint(userIDs, c.id, payload, profile)
+		}
+	}
+	if len(userIDs) > 0 {
+		return buildZcodeFingerprint(userIDs, "builtin:"+profile.ActiveProvider, nil, profile)
 	}
 	return nil
 }
@@ -399,7 +457,8 @@ func zcodeCredentialProfile(credentials map[string]any) *zcodeProfile {
 	return profile
 }
 
-func buildZcodeFingerprint(userID, provider string, payload map[string]any, profile *zcodeProfile) *zcodeFingerprint {
+func buildZcodeFingerprint(userIDs []string, provider string, payload map[string]any, profile *zcodeProfile) *zcodeFingerprint {
+	userID := userIDs[0]
 	shortID := userID
 	if len(shortID) > 8 {
 		shortID = shortID[:8]
@@ -408,6 +467,7 @@ func buildZcodeFingerprint(userID, provider string, payload map[string]any, prof
 		ShortID:  shortID,
 		UserID:   userID,
 		Provider: provider,
+		userIDs:  userIDs,
 	}
 	if profile != nil {
 		fp.Email = profile.Email
@@ -839,7 +899,7 @@ func queryZcodeMonitor(ctx context.Context, tokens []string) (*Quota, error) {
 				continue
 			}
 			quota := normalizeZcodeMonitor(body)
-			if len(quota.Limits) > 0 {
+			if len(quota.Limits) > 0 || quota.Weekly != nil {
 				return quota, nil
 			}
 			if emptyQuota == nil {
@@ -1097,12 +1157,29 @@ func normalizeZcodeQuota(balanceData map[string]any) *Quota {
 	return quota
 }
 
+// V1 and V2 plans meter model usage in TOKENS_LIMIT rows, V3 (credit) plans in
+// CREDIT_LIMIT rows; the official client treats the two types as one. The
+// windows of a plan differ only by unit: 3 = hours (number 5, the five-hour
+// window every plan has), 6 = weeks (number 1, V2 and V3). V1 plans return the
+// five-hour row alone.
+const (
+	monitorUnitHour = 3
+	monitorUnitWeek = 6
+)
+
 var monitorTypeLabels = map[string]string{
 	// TIME_LIMIT is the built-in tools call quota (search-prime/web-reader/
 	// zread), reset monthly, marketed as MCP 用量.
 	"TIME_LIMIT":   "MCP 用量",
-	"TOKENS_LIMIT": "Token 用量",
+	"TOKENS_LIMIT": zcodeTokenWindowName,
+	"CREDIT_LIMIT": zcodeCreditWindowName,
 }
+
+// The five-hour model window by plan generation; see zcodeTokenWindow.
+const (
+	zcodeTokenWindowName  = "Token 用量"
+	zcodeCreditWindowName = "积分用量"
+)
 
 // normalizeZcodeMonitor maps the BigModel monitor payload onto the same Quota
 // shape (normalizeMonitorQuota in quota.js).
@@ -1110,7 +1187,7 @@ func normalizeZcodeMonitor(body map[string]any) *Quota {
 	quota := &Quota{Limits: []*WindowQuota{}}
 	data, _ := body["data"].(map[string]any)
 	limits, _ := data["limits"].([]any)
-	order := map[string]int{"TOKENS_LIMIT": 0, "TIME_LIMIT": 1}
+	order := map[string]int{"TOKENS_LIMIT": 0, "CREDIT_LIMIT": 0, "TIME_LIMIT": 1}
 	rows := make([]map[string]any, 0, len(limits))
 	for _, item := range limits {
 		if row, ok := item.(map[string]any); ok {
@@ -1129,9 +1206,11 @@ func normalizeZcodeMonitor(body map[string]any) *Quota {
 		if name == "" {
 			name = "限额"
 		}
+		modelWindow := kind == "TOKENS_LIMIT" || kind == "CREDIT_LIMIT"
 		total, hasTotal := toFloat(row["usage"])
 		used, hasUsed := toFloat(row["currentValue"])
-		if (!hasTotal || total <= 0) || !hasUsed {
+		// The official client reads model windows by percentage alone.
+		if modelWindow || !hasTotal || total <= 0 || !hasUsed {
 			// TOKENS_LIMIT rows carry no absolute numbers at all — only
 			// percentage (已用%) and nextResetTime; without this fallback the
 			// window parses as 0/0 and the UI reports 暂未提供 while
@@ -1147,6 +1226,19 @@ func normalizeZcodeMonitor(body map[string]any) *Quota {
 			used = 0
 		}
 		window := quotaWindow(name, used, total, row["nextResetTime"])
+		if modelWindow {
+			switch int64Or(row["unit"], 0) {
+			case monitorUnitHour:
+				if hours := int64Or(row["number"], 0); hours > 0 {
+					minutes := hours * 60
+					window.WindowUnit, window.WindowDuration = "minute", &minutes
+				}
+			case monitorUnitWeek:
+				window.Name, window.WindowUnit = "周额度", "week"
+				quota.Weekly = window
+				continue
+			}
+		}
 		if kind == "TIME_LIMIT" {
 			// MCP 用量 covers built-in tool calls, not model tokens; it never
 			// gates account availability.
@@ -1352,13 +1444,19 @@ func syncZcodeAccountSlot(acc *Account) {
 	if slot == nil {
 		return
 	}
-	fp := zcodeFingerprintFrom(parseJSONObject(slot.Credentials), parseJSONObject(slot.Config))
+	credentials := parseJSONObject(slot.Credentials)
+	// A login JWT we cannot read leaves only config.json to go by, which may
+	// still name the previous account.
+	if stringValue(credentials, "zcodejwttoken") != "" && zcodeDecryptSafe(stringValue(credentials, "zcodejwttoken")) == "" {
+		return
+	}
+	fp := zcodeFingerprintFrom(credentials, parseJSONObject(slot.Config))
 	if fp == nil {
 		return
 	}
 	matched := false
 	if acc.UserID != "" && fp.UserID != "" {
-		matched = acc.UserID == fp.UserID
+		matched = fp.matchesUser(acc.UserID)
 	} else if acc.Email != "" && fp.Email != "" {
 		matched = acc.Email == fp.Email
 	} else {
@@ -1375,6 +1473,13 @@ func syncZcodeAccountSlot(acc *Account) {
 // reauthentication rather than borrowing another application's snapshot.
 func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account, error) {
 	syncZcodeAccountSlot(acc)
+	if err := m.zcodeLoginMismatch(acc); err != nil {
+		// Every number read with these tokens would be the other account's.
+		acc.Status, acc.StatusReason, acc.QuotaError = StatusReauthRequired, err.Error(), err.Error()
+		acc.Quota, acc.QuotaUpdatedAt, acc.LevelName = nil, 0, ""
+		_ = m.saveAccount("zcode", acc)
+		return acc, err
+	}
 	credentials := parseJSONObject(acc.Credentials)
 	config := parseJSONObject(acc.Config)
 	tokens := zcodeCandidateTokens(credentials, config)
@@ -1410,6 +1515,38 @@ func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account
 	return acc, m.saveAccount("zcode", acc)
 }
 
+// zcodeLoginMismatch explains that acc's snapshot carries someone else's
+// login; nil when it is acc's own or cannot be told.
+func (m *Manager) zcodeLoginMismatch(acc *Account) error {
+	fp := zcodeForeignLogin(acc)
+	if fp == nil {
+		return nil
+	}
+	return &authFailedError{message: "快照里保存的是另一个账号（" + m.zcodeLoginName(fp) + "）的登录信息，请重新登录此账号"}
+}
+
+// zcodeReauthMismatch rejects a re-login that was completed as someone else
+// (the browser was still signed in to another account), which would otherwise
+// turn this account into a duplicate of that one.
+func (m *Manager) zcodeReauthMismatch(existing, candidate *Account) error {
+	probe := *candidate
+	probe.UserID, probe.Email = existing.UserID, existing.Email
+	fp := zcodeForeignLogin(&probe)
+	if fp == nil {
+		return nil
+	}
+	return errors.New("授权的是另一个账号（" + m.zcodeLoginName(fp) + "），「" + existing.DisplayName() + "」未改动；请先在浏览器退出该账号再重新登录")
+}
+
+// zcodeLoginName names a login the way the pool shows it, falling back to the
+// profile the login itself carries.
+func (m *Manager) zcodeLoginName(fp *zcodeFingerprint) string {
+	if known := m.findAccount("zcode", func(a *Account) bool { return fp.matchesUser(a.UserID) }); known != nil {
+		return known.DisplayName()
+	}
+	return firstNonEmpty(fp.Email, fp.Name, fp.ShortID)
+}
+
 // activeIDZcode matches the slot fingerprint against pooled accounts by
 // userId, then email, then the derived snapshot id.
 func (m *Manager) activeIDZcode() string {
@@ -1422,7 +1559,7 @@ func (m *Manager) activeIDZcode() string {
 		return ""
 	}
 	if fp.UserID != "" {
-		if match := m.findAccount("zcode", func(a *Account) bool { return a.UserID != "" && a.UserID == fp.UserID }); match != nil {
+		if match := m.findAccount("zcode", func(a *Account) bool { return fp.matchesUser(a.UserID) }); match != nil {
 			return match.ID
 		}
 	}

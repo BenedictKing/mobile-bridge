@@ -333,6 +333,9 @@ func (m *Manager) switchZcode(ctx context.Context, targetID, trigger string, ses
 	if target.Credentials == "" || target.Config == "" {
 		return fmt.Errorf("账号 %s 的快照不完整（缺少 credentials/config）", target.DisplayName())
 	}
+	if err := m.zcodeLoginMismatch(target); err != nil {
+		return err
+	}
 	if err := zcodeValidateLogin(ctx, target); err != nil {
 		return err
 	}

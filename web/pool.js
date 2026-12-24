@@ -320,7 +320,9 @@ class PoolPanel {
         meta:w.resetAt?this.resetMeta(w.resetAt,'后重置'):'',title:w.resetAt?t('恢复时间：')+this.resetTime(w.resetAt):'',...extra,
       });
     };
-    for(const w of quota.limits||[])usedWindow(w,t(w.name||'')+this.windowLabel(w)+(w.auxiliary?' · '+t('辅助'):''),w.auxiliary?{hint:t('辅助，不影响切换')}:{});
+    // 名称里已写明时长的窗口（MiniMax 的「5小时额度」）不再重复一遍。
+    const windowName=w=>[t(w.name||''),/小时/.test(w.name||'')?'':this.windowLabel(w),w.auxiliary?t('辅助'):''].filter(Boolean).join(' · ');
+    for(const w of quota.limits||[])usedWindow(w,windowName(w),w.auxiliary?{hint:t('辅助，不影响切换')}:{});
     if(quota.weekly&&quota.weekly.limit>0)usedWindow(quota.weekly,t('周额度'));
     if(!quota.limits?.length&&!quota.weekly&&!quota.credits)box.append(this.node('p',t('暂未提供额度信息'),'account-muted'));
     card.append(box);

@@ -587,3 +587,23 @@ test('a narrow tab bar keeps the active tab in view as the counts widen the tabs
   await all.open();
   assert.equal(allBar.scrollLeft,0);
 });
+
+test('a quota window is labelled by name and length without repeating the length',()=>{
+  globalThis.BridgeI18n={t:value=>value};
+  globalThis.document={createElement:tag=>new FakeNode(tag)};
+  const {panel,root}=fixture('zcode');
+  panel.value.accounts=[{id:'z1',label:'账号',status:'active',quota:{
+    limits:[
+      {name:'Token 用量',used:10,limit:1000,windowUnit:'minute',windowDuration:300},
+      {name:'积分用量',used:10,limit:1000,windowUnit:'minute',windowDuration:300},
+      {name:'5小时额度',used:10,limit:1000,windowUnit:'minute',windowDuration:300},
+      {name:'MCP 用量',used:0,limit:1000,windowUnit:'',auxiliary:true},
+      {name:'',used:10,limit:100,windowUnit:'minute',windowDuration:300},
+    ],
+    weekly:{name:'周额度',used:10,limit:1000,windowUnit:'week'},
+  }}];
+  panel.render();
+  const text=find(root,node=>!!node.textContent).map(node=>node.textContent);
+  for(const label of ['Token 用量 · 5 小时','积分用量 · 5 小时','5小时额度','MCP 用量 · 辅助','5 小时','周额度'])
+    assert.ok(text.includes(label),`missing ${label} in ${JSON.stringify(text)}`);
+});
