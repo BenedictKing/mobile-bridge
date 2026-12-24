@@ -320,6 +320,10 @@ type Manager struct {
 	// OwnerProbe reports the current writer without starting an agent. known=false
 	// is unsupported or inconclusive, so Open retains the load-based fallback.
 	OwnerProbe func(sessionID string) (owned, known bool)
+	// TerminalWaiting reports that the agent's own terminal client has the
+	// session open and is waiting for an answer this gateway cannot see. Nil
+	// means the agent exposes no such status.
+	TerminalWaiting func(sessionID string) bool
 	// RetryStatus supplements agents whose ACP stream omits provider retries.
 	RetryStatus func(sessionID string) (*jsoncompat.Object, error)
 

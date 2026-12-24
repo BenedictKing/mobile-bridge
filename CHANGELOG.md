@@ -14,6 +14,12 @@
 
 ### Changed / Fixed
 
+- **gateway / web**：终端里的 Claude 在等你回答提问或授权时，聊天页会显示提示。Claude Code 在问题被回答之前不会把它写进会话记录，网页读不到，此前只显示到上一条工具调用，看不出终端停在提问上。现在读取 Claude Code 的进程状态文件（`internal/claude/client_status.go`），提示用户回电脑处理；问题内容仍然拿不到，也不能在网页代答。
+
+- **gateway / web**：Claude 聊天不再出现 “No response requested.”，模型名也不再显示成 `<synthetic>`。这是 Claude Code 恢复会话时补写的占位回复，不是模型的回答；现在不显示，被它截断的回合标为已中断，同样带 `<synthetic>` 标记的 API 错误照常显示。
+
+- **gateway / web**：只打开聊天不再启动 Agent 进程。页面打开聊天时会预读模型目录，网关为了补全列表会接管会话；如果终端正开着同一会话，就会写入上面的占位回复和不实的“后台任务已停止”通知。现在预读带 `preview=1`，只有打开换模型对话框或发送消息时才连接。Claude 的 Skill 入口因此要等连接之后才出现。
+
 - **gateway / accounts**：ZCode 账号不再显示成另一个账号的用量和重置卡。ZCode 4.x 桌面端换登时只改写 `credentials.json`，`config.json` 里仍留着旧账号的 Key；网关按 `config.json` 认账号，于是把新登录的凭据写进了旧账号的快照，之后旧账号卡片上的重置卡、已用比例和重置时间全是别人的。现在以凭据里的登录 JWT 认账号，对不上或无法解密时不写快照。已经写错的账号会标记为需要重新登录，不再显示他人的数据，也不能切换过去；重新登录时如果浏览器授权的是别的账号，登录失败并提示实际登录的是谁，原快照不变。
 
 - **gateway / agents**：Claude 的后台任务不再因为没人看聊天而中断。此前聊天 5 分钟无人查看、主对话也没有动静时，网关会关掉 Claude 进程，还在跑的子 Agent、后台命令和 Monitor 随之被杀，Claude 只收到一句“was stopped by the user or by the app”。现在有后台任务在跑就保留进程，任务结束后再按原规则回收；长时间没有动静的任务从启动算起最多保留 2 小时，Monitor 保留到它自己的时限。代价是这类聊天的 Claude 进程会多占一段时间内存，每个约 0.5–0.7GB。

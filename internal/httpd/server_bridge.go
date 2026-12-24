@@ -322,6 +322,9 @@ func (s *Server) acpViewMetadata(kind string, manager *acpruntime.Manager, sessi
 		view.Set("readOnly", true)
 	}
 	view.Set("capabilities", capabilities)
+	if manager.TerminalWaiting != nil && manager.TerminalWaiting(session.ID) {
+		view.Set("terminalWaiting", true)
+	}
 	if transport != nil {
 		// The panel fields modes.js render ride the view like codex's
 		// overlay; the goal row itself comes from the agent's own RPC read

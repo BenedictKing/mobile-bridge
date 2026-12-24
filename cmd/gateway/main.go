@@ -1083,6 +1083,7 @@ func runGateway(args []string) {
 		manager.NativeList = claude.NewSessionLister(claudeRoot).List
 		manager.NativeListExclusive = true
 		configureClaudeTranscript(manager, claudeRoot, filepath.Join(dataDir, "agent-media"))
+		manager.TerminalWaiting = claude.TerminalWaiting(claudeRoot)
 	}
 	if manager := server.ACPAgents["opencode"]; manager != nil && !scriptedMode {
 		if source, err := opencode.OpenSource(opencode.DBPath(os.Getenv, home)); err == nil {

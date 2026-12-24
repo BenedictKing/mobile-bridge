@@ -15,6 +15,9 @@ import (
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
+// ProcessAlive reports whether pid names a running process.
+func ProcessAlive(pid int) bool { return pid > 0 && processAlive(pid) }
+
 type Controller struct {
 	DataDir string
 	Record  *jsoncompat.Object

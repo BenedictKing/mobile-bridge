@@ -247,6 +247,20 @@ for line in sys.stdin:
 	t.Cleanup(manager.Close)
 	server.PreloadRecentSessions()
 
+	// 打开聊天时页面会发出的读取：都不能启动 Agent。恢复会话会往转录追加内容，
+	// 同一会话可能正由终端使用。
+	for _, path := range []string{"?agent=claude&cwd=/work", "/timeline?limit=1&agent=claude&cwd=/work",
+		"/catalog?kind=skills&agent=claude&cwd=/work", "/permissions?preview=1&agent=claude&cwd=/work",
+		"/catalog?kind=models&preview=1&agent=claude&cwd=/work"} {
+		opened := featureRequest(server, token, csrf, http.MethodGet, "/api/sessions/session-a"+path, "")
+		if strings.Contains(path, "kind=models") && (opened.Code != http.StatusOK || !strings.Contains(opened.Body.String(), `"deferred": true`)) {
+			t.Fatalf("preview catalog status=%d body=%s", opened.Code, opened.Body.String())
+		}
+		if _, err := os.Stat(starts); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("GET %s started the agent: %v", path, err)
+		}
+	}
+
 	first := featureRequest(server, token, csrf, http.MethodGet,
 		"/api/sessions/session-a/catalog?kind=models&agent=claude&cwd=/work", "")
 	for _, needle := range []string{`"id": "opus"`, `"id": "default"`, `"currentModel": "opus"`, `"customModels": true`} {

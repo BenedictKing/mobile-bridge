@@ -970,6 +970,7 @@ const en={
   "已创建，网关正在启动会话": "Chat created. The gateway is starting the session.",
   "暂未连接，可先阅读历史或点击重新连接。": "Not connected yet. You can read history or reconnect.",
   "暂未连接，可先阅读历史。": "Not connected yet. You can read history.",
+  "电脑终端里的 Claude 正在等你回答或授权。问题在回答之前不会写入会话记录，这里看不到，请回电脑处理。从这里发消息不会回答它。": "Claude in a terminal on your computer is waiting for your answer or approval. The question is not saved to the chat until it is answered, so it cannot be shown here. Respond on the computer; a message sent from here will not answer it.",
   "发送时会自动连接网关 CLI，可先阅读历史。": "Sending will connect the gateway CLI automatically. You can read history first.",
   "选择执行方": "Choose execution target",
   "交给桌面并重试": "Use desktop and retry",

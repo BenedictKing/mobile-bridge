@@ -579,3 +579,57 @@ func TestLocalCommandOutputDropsTerminalOnlyHints(t *testing.T) {
 		}
 	}
 }
+
+// Resuming a session whose last turn was never answered makes Claude Code
+// write a placeholder reply. It is not an answer: the row is dropped, the turn
+// it cut short reads as interrupted, and "<synthetic>" never becomes the model.
+func TestReadHistoryDropsResumePlaceholder(t *testing.T) {
+	const (
+		user        = `{"type":"user","message":{"role":"user","content":"问题"}}`
+		call        = `{"type":"assistant","message":{"role":"assistant","model":"m-1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`
+		result      = `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`
+		answer      = `{"type":"assistant","message":{"role":"assistant","model":"m-1","content":[{"type":"text","text":"答复"}]}}`
+		placeholder = `{"type":"assistant","isApiErrorMessage":false,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`
+		apiError    = `{"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 503"}]}}`
+		next        = `{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"继续"}}`
+	)
+	cases := []struct {
+		name     string
+		lines    []string
+		statuses []string
+		contains string
+	}{
+		{"unanswered tool result", []string{user, call, result, placeholder}, []string{"interrupted"}, ""},
+		{"next message opens its own turn", []string{user, call, result, placeholder, next, answer}, []string{"interrupted", "completed"}, "答复"},
+		{"terminal carries on", []string{user, call, result, placeholder, answer}, []string{"completed"}, "答复"},
+		{"answered turn keeps its outcome", []string{user, answer, placeholder}, []string{"completed"}, "答复"},
+		{"api error stays visible", []string{user, call, result, apiError}, []string{"completed"}, "API Error: 503"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.jsonl")
+			if err := os.WriteFile(path, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _, err := readHistory(path, false, "")
+			if err != nil || snapshot == nil {
+				t.Fatalf("snapshot=%v err=%v", snapshot, err)
+			}
+			if snapshot.Model == nil || snapshot.Model != "m-1" {
+				t.Fatalf("model=%v", snapshot.Model)
+			}
+			text := ""
+			statuses := []string{}
+			for _, turn := range snapshot.Turns {
+				statuses = append(statuses, jsoncompat.PyStr(turn.MustGet("status")))
+				text += string(jsoncompat.EncodeCompact(turn))
+			}
+			if strings.Join(statuses, ",") != strings.Join(tc.statuses, ",") {
+				t.Fatalf("statuses=%v want %v", statuses, tc.statuses)
+			}
+			if strings.Contains(text, "No response requested") || !strings.Contains(text, tc.contains) {
+				t.Fatalf("turns=%s", text)
+			}
+		})
+	}
+}

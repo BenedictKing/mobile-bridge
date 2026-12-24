@@ -1616,7 +1616,7 @@ $('reconnect').querySelector('span').textContent=t(desktopQueue||terminal?'接�
 const idleTeamLead=!!currentTeam&&!view.connected&&!view.activating&&!view.connecting&&!view.connectionError&&!desktopQueue&&!terminal&&!readOnly;
 const idleAutoConnect=!currentTeam&&idleConnectsOnSend(view,{desktopQueue,terminal});
 const composerHint=idleAutoConnect?'继续这条聊天，发送时自动连接…':'继续这条聊天…',composerHintText=t(composerHint);$('message').dataset.i18nPlaceholder=composerHint;if($('message').placeholder!==composerHintText)$('message').placeholder=composerHintText;
-const migrationText=migrationNotice(view.migration);$('notice').hidden=!!view.archived||(view.connected||idleTeamLead||idleAutoConnect)&&!migrationText;$('notice-text').textContent=migrationText||(view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):t(view.connectionError)||(desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t(view.executionTarget==='cli'?'发送时会自动连接网关 CLI，可先阅读历史。':'暂未连接，可先阅读历史。'))));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
+const migrationText=migrationNotice(view.migration);$('notice').hidden=!!view.archived||(view.connected||idleTeamLead||idleAutoConnect)&&!migrationText&&!view.terminalWaiting;$('reconnect').hidden=!!view.terminalWaiting;$('notice-text').textContent=migrationText||(view.terminalWaiting?t('电脑终端里的 Claude 正在等你回答或授权。问题在回答之前不会写入会话记录，这里看不到，请回电脑处理。从这里发消息不会回答它。'):view.activating?(desktopRuntime?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):t('正在加载会话，请稍候。')):view.connecting?(desktopRuntime?t('连接桌面中'):t('正在连接 ')+agentName+t(' ，可先阅读历史记录。')):t(view.connectionError)||(desktopQueue?t('可发送普通消息到桌面队列。电脑尚未打开此聊天时，可在此打开。'):terminal?t('终端 Codex CLI 暂未接入实时控制，可在终端继续'):(view.writerReleased?t('会话已空闲释放，发送时会重新连接。'):t(view.executionTarget==='cli'?'发送时会自动连接网关 CLI，可先阅读历史。':'暂未连接，可先阅读历史。'))));const closeMigration=$('close-migration-tracking');closeMigration.hidden=view.migration?.state!=='dispatching'||!view.migration?.requestId;const workingSpan=$('working').querySelector('span');if(workingSpan){workingSpan.textContent=retrying?(retrying.statusCode===429?t('模型服务繁忙（429），正在自动重试'):t('模型请求失败，正在自动重试'))+retryCount+'…':agentName+t(' 正在工作…');workingSpan.title=retrying?.errorMessage||'';}$('history').hidden=view.historyComplete||!view.connected;$('working').hidden=view.status!=='active';$('stop').hidden=view.status!=='active'||!view.connected||readOnly;
   renderExecutionState(view);
   $('composer').classList.toggle('archived',view.archived===true);
   $('archive-notice').hidden=view.archived!==true;
@@ -2573,13 +2573,20 @@ $('readonly-upgrade').onclick=async()=>{const id=currentId,host=currentHost;if(!
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>$(button.dataset.close).close());
 // 搜索框清除：清空后派发 input 复用各自的过滤逻辑；按钮显隐由 CSS :placeholder-shown 控制。
 document.querySelectorAll('[data-clear]').forEach(button=>button.onclick=()=>{const input=$(button.dataset.clear);input.value='';input.dispatchEvent(new Event('input'));input.focus();});
-async function loadCatalogKind(kind,refresh=false){
+// preview 是打开聊天时的预读，不会让网关启动 Agent；网关回 deferred 时不缓存，
+// 等真正打开模型对话框再完整读取。
+async function loadCatalogKind(kind,refresh=false,preview=false){
   if(kind!=='models')throw Error(t('未知目录类型'));
   const target=currentId,targetHost=currentHost;
   if(!refresh&&catalogResults[kind])return catalogResults[kind];
-  if(!refresh&&catalogTasks[kind])return catalogTasks[kind];
-  const request=api('/api/sessions/'+target+'/catalog?kind='+kind+(refresh?'&refresh=true':'')).then(value=>{
+  if(!refresh&&catalogTasks[kind]){
+    const pending=await catalogTasks[kind];
+    if(preview||!pending?.deferred)return pending;
     if(currentId!==target||currentHost!==targetHost)throw Error(t('聊天已切换'));
+  }
+  const request=api('/api/sessions/'+target+'/catalog?kind='+kind+(refresh?'&refresh=true':'')+(preview?'&preview=1':'')).then(value=>{
+    if(currentId!==target||currentHost!==targetHost)throw Error(t('聊天已切换'));
+    if(value?.deferred)return value;
     const payload=value?.[kind]??value?.data??value;
     if(!Array.isArray(payload)){
       const actual=payload===null?'null':typeof payload;
@@ -2642,7 +2649,7 @@ function renderSkillCache(value){
   node.textContent=state==='stale'?t('正在显示缓存 Skill，后台会自动刷新。'):state==='legacy'?t('正在显示旧版缓存 Skill，后台会自动刷新。'):'';
 }
 function startCatalog(){
-  loadCatalogKind('models').catch(()=>{});
+  loadCatalogKind('models',false,true).catch(()=>{});
   resetSkillCatalog();loadSkills().catch(()=>{});
 }
 function canApplyModelSettings(view){return !!view&&!view.readOnly&&(view.connected||view.agent==='codex'&&(view.executionTarget||view.executionOwner)==='cli');}

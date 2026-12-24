@@ -302,7 +302,7 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		if message == nil {
 			continue
 		}
-		if kind == "assistant" && message.MustGet("model") != "<synthetic>" {
+		if kind == "assistant" && message.MustGet("model") != syntheticModel {
 			usage, _ := message.MustGet("usage").(*jsoncompat.Object)
 			if total, ok := acpview.NumberSum(usage, "input_tokens", "cache_creation_input_tokens",
 				"cache_read_input_tokens", "output_tokens"); ok {
@@ -347,6 +347,10 @@ func projectHistory(path string, stale bool, mediaDir string, watches forkedSkil
 		case "assistant":
 			awaitingToolReply = false
 			flushCompaction()
+			if resumePlaceholder(event, message) {
+				builder.Interrupt()
+				continue
+			}
 			applyClaudeAssistant(builder, message, content, cwd)
 		}
 		if builder.HasTurns() && builder.Title() == "" {
@@ -554,8 +558,21 @@ func commandOutputText(text string) string {
 	return strings.TrimSpace(terminalOnlyHint.ReplaceAllString(stripANSI(text), ""))
 }
 
+// syntheticModel marks assistant records Claude Code wrote itself (API errors,
+// resume placeholders) instead of receiving them from a model.
+const syntheticModel = "<synthetic>"
+
+// resumePlaceholder recognises the reply Claude Code invents when it resumes a
+// session whose last turn was never answered. It keeps the API's role order
+// intact and says nothing to the person; error records share the synthetic
+// model and stay visible.
+func resumePlaceholder(event, message *jsoncompat.Object) bool {
+	return message.MustGet("model") == syntheticModel && !jsoncompat.Truthy(event.MustGet("isApiErrorMessage")) &&
+		strings.TrimSpace(acpview.Text(message.MustGet("content"))) == "No response requested."
+}
+
 func applyClaudeAssistant(builder *acpview.NativeBuilder, message *jsoncompat.Object, content any, cwd string) {
-	if model, _ := message.MustGet("model").(string); model != "" {
+	if model, _ := message.MustGet("model").(string); model != "" && model != syntheticModel {
 		builder.SetModel(model)
 	}
 	blocks, _ := content.(*jsoncompat.Array)

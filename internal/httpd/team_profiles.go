@@ -499,14 +499,19 @@ func (c *agentModelCache) knownModel(kind, model string) bool {
 // fillAgentModels 补全聊天模型对话框的目录。网关重启后未连接的聊天只有历史
 // 句柄，Agent 没有下发模型选项，目录为空，对话框只剩「自定义模型」。打开
 // 对话框就是要改设置（保存本来也要连接），所以先连接这个聊天读取真实选项与
-// 当前值；桌面端占用或连接失败时借同一 Agent 在线会话或缓存的目录。
-func (h *handler) fillAgentModels(kind string, manager *acpruntime.Manager, session *acpruntime.Session, threadID, cwd string, result *jsoncompat.Object) {
+// 当前值；桌面端占用或连接失败时借同一 Agent 在线会话或缓存的目录。preview 是
+// 页面打开聊天时的预读：只看历史不能启动 Agent，标记 deferred 后直接返回。
+func (h *handler) fillAgentModels(kind string, manager *acpruntime.Manager, session *acpruntime.Session, threadID, cwd string, result *jsoncompat.Object, preview bool) {
 	hasModels := func(catalog *jsoncompat.Object) bool {
 		models, _ := catalog.MustGet("models").(*jsoncompat.Array)
 		return models != nil && len(models.Items) > 0
 	}
 	if hasModels(result) {
 		h.server.agentModels.remember(kind, manager, session)
+		return
+	}
+	if preview {
+		result.Set("deferred", true)
 		return
 	}
 	if !session.DesktopOwned() {

@@ -9,9 +9,11 @@ import (
 // NativeBuilder folds persisted user/assistant/tool events into the same turn
 // shape used by live ACP updates. It has no transport or process side effects.
 type NativeBuilder struct {
-	view      *View
-	agent     int
-	awaiting  bool
+	view     *View
+	agent    int
+	awaiting bool
+	// cut marks a turn whose reply never came (see Interrupt).
+	cut       bool
 	hasTurn   bool
 	lastTitle string
 }
@@ -25,11 +27,28 @@ func (b *NativeBuilder) User(text string, attachments ...*jsoncompat.Object) {
 		return
 	}
 	if b.hasTurn {
-		b.view.EndTurn("end_turn")
+		b.view.EndTurn(b.settleReason())
 	}
 	b.view.BeginTurn(text, attachments...)
 	b.hasTurn = true
 	b.awaiting = true
+	b.cut = false
+}
+
+// Interrupt records that the agent process went away while the turn was still
+// owed a reply. The turn settles as interrupted once it is folded, unless
+// later output shows it went on; a turn already answered keeps its outcome.
+func (b *NativeBuilder) Interrupt() {
+	if b.awaiting {
+		b.awaiting, b.cut = false, true
+	}
+}
+
+func (b *NativeBuilder) settleReason() string {
+	if b.cut {
+		return "cancelled"
+	}
+	return "end_turn"
 }
 
 // SteerUser records a message the person typed while the turn was running.
@@ -101,7 +120,7 @@ func (b *NativeBuilder) AgentContent(content any) {
 	update.Set("content", content)
 	b.view.OnUpdate(update)
 	b.hasTurn = true
-	b.awaiting = false
+	b.awaiting, b.cut = false, false
 }
 
 func (b *NativeBuilder) Thought(text string) {
@@ -142,7 +161,7 @@ func (b *NativeBuilder) TypedTool(id, title, kind string, input any) {
 	update.Set("status", "in_progress")
 	b.view.OnUpdate(update)
 	b.hasTurn = true
-	b.awaiting = true
+	b.awaiting, b.cut = true, false
 }
 
 func (b *NativeBuilder) ToolResult(id string, content any, failed bool) {
@@ -274,7 +293,7 @@ func (b *NativeBuilder) End(reason string) {
 	default:
 		b.view.EndTurn("end_turn")
 	}
-	b.awaiting = false
+	b.awaiting, b.cut = false, false
 }
 
 func (b *NativeBuilder) Snapshot(stale bool) *NativeSnapshot {
@@ -286,7 +305,7 @@ func (b *NativeBuilder) Snapshot(stale bool) *NativeSnapshot {
 	} else if b.awaiting {
 		b.view.EndTurn("cancelled")
 	} else {
-		b.view.EndTurn("end_turn")
+		b.view.EndTurn(b.settleReason())
 	}
 	return &NativeSnapshot{Title: b.lastTitle, Model: b.view.Model, Turns: b.view.Turns}
 }
