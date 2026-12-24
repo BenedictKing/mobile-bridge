@@ -26,14 +26,15 @@ function loadList(listMode,overrides={}){
     listQuery:'',currentId:null,currentHost:'local',currentTeam:null,teamChat:null,state:null,
     $:id=>{if(id==='archived')return{checked:!!overrides.archived};assert.equal(id,'sessions');return sessions;},
     document:{createElement:tag=>new FakeNode(tag)},localStorage:{getItem:()=>null,setItem(){}},
-    BridgeIcons:{close:()=>new FakeNode('svg'),plus:()=>new FakeNode('svg')},
+    BridgeIcons:{close:()=>new FakeNode('svg'),plus:()=>new FakeNode('svg'),flag:()=>new FakeNode('svg')},
     t:value=>value,BridgeI18n:{agentLabel:value=>value,agentTag:value=>value},
     dateText:()=> '刚刚',renderActivity(){},openNewChat(){},openChat:async()=>{},
+    chatKey:(id,host)=>host+'|'+id,
     hiddenProjectCwds:new Set(),newChatProjects:[],projectCwdKey:project=>String(project?.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/',
     newChatPins:()=>[],saveNewChatPins(){},teamRequest:async()=>({status:'hidden'}),window:{confirm:()=>true},toast(){},
   };
   Object.assign(context,overrides);
-  vm.runInNewContext(source.slice(elStart,elEnd)+'\n'+source.slice(start,end)+'\nthis.render=renderList;',context);
+  vm.runInNewContext(source.slice(elStart,elEnd)+'\n'+source.slice(start,end)+'\nthis.render=renderList;'+(overrides.marked?'followUps=new Set(this.marked);':''),context);
   context.render();
   return sessions;
 }
@@ -247,9 +248,34 @@ test('show more and show less share one row at opposite ends',()=>{
   assert.match(css,/\.group-pagination\{display:flex;align-items:center;justify-content:space-between\}/);
 });
 
+test('marked chats move to one follow-up group and leave their usual one',()=>{
+  const now=Date.now(),team={id:'team-1',name:'work团队',leadId:'lead',members:[]};
+  const listRows=[
+    {id:'lead',host:'local',recency:now,title:'主控',projectKey:'local|/work',projectName:'work',cwd:'/work'},
+    {id:'plain',host:'local',recency:now,title:'普通',projectKey:'local|/work',projectName:'work',cwd:'/work'},
+    {id:'old',host:'local',recency:now-200*864e5,title:'很久以前',projectKey:'local|/work',projectName:'work',cwd:'/work'},
+    {id:'removed',host:'local',recency:now,title:'项目已移除',projectKey:'local|/gone',projectName:'gone',cwd:'/gone'},
+  ];
+  const teamChat={teamForProject:project=>project.cwd==='/work'?team:null,teamForSession:id=>id==='lead'?team:null};
+  const options={listRows,teamChat,marked:['local|lead','local|old','local|removed'],hiddenProjectCwds:new Set(['/gone']),
+    currentId:'lead',currentTeam:team};
+  for(const mode of ['recent','project']){
+    const sessions=loadList(mode,options),[first,...rest]=sessions.children;
+    assert.match(first.className,/follow-up-group/);
+    assert.equal(first.children[0].textContent,'待跟进 · 3');
+    assert.deepEqual(find(first,'session').map(node=>node.dataset.id),['lead','old','removed']);
+    assert.equal(find(first,'follow-up-button').length,3);
+    assert.deepEqual(rest.flatMap(group=>find(group,'session')).map(node=>node.dataset.id),mode==='project'?[undefined,'plain']:['plain']);
+    // 主控会话被标记后由那一行代表团队，默认团队行不再高亮。
+    assert.deepEqual(find(sessions,'selected').map(node=>node.dataset.id),['lead']);
+  }
+  assert.equal(find(loadList('recent',{...options,marked:[]}),'follow-up-group').length,0);
+});
+
 test('hidden projects stay out of reloaded local lists without hiding remote paths',async()=>{
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('async function loadList'),end=source.indexOf('function loadListOnScroll',start);
+  const visible=source.match(/function listRowVisible\(.*\n/)[0],marks=new Set();
   const nodes={search:{value:''},archived:{checked:false},'host-errors':{textContent:'',hidden:false}};
   const context={
     listLoading:false,listGeneration:0,listOffset:0,listRows:[],listHasMore:false,listQuery:'',hiddenProjectCwds:new Set(['/work']),
@@ -257,13 +283,20 @@ test('hidden projects stay out of reloaded local lists without hiding remote pat
       {id:'hidden',host:'local',projectKey:'local|/work',cwd:'/work',recency:3},
       {id:'visible',host:'local',projectKey:'local|/other',cwd:'/other',recency:2},
       {id:'remote',host:'nas',projectKey:'nas|/work',cwd:'/work',recency:1},
-    ]}),
+    ],followUps:[...marks].map(id=>({host:'local',id})),
+    followUpSessions:marks.size?[{id:'older',host:'local',projectKey:'local|/other',cwd:'/other',recency:0}]:[]}),
+    followUpChange:0,applyFollowUps(){},isFollowUp:row=>marks.has(row.id),
     chatProjectCwd:chat=>String(chat.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/',
     chatKey:(id,host)=>host+'|'+id,recentInteractions:new Map(),renderList(){},refreshActivity(){},loadListOnScroll(){},
   };
-  vm.runInNewContext(source.slice(start,end),context);
+  vm.runInNewContext(visible+source.slice(start,end),context);
   await context.loadList(true);
   assert.deepEqual(Array.from(context.listRows,row=>row.id),['visible','remote']);
+  // 待跟进的会话不随项目隐藏；第一页之外的单独带上，但不推进分页偏移。
+  marks.add('hidden').add('older');
+  await context.loadList(true);
+  assert.deepEqual(Array.from(context.listRows,row=>row.id),['hidden','visible','remote','older']);
+  assert.equal(context.listOffset,3);
 });
 
 test('working status sits top left and Goal sits bottom left above the timeline',()=>{

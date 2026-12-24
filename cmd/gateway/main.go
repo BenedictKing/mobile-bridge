@@ -1193,6 +1193,11 @@ func runGateway(args []string) {
 		log.Fatalf("session activity ledger: %v", activityErr)
 	}
 	server.Activity = activity
+	followUps, followUpsErr := httpd.LoadFollowUps(filepath.Join(dataDir, "follow-ups.json"))
+	if followUpsErr != nil {
+		log.Fatalf("follow-up ledger: %v", followUpsErr)
+	}
+	server.FollowUps = followUps
 	goalCommands, goalErr := httpd.NewGoalLedger(filepath.Join(dataDir, "goal-commands.json"))
 	if goalErr != nil {
 		log.Fatalf("goal command ledger: %v", goalErr)

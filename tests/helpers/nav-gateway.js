@@ -68,14 +68,17 @@ function createGateway({rows,details,taskOutput}={}){
   const page=id=>({epoch:'nav',sequence:1,rows:rows||[{key:'u1',role:'user',text:'你好 '+id,order:0,version:'0'},
     {key:'a1',role:'assistant',text:'收到 '+id,order:1,version:'1'}],hasMore:false,before:null,files:[],meta:meta(id)});
   const unknown=new Set();
+  // 待跟进标记：键为 host|id，与网关账本一致；列表版本随标记前进。
+  const followUps=new Set();let listRevision=1;
+  const followUpList=()=>[...followUps].map(key=>{const at=key.indexOf('|');return {host:key.slice(0,at),id:key.slice(at+1),markedAt:now};});
 
-  // url 仅供需要查询参数的动作使用（detail 的 key）。
-  function handle(method,pathname,url){
-    const json=(body,status=200)=>({status,body});
+  // url 仅供需要查询参数的动作使用（detail 的 key）；body 是写请求的 JSON。
+  function handle(method,pathname,url,body){
+    const json=(value,status=200)=>({status,body:value});
     if(pathname==='/api/auth')return json({authenticated:true,csrf:'nav',instanceId:'nav',passwordless:true,transport:'poll'});
     if(pathname==='/api/projects')return json({projects,codexCLISupported:true});
-    if(pathname==='/api/sessions')return json({sessions,unavailableHosts:[]});
-    if(pathname==='/api/activity')return json({sessions:sessions.map(row=>({...row,status:'idle',connected:true,pending:false,pendingRequests:0})),pendingInbox:[]});
+    if(pathname==='/api/sessions')return json({sessions,unavailableHosts:[],followUps:followUpList(),followUpSessions:[]});
+    if(pathname==='/api/activity')return json({sessions:sessions.map(row=>({...row,status:'idle',connected:true,pending:false,pendingRequests:0})),pendingInbox:[],listRevision});
     if(pathname==='/api/teams')return json({teams});
     if(pathname==='/api/teams/workspaces')return json({workspaces:[]});
     let match=/^\/api\/teams\/([^/]+)(\/.*)?$/.exec(pathname);
@@ -108,11 +111,16 @@ function createGateway({rows,details,taskOutput}={}){
       if(action==='catalog'||action==='skills')return json({currentModel:'gpt-test',models:[{id:'gpt-test',name:'GPT Test',efforts:['high'],defaultEffort:'high'}],skills:[],total:0,errors:[]});
       if(action==='notifications')return json({available:false,watching:false,notifyOnCompletion:false});
       if(action==='read')return json({ok:true});
+      if(action==='follow-up'){
+        const key=(url?.searchParams.get('host')||'local')+'|'+id;
+        if(body.marked)followUps.add(key);else followUps.delete(key);
+        return json({marked:body.marked,followUps:followUpList(),listRevision:++listRevision});
+      }
     }
     unknown.add(method+' '+pathname);
     return json({});
   }
-  return {handle,unknown,teams,runs,sessions};
+  return {handle,unknown,teams,runs,sessions,followUps};
 }
 
 module.exports={createGateway};

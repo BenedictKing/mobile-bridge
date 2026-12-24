@@ -243,7 +243,7 @@ async function enter(){
 }
 $('login-form').addEventListener('submit',async event=>{event.preventDefault();if(loginStatus.blocked)return;$('login-button').disabled=true;$('login-error').textContent='';try{const result=await api('/api/login',{username:$('username').value,password:$('password').value,remember:$('remember-login').checked});renderLoginStatus({attemptsRemaining:5,attemptLimit:5,blocked:false});csrf=result.csrf;BridgeConnection.authenticated(csrf);$('password').value='';await enter();}catch(error){$('login-error').textContent=loginErrorText(error);renderLoginStatus(error.loginStatus);}finally{$('login-button').disabled=loginStatus.blocked;}});
 // 注销失败时不能静默当成成功：本地凭据已清但服务端会话可能仍然有效，必须在登录页明确告警。
-$('logout').onclick=async()=>{const button=$('logout'),label=button.querySelector('span');if(button.disabled)return;const original=label.textContent;button.disabled=true;label.textContent=t('正在退出…');let logoutFailed=false;try{logoutFailed=await BridgeConnection.logout();}catch(error){logoutFailed=true;}csrf='';state=null;currentId=null;currentTeam=null;teamChat?.close();listRevision=null;$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('sessions').replaceChildren();$('message').value='';composerDrafts.clearAll();sessionStorage.clear();try{window.BridgePendingCommands.clear();}catch{}attachments.reset();localSends.clear();renderLocalSends();sessionActivity.clear();recentInteractions.clear();showLogin();button.disabled=false;label.textContent=original;if(logoutFailed)$('login-error').textContent=t('本地已退出，但服务端注销失败；请重新登录后再退出一次，或关闭浏览器清除会话。');};
+$('logout').onclick=async()=>{const button=$('logout'),label=button.querySelector('span');if(button.disabled)return;const original=label.textContent;button.disabled=true;label.textContent=t('正在退出…');let logoutFailed=false;try{logoutFailed=await BridgeConnection.logout();}catch(error){logoutFailed=true;}csrf='';state=null;currentId=null;currentTeam=null;teamChat?.close();listRevision=null;applyFollowUps();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();selectionQuote?.close();$('sessions').replaceChildren();$('message').value='';composerDrafts.clearAll();sessionStorage.clear();try{window.BridgePendingCommands.clear();}catch{}attachments.reset();localSends.clear();renderLocalSends();sessionActivity.clear();recentInteractions.clear();showLogin();button.disabled=false;label.textContent=original;if(logoutFailed)$('login-error').textContent=t('本地已退出，但服务端注销失败；请重新登录后再退出一次，或关闭浏览器清除会话。');};
 function dateText(value){if(!value)return '';const date=new Date(value*1000),now=new Date();if(date.getFullYear()===now.getFullYear()&&date.getMonth()===now.getMonth()&&date.getDate()===now.getDate())return date.toLocaleTimeString(BridgeI18n.locale(),{hour:'2-digit',minute:'2-digit'});return date.toLocaleDateString(BridgeI18n.locale(),{month:'numeric',day:'numeric'});}
 let listMode=localStorage.getItem('list-mode')==='project'?'project':'recent';
 function renderListMode(){const label=listMode==='project'?'按项目':'最近交互';$('list-mode-label').textContent=t(label);$('list-mode-label').dataset.i18n=label;}
@@ -254,12 +254,45 @@ const TIME_BUCKETS=[{days:1,label:'24 小时内',open:true},{days:3,label:'3 天
 // 项目分组每组默认只显示最近 5 条，点一次“显示更多”追加 10 条，平衡屏幕空间与
 // 查找效率；展开量只在内存里，列表轮询重渲染不回跳，刷新页面后回到默认。
 const PROJECT_GROUP_PAGE=5,PROJECT_GROUP_STEP=10,projectGroupLimits=new Map();
+// 待跟进标记以网关账本为准（null 表示网关不支持）。打开聊天、已读和新回合都不改它，
+// 只有用户点旗标才清除，规则见 docs/specs/connections-clients-notifications.md §5.5。
+let followUps=null,followUpChange=0;
+function isFollowUp(chat){return !!followUps?.has(chatKey(chat.id,chat.host));}
+function applyFollowUps(marks){
+  followUps=Array.isArray(marks)?new Set(marks.map(mark=>chatKey(mark.id,mark.host))):null;
+  syncFollowUpButton();
+}
+function syncFollowUpButton(id=currentId,host=currentHost){
+  const button=$('follow-up-button'),marked=!!id&&isFollowUp({id,host});
+  // 从 Run 打开的成员会话不在聊天列表里，没有可置顶的行。
+  button.hidden=!followUps||!!chatRunSource(id,host);
+  button.setAttribute('aria-pressed',String(marked));
+  button.title=t(marked?'清除待跟进':'标记待跟进');
+}
+async function setFollowUp(id,host,marked,button){
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const result=await api(sessionUrl(id,'follow-up',host),{marked});
+    // 列表版本只因这次操作前进一步时不必重载；正在加载或另有变化时留给活动轮询重载。
+    if(!listLoading&&result.listRevision===listRevision+1)listRevision=result.listRevision;
+    followUpChange++;applyFollowUps(result.followUps);
+    listRows=listRows.filter(listRowVisible);renderList();
+    // 从链接打开、不在已加载列表中的聊天，标记后要重载才有可置顶的行。
+    if(marked&&!listRows.some(row=>row.id===id&&row.host===host))loadList(true).catch(error=>toast(error.message));
+    toast(t(marked?'已置顶到「待跟进」，需手动清除':'已清除待跟进'));
+  }catch(error){toast(error.message);}
+  finally{button.disabled=false;}
+}
+// 已从列表移除的项目不再显示其会话，待跟进的除外。
+function listRowVisible(row){return row.host!=='local'||!hiddenProjectCwds.has(chatProjectCwd(row))||isFollowUp(row);}
 function defaultTeamLeadLabel(team,project){
   const lead=(team?.members||[]).find(member=>member.id===team.leadId);
   return lead?BridgeI18n.agentLabel(lead.agentKind):BridgeI18n.agentLabel(project.agent);
 }
 function renderDefaultTeam(project,team){
-  const selected=team&&currentTeam?.id===team.id;
+  // 主控会话已标记待跟进时由那一行代表团队，每份列表最多一行高亮。
+  const selected=team&&currentTeam?.id===team.id&&!listRows.some(row=>row.host==='local'&&isFollowUp(row)&&teamChat?.teamForSession(row.id)?.id===team.id);
   const button=el('button','session default-team'+(selected?' selected':''));
   button.dataset.project=project.key;if(team)button.dataset.teamId=team.id;
   // 已建团队显示团队名，与团队聊天标题、团队侧栏一致；未建时才用通用占位名。
@@ -289,7 +322,7 @@ async function hideProject(project){
   saveNewChatPins(newChatPins().filter(pin=>projectCwdKey(pin)!==cwd));
   newChatProjects=newChatProjects.filter(item=>projectCwdKey(item)!==cwd);
   projectDirectory=projectDirectory.filter(item=>projectCwdKey(item)!==cwd);
-  listRows=listRows.filter(row=>row.host!=='local'||chatProjectCwd(row)!==cwd);
+  listRows=listRows.filter(listRowVisible);
 }
 async function removeProjectGroup(project,button,groupKey){
   if(!window.confirm(t('将从聊天列表和新建聊天项目列表移除，不删除磁盘目录、历史会话或团队。确定移除？')))return;
@@ -327,15 +360,50 @@ function syncCurrentListTitle(view){
   if(!row||row.title===view.title)return false;
   row.title=view.title;return true;
 }
+function renderSession(chat,team,showProject){
+  const button=el('button','session'+(chat.id===currentId&&chat.host===currentHost?' selected':''));
+  button.dataset.id=chat.id;button.dataset.host=chat.host;
+  const title=el('strong','',team?team.name:chat.title);
+  if(team)title.append(' ',el('span','team-inline-badge',t('团队')));
+  button.append(title);
+  const meta=el('small');
+  const agentTag=BridgeI18n.agentTag(chat.agent);
+  if(agentTag)meta.append(el('em','agent-badge',agentTag));
+  if(showProject)meta.append(el('span','session-project',chat.projectName+' · '+(chat.host==='local'?t('此电脑'):chat.hostLabel)));
+  meta.append(el('time','',dateText(chat.recency/1000)));
+  button.append(meta);button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e.message));
+  return button;
+}
+function renderFollowUps(){
+  const rows=listRows.filter(isFollowUp);
+  if(!rows.length)return;
+  const details=el('details','project-group follow-up-group');
+  details.open=localStorage.getItem('tgroup:follow-up')!=='closed';
+  details.append(el('summary','',t('待跟进')+' · '+rows.length));
+  details.ontoggle=()=>localStorage.setItem('tgroup:follow-up',details.open?'open':'closed');
+  for(const chat of rows){
+    const row=el('div','follow-up-row'),clear=el('button','icon-button follow-up-button');
+    clear.type='button';clear.title=t('清除待跟进');clear.setAttribute('aria-label',t('清除待跟进'));clear.setAttribute('aria-pressed','true');
+    clear.append(BridgeIcons.flag());
+    clear.onclick=()=>setFollowUp(chat.id,chat.host,false,clear);
+    row.append(renderSession(chat,chat.host==='local'?teamChat?.teamForSession(chat.id):null,true),clear);
+    details.append(row);
+  }
+  $('sessions').append(details);
+}
 function renderList(){
   syncCurrentListTitle(state);
   const grouped=listMode==='project';
   $('sessions').replaceChildren();
+  renderFollowUps();
   const groups=new Map(), totals=new Map(), shown=new Map();
   const archived=$('archived').checked;
   const teamEntries=grouped&&!archived?projectTeamEntries():new Map();
   const now=Date.now();
   for(const chat of listRows){
+    // 待跟进的会话已在顶部分组；按项目查看时仍由它带出项目组头和默认团队行。
+    const followUp=isFollowUp(chat);
+    if(followUp&&(!grouped||(chat.host==='local'&&hiddenProjectCwds.has(chatProjectCwd(chat)))))continue;
     const team=chat.host==='local'?teamChat?.teamForSession(chat.id):null;
     let parent=$('sessions');
     if(grouped){
@@ -371,7 +439,7 @@ function renderList(){
         groups.set(groupKey,details);$('sessions').append(details);
       }
       parent=groups.get(groupKey);
-      if(team&&entry?.team?.id===team.id)continue;
+      if(followUp||(team&&entry?.team?.id===team.id))continue;
       totals.set(groupKey,(totals.get(groupKey)||0)+1);
       if((shown.get(groupKey)||0)>=(projectGroupLimits.get(groupKey)||PROJECT_GROUP_PAGE))continue;
       shown.set(groupKey,(shown.get(groupKey)||0)+1);
@@ -388,18 +456,8 @@ function renderList(){
       }
       parent=groups.get(bucket);
     }
-    const button=el('button','session'+(chat.id===currentId&&chat.host===currentHost?' selected':''));
-    button.dataset.id=chat.id;button.dataset.host=chat.host;
-    const title=el('strong','',team?team.name:chat.title);
-    if(team)title.append(' ',el('span','team-inline-badge',t('团队')));
-    button.append(title);
-    const meta=el('small');
     // 按项目分组时组头已写明项目与主机，行内只留 Agent 与时间，标题更好扫。
-    const agentTag=BridgeI18n.agentTag(chat.agent);
-    if(agentTag)meta.append(el('em','agent-badge',agentTag));
-    if(!grouped)meta.append(el('span','session-project',chat.projectName+' · '+(chat.host==='local'?t('此电脑'):chat.hostLabel)));
-    meta.append(el('time','',dateText(chat.recency/1000)));
-    button.append(meta);button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e.message));parent.append(button);
+    parent.append(renderSession(chat,team,!grouped));
   }
   if(grouped)for(const [key,details] of groups){
     const hidden=(totals.get(key)||0)-(shown.get(key)||0),expanded=projectGroupLimits.has(key);
@@ -445,13 +503,17 @@ async function loadList(reset=false){
   listLoading=true;
   if(reset){listOffset=0;listRows=[];listHasMore=false;}
   listQuery=$('search').value;
+  const marksAt=followUpChange;
   try{
     const result=await api('/api/sessions?q='+encodeURIComponent(listQuery)+'&offset='+listOffset+'&archived='+$('archived').checked);
     if(generation!==listGeneration)return;
     const rows=new Map(listRows.map(row=>[chatKey(row.id,row.host),row]));
     if(Array.isArray(result.hiddenCwds))hiddenProjectCwds=new Set(result.hiddenCwds);
-    for(const row of result.sessions){
-      if(row.host==='local'&&hiddenProjectCwds.has(chatProjectCwd(row)))continue;
+    // 请求途中用户改过标记时，这份响应里的标记可能是旧的，保留刚保存的结果。
+    if(marksAt===followUpChange)applyFollowUps(result.followUps);
+    // followUpSessions 是第一页之外的待跟进会话，不计入分页偏移。
+    for(const row of [...result.sessions,...(result.followUpSessions||[])]){
+      if(!listRowVisible(row))continue;
       const key=chatKey(row.id,row.host);row.recency=Math.max(row.recency,recentInteractions.get(key)||0);rows.set(key,row);
     }
     listRows=[...rows.values()];listRows.sort((a,b)=>b.recency-a.recency);
@@ -714,7 +776,9 @@ function syncChatRunSource(id,host){
   $('chat-run-origin').hidden=!source;
   $('chat-run-back').textContent=t(source?.returnTo==='canvas'?'返回画布':'返回 Run');
   $('chat-run-task').textContent=source?.taskId||'';
+  syncFollowUpButton(id,host);
 }
+$('follow-up-button').onclick=event=>{if(currentId)setFollowUp(currentId,currentHost,!isFollowUp({id:currentId,host:currentHost}),event.currentTarget);};
 $('chat-run-back').onclick=()=>{if(history.state?.chatRunOrigin)history.back();};
 async function openRunConversation(sessionId,source){
   if(!source?.teamId||!source?.runId)return;
@@ -2837,7 +2901,7 @@ $('phone-language').onchange=()=>{
   renderNotificationState();
   renderLocalNotify();
   if(chatTimeline)chatTimeline.relabel();renderLocalSends();messageActions.relabel();
-  window.BridgePresentation?.relabel();attachments.render();renderActivity();
+  window.BridgePresentation?.relabel();attachments.render();syncFollowUpButton();renderActivity();
   renderSkillPills();if(catalogData)renderSkills();updateSkillSuggestions();
 };
 BridgeI18n.apply();

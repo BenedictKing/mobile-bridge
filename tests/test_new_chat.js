@@ -54,6 +54,7 @@ function loadNewChat(data,create,failSettingsWrite=false){
     teamRequest:async(path,options)=>{calls.push({path,options});return{status:'hidden'};},
     uuid:()=>`request-${++nextId}`,setLanguageBusy(){},toast:message=>toasts.push(message),openChat:async()=>{},loadList:async()=>{},renderList(){},
     chatProjectCwd:chat=>String(chat.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/',
+    listRowVisible:()=>true,
   };
   const hideStart=source.indexOf('async function hideProject'),hideEnd=source.indexOf('async function removeProjectGroup',hideStart);
   vm.runInNewContext(source.slice(hideStart,hideEnd)+'\n'+source.slice(start,end)+'\nthis.openNewChat=openNewChat;this.customKey=newChatCustomKey;this.remembered=value=>{worktreeDefault=value;};this.rememberedNow=()=>worktreeDefault;this.pendingWrites=()=>worktreeWrites;',context);

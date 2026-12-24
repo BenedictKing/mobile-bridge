@@ -32,7 +32,7 @@ async function openApp(browser,{layout='desktop',hash='',listMode='recent',gatew
   await context.route(ORIGIN+'/**',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.pathname.startsWith('/api/')){
-      const {status,body}=gateway.handle(request.method(),url.pathname,url);
+      const {status,body}=gateway.handle(request.method(),url.pathname,url,request.postData()?request.postDataJSON():undefined);
       return route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
     }
     const file=path.join(WEB,url.pathname==='/'?'index.html':decodeURIComponent(url.pathname));

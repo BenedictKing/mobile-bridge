@@ -105,6 +105,7 @@ const page=id=>{const seq=sequence++;lastSequence.set(id,seq);return {epoch:'dem
 const teamInputs=[{inputId:'input-1',teamId,sequence:1,revision:1,version:1,text:T('按评审意见把首页改版拆成任务，交给团队跑一轮。','Split the homepage revision into tasks and hand them to the team.'),acceptedAt:new Date(now-9*60000).toISOString(),associationStatus:'linked',runIds:[runId]}];
 const teamIssues=[{id:'issue-homepage',teamId,title:run.goal,status:'in_progress',executionStatus:run.status,inputs:[{inputId:'input-1',revision:1}],runs:[{id:runId,status:run.status}],taskCounts:{completed:2,running:1,planned:1},currentOwner:{memberId:'reviewer',name:'Claude',agentKind:'claude'},nextAction:{label:T('等待评审确认','Waiting for review')},updatedAt:new Date(now-30000).toISOString()}];
 window.demoIds=ids;window.demoTeams=[team];window.demoTeam=team;
+const followUps=new Set(),followUpList=()=>[...followUps].map(id=>({host:'local',id,markedAt:Date.now()}));
 window.fetch=async(input,options={})=>{
  const url=new URL(input,location.href),p=url.pathname,body=typeof options.body==='string'?JSON.parse(options.body):{},match=/sessions\/([^/]+)/.exec(p),id=match?.[1]||ids[0],m=meta.get(id)||meta.get(ids[0]);
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
@@ -129,7 +130,7 @@ window.fetch=async(input,options={})=>{
   rows.set(id,[]);
   return response({...session,message:T('聊天已创建','Chat created')});
  }
- if(p==='/api/sessions')return response({sessions:sessions.filter(session=>!!session.archived===(url.searchParams.get('archived')==='true')&&session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[]});
+ if(p==='/api/sessions')return response({sessions:sessions.filter(session=>!!session.archived===(url.searchParams.get('archived')==='true')&&session.title.toLowerCase().includes((url.searchParams.get('q')||'').toLowerCase())),unavailableHosts:[],followUps:followUpList(),followUpSessions:[]});
  if(p==='/api/activity'){
   if(body.visible)unread.delete(body.visible.replace(/^local\|/,''));
   const result={sessions:sessions.map(session=>({...session,status:'idle',connected:true,
@@ -206,6 +207,7 @@ window.fetch=async(input,options={})=>{
  if(p.endsWith('/respond')){m.requests=[];return response({ok:true});}
  if(p.endsWith('/rename')){m.title=body.title;const row=sessions.find(session=>session.id===id);if(row)row.title=body.title;return response({title:body.title});}
  if(p.endsWith('/read')){unread.delete(id);return response({ok:true});}
+ if(p.endsWith('/follow-up')){if(body.marked)followUps.add(id);else followUps.delete(id);return response({marked:body.marked,followUps:followUpList()});}
  if(p.endsWith('/archive')){
   const chat=sessions.find(row=>row.id===id);chat.archived=body.archived;
   return response({id,archived:chat.archived});
@@ -218,7 +220,7 @@ window.fetch=async(input,options={})=>{
  if(p.endsWith('/delete')){
   const index=sessions.findIndex(row=>row.id===id);
   if(index>=0)sessions.splice(index,1);
-  unread.delete(id);return response({mode:'deleted'});
+  unread.delete(id);followUps.delete(id);return response({mode:'deleted'});
  }
  if(p.endsWith('/notifications'))return response({available:true,watching:false,notifyOnCompletion:false});
  if(p.endsWith('/reconnect')||p.endsWith('/history'))return response({ok:true});

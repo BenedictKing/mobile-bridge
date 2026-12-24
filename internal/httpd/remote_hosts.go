@@ -360,8 +360,9 @@ func (h *handler) handleRemoteSessionRoute(hostID string, write bool, path strin
 		h.fail(http.StatusNotFound, errorBody("找不到这个会话"))
 		return true
 	}
-	// Notification policy and read marks are local ledgers keyed by host.
-	if action == "notifications" || (write && action == "read") {
+	// Notification policy, read marks and follow-up marks are local ledgers
+	// keyed by host.
+	if action == "notifications" || (write && (action == "read" || action == "follow-up")) {
 		bridge, err := h.server.Bridge.ForHost("local")
 		if err != nil {
 			h.fail(http.StatusNotFound, errorBody("找不到这个会话"))

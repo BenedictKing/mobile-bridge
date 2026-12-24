@@ -1161,6 +1161,13 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 /* 输入区只保留正文与一行操作；低频工具在窄屏收入二级面板。 */
 .notification-button{position:relative;display:grid;place-items:center;width:40px;min-width:40px;height:40px;padding:0}
 .notification-button.active{color:var(--green)}
+.follow-up-button{display:grid;place-items:center;width:40px;min-width:40px;height:40px;padding:0}
+.follow-up-button[hidden]{display:none}
+.follow-up-button[aria-pressed=true]{color:var(--warning-text)}
+.follow-up-button[aria-pressed=true] path{fill:color-mix(in srgb,currentColor 28%,transparent)}
+.follow-up-row{position:relative}
+.follow-up-row .session{padding-right:52px}
+.follow-up-row .follow-up-button{position:absolute;top:0;bottom:3px;right:4px;margin:auto 0}
 .notification-dot{position:absolute;top:7px;right:7px;width:7px;height:7px;border:2px solid var(--page);border-radius:50%;background:var(--green);box-sizing:content-box}
 .composer{position:relative;padding:6px 0 max(8px,env(safe-area-inset-bottom))}
 .composer textarea{min-height:48px;height:48px;padding:10px 12px}
@@ -1198,7 +1205,7 @@ html[lang=en] .sidebar-foot>.plain:last-child{padding-right:0}
 .composer-expand:hover{background:var(--active);color:var(--text)}
 .composer-expand svg{width:18px;height:18px}
 @media(max-width:720px){
-  .chat-head .notification-button{width:44px;min-width:44px;height:44px}
+  .chat-head .notification-button,.follow-up-button{width:44px;min-width:44px;height:44px}
   .notification-dot{top:8px;right:8px}
   .composer{padding-top:6px}
   .compose-bottom{gap:6px}

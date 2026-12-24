@@ -31,7 +31,7 @@ import (
 )
 
 var threadRoute = regexp.MustCompile(
-	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read|task-output))?$`)
+	`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})(?:/(events|send|shell|stop|history|respond|reconnect|execution|queue|catalog|settings|permissions|plans|poll|timeline|changes|detail|notifications|uploads|desktop-images|message-action|rename|migrate|delete|archive|input|read|follow-up|task-output))?$`)
 var uploadRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/uploads/([0-9a-f-]{36})/(preview|thumb)$`)
 var fileRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/files/([a-f0-9]{64})$`)
 var goalRoute = regexp.MustCompile(`^/api/sessions/([A-Za-z0-9][A-Za-z0-9._-]{4,127})/goal/(cancel|edit|status|continue|complete|review)$`)
@@ -310,7 +310,7 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		h.handleCodexArchive(threadID)
 		return true
 	}
-	if write && action != "delete" && action != "read" && action != "notifications" && h.server.codexArchived(threadID) {
+	if write && action != "delete" && action != "read" && action != "notifications" && action != "follow-up" && h.server.codexArchived(threadID) {
 		h.fail(http.StatusConflict, errorBody(archivedHint))
 		return true
 	}
@@ -396,6 +396,10 @@ func (h *handler) handleSessionRoutes(bridge SessionBridge, write bool, path str
 		result := jsoncompat.NewObject()
 		result.Set("ok", true)
 		h.output(http.StatusOK, result, contentTypeJSON, "")
+		return true
+	}
+	if write && action == "follow-up" {
+		h.handleFollowUp(queryValue(query, "host", "local"), threadID)
 		return true
 	}
 	// ACP dispatch mirrors Python's registry routing: an explicit agent param

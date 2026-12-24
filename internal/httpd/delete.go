@@ -10,6 +10,7 @@ package httpd
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -207,6 +208,9 @@ func (h *handler) finishSessionDelete(ids []string, result *jsoncompat.Object) {
 		}
 		h.server.shellRunCancelThread(id)
 		h.server.dropProjection(id)
+	}
+	if err := h.server.setFollowUp("local", ids, false); err != nil {
+		log.Printf("已删除会话的待跟进标记清理失败（%v）: %v", ids, err)
 	}
 	if discovery := h.server.discovery; discovery != nil {
 		go discovery.refresh()

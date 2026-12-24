@@ -48,7 +48,7 @@ var owned = []string{
 	"conventions.json", "acp-versions.json", "jev.json", "jev-decisions.jsonl", "direct",
 	// 会话、发送与附件
 	"submissions.json", "creations.json", "created-sessions.json", "forks.json",
-	"session-activity.json", "hidden-sessions.json", "hidden-projects.json",
+	"session-activity.json", "follow-ups.json", "hidden-sessions.json", "hidden-projects.json",
 	"context-usage.json", "command-receipts.json", "goal-commands.json",
 	"acp-goals.json", "acp-plans.json", "codex-question-replies.json",
 	"uploads", "agent-media",

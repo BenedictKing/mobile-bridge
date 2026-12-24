@@ -51,6 +51,14 @@ func (d *listDiscovery) Revision() int {
 	return d.revision
 }
 
+// bump 登记一次由网关自己做出的列表变化（待跟进标记），返回新版本。
+func (d *listDiscovery) bump() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.revision++
+	return d.revision
+}
+
 func (d *listDiscovery) run() {
 	ticker := time.NewTicker(d.interval)
 	defer ticker.Stop()

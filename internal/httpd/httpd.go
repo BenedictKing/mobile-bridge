@@ -89,6 +89,7 @@ type Server struct {
 	Creations        *creations
 	Queue            *submissions
 	Activity         *activityStore
+	FollowUps        *followUpStore
 	GoalCmds         *goalLedger
 	ACPGoals         *acpgoal.Store
 	Plans            *planstore.Store
@@ -1420,13 +1421,14 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 	// 匹配），两边的 groupKey 由同一份状态解析，保证同目录合组。
 	projects := readLocalProjects(h.server.CodexHome)
 	teamWork := h.server.Creations.teamWorkSessionIDs() // 团队工作线会话只从任务卡进入
-	if h.server.Store != nil && (agent == "" || agent == "codex") {
-		rows, err := h.server.Store.List(text, 100+offset, 0, archived)
+	codexRows := func(limit int, wanted func(id string) bool) error {
+		rows, err := h.server.Store.List(text, limit, 0, archived)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, row := range rows {
-			if id, _ := row.MustGet("id").(string); h.server.hiddenSession(id) || teamWork[id] {
+			id, _ := row.MustGet("id").(string)
+			if h.server.hiddenSession(id) || teamWork[id] || (wanted != nil && !wanted(id)) {
 				continue
 			}
 			if _, ok := row.Get("host"); !ok {
@@ -1438,6 +1440,12 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 			decorateCodexRow(projects, row)
 			row.Set("connected", false)
 			sessions.Items = append(sessions.Items, row)
+		}
+		return nil
+	}
+	if h.server.Store != nil && (agent == "" || agent == "codex") {
+		if err := codexRows(100+offset, nil); err != nil {
+			return nil, err
 		}
 	}
 	unavailable := &jsoncompat.Array{}
@@ -1523,7 +1531,24 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 			}
 		}
 	}
+	// 待跟进的会话不受分页影响：首页把第一页之外的已标记行单独带上。
+	var followUps map[string]int64
+	firstPage := offset == 0 && text == "" && agent == ""
+	if remote && h.server.FollowUps != nil {
+		followUps = h.server.followUpMarks()
+		if firstPage && h.server.Store != nil {
+			if missing := unlistedFollowUps(followUps, sessions.Items); len(missing) > 0 {
+				if err := codexRows(100000, func(id string) bool { return missing[id] }); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	sortSessionRows(sessions.Items)
+	var beyondPage []any
+	if firstPage && len(followUps) > 0 && len(sessions.Items) > 100 {
+		beyondPage = followUpRows(followUps, sessions.Items[100:])
+	}
 	// Python slices the merged, sorted rows: one page of 100 from offset.
 	if offset >= len(sessions.Items) {
 		sessions.Items = nil
@@ -1536,6 +1561,10 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 	result := jsoncompat.NewObject()
 	result.Set("sessions", sessions)
 	result.Set("unavailableHosts", unavailable)
+	if followUps != nil {
+		result.Set("followUps", followUpList(followUps))
+		result.Set("followUpSessions", &jsoncompat.Array{Items: beyondPage})
+	}
 	return result, nil
 }
 
