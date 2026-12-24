@@ -697,6 +697,7 @@ test('automatic card use has its own switch on the ZCode panel only',async()=>{
   const {panel,root,calls}=zcodeCards(zcodeAccount());
   const boxes=()=>find(root,node=>node.type==='checkbox');
   assert.deepEqual(boxes().map(box=>box.checked),[true,true]);
+  assert.ok(find(root,node=>node.textContent==='自动使用 5 小时重置卡（含备用账号）').length);
   panel.value.autoSwitch=false;panel.render();
   assert.deepEqual(boxes().map(box=>box.checked),[false,true],'关闭自动切换不影响自动用卡');
   boxes()[1].checked=false;boxes()[1].onchange();

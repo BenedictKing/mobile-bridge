@@ -665,11 +665,11 @@ class PoolPanel {
     autoLabel.append(this.autoSwitch,this.node('strong',t('额度用尽时自动切换并继续')));
     controls.append(autoLabel);
     if(this.kind==='zcode'){
-      // 与自动切换相互独立：用卡只恢复当前账号的额度，不换账号。
+      // 与自动切换相互独立：用卡只恢复额度，不换账号；备用账号也会用。
       const cardLabel=this.node('label',undefined,'notification-option'),useCards=document.createElement('input');
       useCards.type='checkbox';useCards.checked=value.autoResetCard!==false;useCards.disabled=disabled;
       useCards.onchange=()=>{useCards.disabled=true;this.perform('settings',{autoResetCard:useCards.checked});};
-      cardLabel.append(useCards,this.node('strong',t('当前账号自动使用 5 小时重置卡')));
+      cardLabel.append(useCards,this.node('strong',t('自动使用 5 小时重置卡（含备用账号）')));
       controls.append(cardLabel);
     }
     root.append(controls);

@@ -218,8 +218,13 @@ func (p *Poller) refreshBackup(ctx context.Context, kind string, acc *Account) {
 	}
 	ok := err == nil && refreshed.QuotaError == ""
 	p.rescheduleBackup(kind, refreshed, ok)
-	if ok {
-		p.afterRefresh(ctx, kind, refreshed)
+	if !ok {
+		return
+	}
+	// Ask for a card first: one granted now can be spent right away.
+	p.afterRefresh(ctx, kind, refreshed)
+	if p.OnBackupExhausted != nil && p.exhausted(kind, refreshed.Quota) {
+		p.OnBackupExhausted(kind, refreshed.ID)
 	}
 }
 

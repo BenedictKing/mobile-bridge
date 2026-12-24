@@ -25,6 +25,10 @@ type Poller struct {
 	// OnExhausted fires (on the poll goroutine) when the active account
 	// crosses its exhaustion threshold; the auto-switcher owns the reaction.
 	OnExhausted func(kind string)
+	// OnBackupExhausted is OnExhausted for a backup account, fired after its own
+	// scheduled refresh. Nothing is switched for it; the auto-switcher may spend
+	// a held reset card.
+	OnBackupExhausted func(kind, id string)
 	// OnActiveChange fires (on the poll goroutine) when a kind's slot moves
 	// from one pooled account to another between ticks — typically a
 	// zcode-switcher switch the gateway did not perform. Long-lived agent
@@ -212,17 +216,22 @@ func (p *Poller) tick(ctx context.Context) (float64, bool) {
 		if fraction := WorstRemaining(account.Quota); fraction < remaining {
 			remaining = fraction
 		}
-		thresholds := p.Manager.Thresholds(kind)
-		triggerThreshold := thresholds.Switch
-		if kind == "zcode" {
-			triggerThreshold = min(triggerThreshold, thresholds.ResetCard)
-		}
-		if p.OnExhausted != nil &&
-			len(ExhaustedWindows(account.Quota, triggerThreshold, thresholds.LongTerm)) > 0 {
+		if p.OnExhausted != nil && p.exhausted(kind, account.Quota) {
 			p.OnExhausted(kind)
 		}
 	}
 	return remaining, moved
+}
+
+// exhausted reports whether the quota crossed a line the auto-switcher reacts
+// to: the switch thresholds or, for zcode, the reset-card line if it is lower.
+func (p *Poller) exhausted(kind string, quota *Quota) bool {
+	thresholds := p.Manager.Thresholds(kind)
+	line := thresholds.Switch
+	if kind == "zcode" {
+		line = min(line, thresholds.ResetCard)
+	}
+	return len(ExhaustedWindows(quota, line, thresholds.LongTerm)) > 0
 }
 
 // dailyCheckin rides the CN daily check-in on the poller's refreshes of a

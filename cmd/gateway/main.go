@@ -770,6 +770,9 @@ func runGateway(args []string) {
 			resumePoolSessionsAfterSwitch(manager, jevContinueAfterSwitchHook(server.Jev, agentKind))
 		}
 	}
+	poolPoller.OnBackupExhausted = func(kind, id string) {
+		poolAuto.HandleBackupExhaustion(context.Background(), kind, id)
+	}
 	poolPoller.OnActiveChange = func(kind, fromID, toID string) {
 		// An external tool (zcode-switcher) moved the slot. The kimi CLI
 		// processes behind open phone sessions cached the previous account's
