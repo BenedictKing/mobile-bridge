@@ -1044,6 +1044,9 @@ body:has(#chat:not([hidden]) #composer.archived) .toast{bottom:calc(88px + env(s
 .pool-reset{display:grid;gap:6px;justify-items:start}
 .pool-reset-actions{display:flex;flex-wrap:wrap;gap:6px}
 .accounts-panel .pool-reset-actions button{min-height:34px;margin:0;padding:5px 10px;font-size:13px;border-radius:var(--r-sm)}
+.accounts-panel .pool-reset-actions button[aria-disabled=true]{display:inline-flex;align-items:center;gap:5px;border-color:var(--line);color:color-mix(in srgb,var(--text) 50%,transparent);cursor:help}
+.pool-reset-actions button[aria-disabled=true] svg{flex:none;color:var(--muted)}
+.pool-tip{position:fixed;inset:auto;width:max-content;max-width:min(280px,calc(100vw - 16px));margin:0;padding:7px 10px;border:0;border-radius:var(--r-sm);background:var(--text);color:var(--page);box-shadow:var(--shadow-2);font-size:12px;line-height:1.45;overflow-wrap:break-word}
 .accounts-panel .pool-reset p{margin:0;font-size:12px;line-height:1.45}
 .accounts-panel .pool-card-empty{margin:0;font-size:13px;color:var(--muted)}
 .pool-card-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}

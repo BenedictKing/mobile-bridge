@@ -1,6 +1,7 @@
 'use strict';
 // ZCode 账号卡片的套餐行与重置卡行（docs/specs/accounts-and-quotas.md「ZCode 重置卡的手动使用」「ZCode 套餐与订阅」）：
 // 标题后面紧跟套餐名或张数，说明接在后面，手机宽度上也只占一行。用真实布局验证。
+// 用不上的重置卡按钮把原因收在图标提示里。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {browserPath,launch,openApp,settle}=require('./helpers/nav-browser');
@@ -82,6 +83,70 @@ for(const layout of ['desktop','compact'])for(const language of ['zh','en'])test
       assert.ok(line.note.left-line.value.right<=10,`「${line.text}」的说明紧跟读数`);
       assert.ok(Math.abs(line.note.top-line.label.top)<1,`「${line.text}」的说明与标题在同一行`);
     });
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+// 第二个账号的 5 小时额度没有用过：按钮置灰带图标，原因在提示里，不另占一行。
+async function idleCard(layout,language){
+  const opened=await openZCodeCards(layout,language),{page}=opened,sent=[];
+  page.on('request',request=>{if(request.method()==='POST'&&/\/api\/pool\//.test(request.url()))sent.push(request.url());});
+  page.on('dialog',dialog=>{sent.push('confirm');void dialog.dismiss();});
+  const button=page.locator('#pool-content-zcode .pool-card[data-account="z2"] .pool-reset-actions button');
+  await button.scrollIntoViewIfNeeded();await settle(page);
+  const tip=()=>page.evaluate(()=>{
+    const node=document.querySelector('.pool-tip:popover-open');if(!node)return null;
+    const r=node.getBoundingClientRect(),b=document.querySelector('[aria-describedby="'+node.id+'"]').getBoundingClientRect(),card=node.closest('.pool-card').getBoundingClientRect();
+    return {text:node.textContent,inCard:r.left>=card.left&&r.right<=card.right,inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+      gap:r.bottom<=b.top?b.top-r.bottom:r.top-b.bottom,overlapsX:r.left<b.right&&r.right>b.left};
+  });
+  const shot=name=>process.env.POOL_SCREENSHOT&&page.screenshot({path:`${process.env.POOL_SCREENSHOT}-tip-${layout}-${language}-${name}.png`});
+  return {...opened,button,tip,sent,shot};
+}
+// 驱动默认拒绝点按 aria-disabled 的元素；force 只跳过这项检查，发出的仍是真实的鼠标与触摸事件。
+const press={force:true};
+const REASON={zh:'5 小时额度还没有使用，暂时不用重置',en:'The 5-hour limit is untouched, so there is nothing to reset yet'};
+function assertTip(shown,language){
+  assert.ok(shown,'提示应已弹出');
+  assert.equal(shown.text,REASON[language]);
+  assert.ok(shown.inside,'提示完整落在视口内');
+  assert.ok(shown.inCard,'提示不越出所在的卡片');
+  assert.ok(shown.overlapsX&&shown.gap>=0&&shown.gap<=10,`提示紧挨按钮且不遮住它：间距 ${shown.gap}`);
+}
+
+test('desktop：用不上的重置卡按钮悬停或键盘聚焦时弹出原因，点按不用卡',{skip},async()=>{
+  const {page,context,errors,button,tip,sent,shot}=await idleCard('desktop','zh');
+  try{
+    assert.equal(await page.locator('#pool-content-zcode .pool-card[data-account="z2"] .pool-reset>p').count(),0,'原因不再另占一行');
+    assert.equal(await button.locator('svg').count(),1);
+    assert.equal(await page.locator('#pool-content-zcode .pool-card[data-account="z1"] .pool-reset-actions svg').count(),0,'能用的按钮不带图标');
+    assert.equal(await tip(),null);
+    await shot('closed');
+    await button.hover();assertTip(await tip(),'zh');await shot('hover');
+    await button.click(press);assertTip(await tip(),'zh');
+    await page.mouse.move(5,5);assert.equal(await tip(),null,'移开后收起');
+    // 键盘：Tab 到按钮就弹出；Esc 只收起提示，不关弹窗。
+    await page.locator('#pool-content-zcode .pool-card[data-account="z1"] summary').first().focus();
+    for(let i=0;i<6&&!await button.evaluate(node=>node===document.activeElement);i++)await page.keyboard.press('Tab');
+    await settle(page);assertTip(await tip(),'zh');
+    await page.keyboard.press('Escape');
+    assert.equal(await tip(),null);
+    assert.equal(await page.locator('#accounts-dialog[open]').count(),1,'Esc 只收起提示');
+    assert.deepEqual(sent,[],'没有确认框，也没有请求');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+for(const language of ['zh','en'])test(`compact / ${language}：触屏点按置灰的重置卡按钮弹出原因，点别处或滚动收起`,{skip},async()=>{
+  const {page,context,errors,button,tip,sent,shot}=await idleCard('compact',language);
+  try{
+    await button.tap(press);assertTip(await tip(),language);await shot('tap');
+    await page.locator('#pool-content-zcode .pool-card[data-account="z2"] h3').tap();
+    assert.equal(await tip(),null,'点别处收起');
+    await button.tap(press);assertTip(await tip(),language);
+    await button.evaluate(node=>{for(let box=node.parentElement;box;box=box.parentElement)if(box.scrollHeight>box.clientHeight+20&&/auto|scroll/.test(getComputedStyle(box).overflowY)){box.scrollTop+=box.scrollTop>20?-20:20;return;}throw Error('没有找到滚动区');});
+    await settle(page);assert.equal(await tip(),null,'滚动后收起');
+    assert.deepEqual(sent,[]);
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });

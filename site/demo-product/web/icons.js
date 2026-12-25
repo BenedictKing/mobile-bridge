@@ -17,6 +17,8 @@ const BridgeIcons={
   },
   close(){return this.icon('M6 6l12 12M18 6 6 18');},
   plus(){return this.icon('M12 5v14M5 12h14');},
+  // 说明标识：圆圈里的 i，用在带提示的控件上。
+  info(width=15){return this.icon('M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 11v5M12 7.7v.01',width);},
   // 待跟进旗标；已标记时由样式填充旗面。
   flag(){const svg=this.icon('M6 21V4.5h11.5l-2.4 4 2.4 4H6');svg.setAttribute('stroke-linejoin','round');return svg;},
   // 思考摘要的标识：左右脑轮廓加中缝（Lucide brain 线稿，ISC 许可）。

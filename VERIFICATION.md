@@ -1,3 +1,12 @@
+## ZCode 重置卡的禁用原因收进图标提示（2026-12-25）
+
+- 改动：`web/pool.js` 新增 `explainDisabled`，用不上的重置卡按钮改用 `aria-disabled` 并带说明图标（`BridgeIcons.info`），原因以 `popover` 弹出，不再另占一行。能用的按钮不变；面板忙碌时其余按钮仍是真正的 `disabled`。
+- 页面用例：`tests/test_pool_plan_line.js` 新增 3 项（真实 Chrome）。桌面：悬停弹出、移开收起、Tab 聚焦弹出、Esc 只收起提示不关弹窗。手机触屏（中英文）：点按弹出、点别处或滚动收起。都断言提示在视口和所在卡片内、紧挨按钮，且没有确认框和请求。`tests/test_pool.js` 覆盖不支持 `popover` 时原因直接写在按钮下面。
+- 实测截图：桌面与手机浅色、桌面与手机深色的「全部」页签、320px 英文，含两种卡都用不上的情况。320px 英文的周卡提示比卡片右边宽 5px，仍在屏幕内。
+- HTTP 对拍 27 条，只有首页静态基线变化（`icons.js`、`presentation.css` 换了缓存标签），已重录。展示站镜像已重建。
+- 门禁按阶段并行跑：类型检查、前端 832 项、展示站校验、build、vet、`-race` 通过。`go test ./...` 第一次有 1 项失败：`internal/acpruntime` 的 `TestPromptSubmitFailurePropagates` 期望「Agent 进程已退出」，读到「写入中断」，是假进程退出与写入之间的时序；本次没有改 Go 代码，单独重跑 40 次和整套重跑都通过。
+- 需要重启网关加载。**没有**在 Safari 内核和真机上验证。
+
 ## ZCode 账号卡片的重置卡并成一行（2026-12-25）
 
 - 改动：`web/pool.js` 的重置卡行改用套餐行同款的 `inline` 与 `note`，从左到右是「重置卡」、总张数、各类型张数、最早到期日。文案、使用按钮和禁用原因没有变，样式表没有改。

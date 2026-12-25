@@ -122,7 +122,7 @@ class PoolPanel {
     return [label,date].filter(Boolean).join(' · ');
   }
   /* 重置卡：张数与最早到期日，持有的每种卡一个使用按钮（备用账号也能用）。
-     窗口没有已用额度时用卡没有意义，禁用并写明原因。 */
+     窗口没有已用额度时用卡没有意义，按钮置灰，原因收进按钮上的图标提示。 */
   resetRows(box,row,resets){
     const t=BridgeI18n.t,quota=row.quota;
     const day=value=>new Date(value).toLocaleDateString(undefined,{month:'numeric',day:'numeric'});
@@ -138,14 +138,42 @@ class PoolPanel {
     const failed=kinds.map(kind=>this.resets.get(row.id+'/'+kind.type)?.error).filter(Boolean);
     if(!usable.length&&!failed.length)return;
     const area=this.node('div',undefined,'pool-reset'),actions=this.node('div',undefined,'pool-reset-actions');
-    for(const kind of usable){
-      const use=this.button(t(kind.label),()=>this.useResetCard(row,kind));
-      use.disabled=this.busy||this.loading||!(kind.window.used>0);actions.append(use);
-    }
     if(usable.length)area.append(actions);
-    for(const kind of usable)if(!(kind.window.used>0))area.append(this.node('p',t(kind.idle),'account-muted'));
+    for(const kind of usable){
+      const idle=!(kind.window.used>0),use=this.button(t(kind.label),()=>this.useResetCard(row,kind));
+      use.disabled=this.busy||this.loading||idle;actions.append(use);
+      if(idle&&!this.explainDisabled(use,t(kind.idle)))area.append(this.node('p',t(kind.idle),'account-muted'));
+    }
     for(const text of failed){const line=this.node('p',this.resetError(text),'error');line.setAttribute('role','alert');area.append(line);}
     box.append(area);
+  }
+  /* 置灰的按钮带一个图标，原因在悬停、键盘聚焦或点按时弹出。真正 disabled 的按钮收不到这些事件，
+     手机上就看不到原因，所以改用 aria-disabled，点按只弹提示。提示以 popover 进入顶层，不会被弹窗的
+     滚动区裁掉；点别处和 Esc 由浏览器收起。不支持 popover 时返回 false，由调用方直接写出原因。 */
+  explainDisabled(button,text){
+    if(typeof button.showPopover!=='function')return false;
+    const tip=this.node('span',text,'pool-tip'),opened=()=>tip.matches(':popover-open');
+    tip.id='pool-tip-'+(++poolTips);tip.popover='auto';tip.setAttribute('role','tooltip');
+    button.disabled=false;button.setAttribute('aria-disabled','true');button.setAttribute('aria-describedby',tip.id);
+    button.append(BridgeIcons.info());button.after(tip);
+    const hide=()=>{if(opened())tip.hidePopover();};
+    const show=()=>{
+      if(!button.isConnected||opened())return;
+      tip.showPopover();
+      // 默认在按钮上方、与按钮左边对齐（居中会压到旁边的卡片），靠边时收进视口，上方放不下就放到下面。
+      const at=button.getBoundingClientRect(),box=tip.getBoundingClientRect(),edge=8,gap=6;
+      const above=at.top-gap-box.height;
+      tip.style.left=Math.max(edge,Math.min(at.left,document.documentElement.clientWidth-edge-box.width))+'px';
+      tip.style.top=(above>=edge?above:at.bottom+gap)+'px';
+      document.addEventListener('scroll',hide,{capture:true,passive:true,once:true});
+    };
+    button.onclick=show;
+    button.onpointerenter=event=>{if(event.pointerType==='mouse')show();};
+    button.onpointerleave=event=>{if(event.pointerType==='mouse')hide();};
+    // 聚焦到屏幕外的按钮会先滚动，等这一帧的滚动事件过去再弹，免得刚弹出就被收起。
+    button.onfocus=()=>requestAnimationFrame(()=>{if(button.matches(':focus-visible'))show();});
+    button.onblur=hide;
+    return true;
   }
   // 网关的失败说明是「结论：官方原文」，只翻译结论。
   resetError(text){
@@ -805,6 +833,7 @@ class PoolOverview {
 }
 
 let poolPointersDown=0; // 当前按下的指针数
+let poolTips=0; // 提示的编号，供 aria-describedby 引用
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
   const release=()=>{poolPointersDown=Math.max(0,poolPointersDown-1);};
   document.addEventListener('pointerdown',()=>{poolPointersDown++;},true);
