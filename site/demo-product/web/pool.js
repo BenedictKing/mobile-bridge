@@ -132,8 +132,8 @@ class PoolPanel {
       {type:'WEEK',count:resets.weekCards,expireAt:resets.weekExpireAt,label:'使用周卡',idle:'周额度还没有使用，暂时不用重置',window:quota.weekly},
     ];
     const held=kinds.filter(kind=>kind.count>0),expiries=held.map(kind=>kind.expireAt).filter(Boolean);
-    this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),
-      meta:[t('5 小时：')+resets.fiveHourCards,t('周卡：')+resets.weekCards,expiries.length?t('最早 {date} 到期').replace('{date}',day(Math.min(...expiries))):''].filter(Boolean).join(' · ')});
+    this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),inline:true,
+      note:[t('5 小时：')+resets.fiveHourCards,t('周卡：')+resets.weekCards,expiries.length?t('最早 {date} 到期').replace('{date}',day(Math.min(...expiries))):''].filter(Boolean).join(' · ')});
     const usable=held.filter(kind=>kind.window?.limit>0);
     const failed=kinds.map(kind=>this.resets.get(row.id+'/'+kind.type)?.error).filter(Boolean);
     if(!usable.length&&!failed.length)return;
@@ -326,7 +326,7 @@ class PoolPanel {
     return box;
   }
   // 一条额度窗口：标题 + 读数 + 进度条 + 重置/到期说明；非辅助窗口用量 ≥85% 时用警示色突出。
-  // note 是跟在读数后面的说明；inline 用于没有进度条的行（套餐）：标题、读数、说明连着排在左侧。
+  // note 是跟在读数后面的说明；inline 用于没有进度条的行（套餐、重置卡）：标题、读数、说明连着排在左侧。
   quotaWindow(box,{label,value,pct=null,meta='',note='',title='',hint='',high=false,inline=false}){
     const t=BridgeI18n.t,line=this.node('div',undefined,'pool-window'+(high?' high':''));
     const head=this.node('div',undefined,'pool-window-title'+(inline?' inline':'')),name=this.node('span',label);

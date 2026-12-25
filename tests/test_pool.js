@@ -642,13 +642,18 @@ test('a ZCode card shows the plan generation, level and subscription date',()=>{
 });
 
 test('a held reset card can be used from the card after confirmation, standby accounts included',async()=>{
-  const {panel,calls,buttons,texts}=zcodeCards(zcodeAccount()),prompts=[],notices=[];
+  const {panel,root,calls,buttons}=zcodeCards(zcodeAccount()),prompts=[],notices=[];
   let agree=false;
   globalThis.window={confirm:text=>{prompts.push(text);return agree;}};
   globalThis.BridgeFeedback={ok:text=>notices.push(text)};
   try{
     assert.deepEqual(buttons().map(button=>[button.textContent,button.disabled]),[['使用 5 小时卡',false]],'只列出持有的卡');
-    assert.ok(texts().some(text=>/^5 小时：1 · 周卡：0 · 最早 .+ 到期$/.test(text)));
+    // 重置卡与套餐同样只占一行：张数后面接各类型张数与最早到期日，没有另起的说明。
+    const cardWindow=find(root,node=>node.className==='pool-window'&&find(node,n=>n.textContent==='重置卡').length)[0];
+    assert.deepEqual(cardWindow.children.map(n=>n.className),['pool-window-title inline']);
+    const [label,count,note]=cardWindow.children[0].children.map(n=>n.textContent);
+    assert.deepEqual([label,count],['重置卡','1']);
+    assert.match(note,/^ · 5 小时：1 · 周卡：0 · 最早 .+ 到期$/);
     await buttons()[0].onclick();
     assert.equal(calls.length,0,'取消确认不发请求');
     assert.match(prompts[0],/账号-1766/);assert.match(prompts[0],/5 小时额度已用 100%/);assert.doesNotMatch(prompts[0],/周额度已用尽/);
