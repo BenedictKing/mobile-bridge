@@ -262,6 +262,11 @@ func (s *Server) acpViewMetadata(kind string, manager *acpruntime.Manager, sessi
 	view.Set("host", "local")
 	view.Set("hostLabel", "此电脑")
 	view.Set("agent", kind)
+	// Absent unless the chat belongs to another app than the kind is named
+	// after, so every other view keeps its exact shape.
+	if label := session.AgentLabel(); label != "" {
+		view.Set("agentLabel", label)
+	}
 	if session.ReadOnly() {
 		view.Set("connected", false)
 	}

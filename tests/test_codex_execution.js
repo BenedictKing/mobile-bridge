@@ -72,12 +72,14 @@ test('chat header context names project, host and agent for every agent',()=>{
   const source=readFileSync(require.resolve('../web/app.js'),'utf8');
   const start=source.indexOf('function chatProjectLabel('),end=source.indexOf('\n',source.indexOf('function chatContextLabel(',start))+1;
   const labels={codex:'Codex',claude:'Claude',zcode:'ZCode'};
-  const context={listRows:[],currentId:'c1',currentHost:'local',t:value=>value,BridgeI18n:{agentTag:kind=>labels[kind]||''}};
+  const context={listRows:[],currentId:'c1',currentHost:'local',t:value=>value,BridgeI18n:{agentTag:(kind,label)=>label||labels[kind]||''}};
   vm.createContext(context);vm.runInContext(source.slice(start,end),context);
   assert.equal(context.chatContextLabel({agent:'codex',host:'local',cwd:'/w/feed-docs',executionTarget:'cli'}),'feed-docs · 此电脑 · Codex');
   assert.equal(context.chatContextLabel({agent:'claude',host:'local',cwd:'/w/mobile-bridge'}),'mobile-bridge · 此电脑 · Claude');
   assert.equal(context.chatContextLabel({agent:'zcode',host:'ssh',hostLabel:'la1',projectName:'ccx'}),'ccx · la1 · ZCode');
   assert.equal(context.chatContextLabel({host:'local',cwd:'/w/x'}),'x · 此电脑');
+  // 桌面 App 的聊天与 CLI 同类型，名称以网关按来源给出的为准。
+  assert.equal(context.chatContextLabel({agent:'workbuddy',agentLabel:'WorkBuddy',host:'local',cwd:'/w/zcode'}),'zcode · 此电脑 · WorkBuddy');
 });
 
 test('handoff sends only the execution operation and preserves the message draft',async()=>{

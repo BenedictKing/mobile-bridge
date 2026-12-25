@@ -1065,6 +1065,10 @@ func runGateway(args []string) {
 		manager.OwnerProbe = func(sessionID string) (owned, known bool) {
 			return codebuddy.DesktopOwned(home, sessionID)
 		}
+		// 这类会话显示为 WorkBuddy；CLI 自己的会话沿用 CodeBuddy。
+		manager.SessionLabel = func(sessionID string) string {
+			return codebuddy.SessionLabel(home, sessionID)
+		}
 		cbReader := codebuddy.NewTranscriptReader(home)
 		manager.NativeTranscript = cbReader.Load
 		manager.NativeReset = cbReader.Reset

@@ -1,3 +1,13 @@
+## WorkBuddy 桌面聊天显示自己的名称（2026-12-25）
+
+- 原因核对：WorkBuddy 桌面 App 与 CodeBuddy CLI 同属 `workbuddy` 类型，前端名称固定为 CodeBuddy，会话数据不带来源。用户截图里的会话只存在于 `~/.workbuddy/projects`。本机两个会话库分别有 72 和 21 个会话，没有重复 ID。
+- 改动：网关按转录所在的会话库给桌面聊天加 `agentLabel`，规则与只读归属判定 `DesktopOwned` 一致；列表徽标、标题栏、详情和状态文案优先使用它。其他聊天的接口字段不变。
+- 新增用例：`internal/codebuddy/sessions_test.go`（桌面、CLI、两边都有记录）、`internal/httpd/history_open_test.go`（列表、详情、时间线接口），以及 `tests/test_i18n.js`、`tests/test_chat_list.js`、`tests/test_codex_execution.js`。
+- 隔离实测：临时 HOME 放入该会话转录的副本和一条 CLI 对照会话，独立数据目录与端口，本机 Chrome 1280px 与 390px。列表与标题栏分别显示 WorkBuddy 和 CodeBuddy，页面没有脚本错误，读取没有启动 Agent。
+- 前端 829 项、类型检查、脚本测试、演示站校验在「HEAD 加本次改动」的副本上通过。HTTP 对拍 27 条，只有首页静态基线变化，已重录。
+- `make check` 通过（build、vet、test、`-race`，各 47 个包）。
+- 需要重启网关加载。**没有**在线上网关验证。
+
 ## ZCode 账号卡片的套餐行并成一行（2026-12-24）
 
 - 改动：`web/pool.js` 的 `quotaWindow` 增加 `note`（跟在读数后面的说明）与 `inline`（标题、读数、说明连着排在左侧），套餐行改用它们；`web/presentation.css` 给这一行加了 `flex-wrap` 和较小的间距。计费周期与日期的文案没有变。

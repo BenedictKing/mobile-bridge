@@ -143,6 +143,9 @@ type Session struct {
 	// saw its write lock). Attach leaves these alone — an upgrade would be
 	// refused — while a plain history view upgrades on the first mutation.
 	desktopOwned bool
+	// agentLabel (from Manager.SessionLabel) overrides the kind's display name.
+	// Set before the session is published and never changed afterwards.
+	agentLabel string
 	// nativeBootstrapped marks the first native fold of a handle. That fold
 	// always applies so the native store (with its attachments and stable
 	// ids) becomes the view; later folds keep the settled-tip dedupe so
@@ -320,6 +323,11 @@ type Manager struct {
 	// OwnerProbe reports the current writer without starting an agent. known=false
 	// is unsupported or inconclusive, so Open retains the load-based fallback.
 	OwnerProbe func(sessionID string) (owned, known bool)
+	// SessionLabel names the app a stored session belongs to when it differs
+	// from the agent kind's label (WorkBuddy desktop chats under the CodeBuddy
+	// CLI's kind); "" keeps the kind's label. Read once per history open: only
+	// transcript-backed views can belong to another app.
+	SessionLabel func(sessionID string) string
 	// TerminalWaiting reports that the agent's own terminal client has the
 	// session open and is waiting for an answer this gateway cannot see. Nil
 	// means the agent exposes no such status.
@@ -2857,6 +2865,10 @@ func (s *Session) DesktopOwned() bool {
 	return s.desktopOwned
 }
 
+// AgentLabel is the display name of the app this session belongs to, or ""
+// when the agent kind's own label applies.
+func (s *Session) AgentLabel() string { return s.agentLabel }
+
 // Sequence returns the change counter used as the projection sequence: every
 // view mutation (prompt, notification, request, config change) bumps it.
 func (s *Session) Sequence() int {
@@ -3010,7 +3022,11 @@ func (m *Manager) openNativeHistory(id, cwd string) (*Session, error) {
 	if snapshot == nil {
 		return nil, errors.New("未找到可读取的原生会话历史")
 	}
-	return m.newNativeSession(id, cwd, snapshot), nil
+	session := m.newNativeSession(id, cwd, snapshot)
+	if m.SessionLabel != nil {
+		session.agentLabel = m.SessionLabel(id)
+	}
+	return session, nil
 }
 
 // StaleCreated reports a chat this gateway created through session/new that

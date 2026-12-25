@@ -11,6 +11,7 @@ import (
 
 	"github.com/BenedictKing/mobile-bridge/internal/acpruntime"
 	"github.com/BenedictKing/mobile-bridge/internal/acpview"
+	"github.com/BenedictKing/mobile-bridge/internal/codebuddy"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -124,6 +125,49 @@ func TestNativeAgentsReadRoutesNeverStartProcess(t *testing.T) {
 				t.Fatalf("read route started %s: %v", kind, err)
 			}
 		})
+	}
+}
+
+// WorkBuddy 桌面 App 与 CodeBuddy CLI 的聊天同属 workbuddy：列表、详情和时间线都要
+// 带上来源名称；CLI 的聊天不多出这个字段。
+func TestDesktopChatCarriesItsOwnAgentLabel(t *testing.T) {
+	home := t.TempDir()
+	for root, id := range map[string]string{
+		codebuddy.ProjectsDir(home):        "cli-1",
+		codebuddy.DesktopProjectsDir(home): "app-1",
+	} {
+		dir := filepath.Join(root, "work")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"message","role":"user","content":[{"type":"input_text","text":"你好"}],"sessionId":"` + id + `","cwd":"/work","timestamp":1793340000000}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager := acpruntime.NewCommand([]string{"false"})
+	manager.NativeListExclusive = true
+	manager.NativeList = func() []*jsoncompat.Object { return codebuddy.ListSessions(home) }
+	manager.NativeTranscript = codebuddy.NewTranscriptReader(home).Load
+	manager.SessionLabel = func(id string) string { return codebuddy.SessionLabel(home, id) }
+	server, token, csrf := newFeatureServer(t, t.TempDir())
+	server.ACPAgents = map[string]*acpruntime.Manager{"workbuddy": manager}
+	t.Cleanup(manager.Close)
+
+	list := featureRequest(server, token, csrf, http.MethodGet, "/api/sessions", "")
+	if list.Code != http.StatusOK || strings.Count(list.Body.String(), `"agentLabel": "WorkBuddy"`) != 1 ||
+		strings.Count(list.Body.String(), `"agentLabel"`) != 1 {
+		t.Fatalf("list status=%d body=%s", list.Code, list.Body.String())
+	}
+	for id, labelled := range map[string]bool{"app-1": true, "cli-1": false} {
+		for _, path := range []string{"/api/sessions/" + id, "/api/sessions/" + id + "/timeline?limit=20"} {
+			response := featureRequest(server, token, csrf, http.MethodGet, path, "")
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, `"agent": "workbuddy"`) ||
+				strings.Contains(body, `"agentLabel": "WorkBuddy"`) != labelled || strings.Contains(body, `"agentLabel"`) != labelled {
+				t.Errorf("%s status=%d labelled want %v body=%s", path, response.Code, labelled, body)
+			}
+		}
 	}
 }
 

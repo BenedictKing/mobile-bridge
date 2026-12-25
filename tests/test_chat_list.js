@@ -27,7 +27,7 @@ function loadList(listMode,overrides={}){
     $:id=>{if(id==='archived')return{checked:!!overrides.archived};assert.equal(id,'sessions');return sessions;},
     document:{createElement:tag=>new FakeNode(tag)},localStorage:{getItem:()=>null,setItem(){}},
     BridgeIcons:{close:()=>new FakeNode('svg'),plus:()=>new FakeNode('svg'),flag:()=>new FakeNode('svg')},
-    t:value=>value,BridgeI18n:{agentLabel:value=>value,agentTag:value=>value},
+    t:value=>value,BridgeI18n:{agentLabel:value=>value,agentTag:(value,label)=>label||value},
     dateText:()=> '刚刚',renderActivity(){},openNewChat(){},openChat:async()=>{},
     chatKey:(id,host)=>host+'|'+id,
     hiddenProjectCwds:new Set(),newChatProjects:[],projectCwdKey:project=>String(project?.cwd||'').replace(/\\/g,'/').replace(/\/+$/,'')||'/',
@@ -44,6 +44,12 @@ test('recent activity does not pin default project teams above time buckets',()=
   assert.equal(find(sessions,'default-team').length,0);
   assert.equal(find(sessions,'project-group').length,1);
   assert.equal(find(sessions,'session').length,1);
+});
+
+test('list badge names the app a chat came from',()=>{
+  const row={id:'chat-1',host:'local',recency:Date.now(),title:'桌面对话',projectKey:'local|/work',projectName:'work',agent:'workbuddy'};
+  assert.equal(find(loadList('recent',{listRows:[{...row,agentLabel:'WorkBuddy'}]}),'agent-badge')[0].textContent,'WorkBuddy');
+  assert.equal(find(loadList('recent',{listRows:[row]}),'agent-badge')[0].textContent,'workbuddy');
 });
 
 test('current chat title replaces the list content fallback',()=>{

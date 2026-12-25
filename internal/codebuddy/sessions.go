@@ -65,6 +65,21 @@ func DesktopOwned(home, sessionID string) (owned, known bool) {
 	return false, false
 }
 
+// DesktopLabel is the user-visible agent name of chats the desktop app holds.
+// They share the workbuddy kind with the CodeBuddy CLI's own chats, whose name
+// follows the CLI brand.
+const DesktopLabel = "WorkBuddy"
+
+// SessionLabel names the app a session belongs to when that is not the CLI the
+// kind is labelled after; "" keeps the kind's own label. It follows
+// DesktopOwned, so the name always agrees with whether the CLI can load it.
+func SessionLabel(home, sessionID string) string {
+	if owned, _ := DesktopOwned(home, sessionID); owned {
+		return DesktopLabel
+	}
+	return ""
+}
+
 // transcriptLine is the subset of the JSONL row shapes a list row needs.
 type transcriptLine struct {
 	Type      string `json:"type"`
@@ -78,7 +93,8 @@ type transcriptLine struct {
 }
 
 // ListSessions enumerates the CLI's persisted sessions as ACP session/list
-// rows (sessionId/title/cwd/updatedAt epoch ms). The title is the CLI's own
+// rows (sessionId/title/cwd/updatedAt epoch ms, plus agentLabel on the desktop
+// app's chats). The title is the CLI's own
 // ai-title with the first user message as fallback; updatedAt is the
 // transcript mtime — the CLI appends every event, so it is the real last
 // activity. Transcripts without a cwd (empty or meta-only in-progress files)
@@ -110,6 +126,14 @@ func ListSessions(home string) []*jsoncompat.Object {
 	}
 	if !found {
 		return nil
+	}
+	// Same rule as SessionLabel, with one pass over the CLI store instead of a
+	// glob per row.
+	cli := &transcriptIndex{roots: []string{ProjectsDir(home)}}
+	for _, row := range rows {
+		if id, _ := row.MustGet("sessionId").(string); len(cli.resolve(id)) == 0 {
+			row.Set("agentLabel", DesktopLabel)
+		}
 	}
 	return rows
 }

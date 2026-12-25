@@ -381,7 +381,7 @@ function renderSession(chat,team,showProject){
   if(team)title.append(' ',el('span','team-inline-badge',t('团队')));
   button.append(title);
   const meta=el('small');
-  const agentTag=BridgeI18n.agentTag(chat.agent);
+  const agentTag=BridgeI18n.agentTag(chat.agent,chat.agentLabel);
   if(agentTag)meta.append(el('em','agent-badge',agentTag));
   if(showProject)meta.append(el('span','session-project',chat.projectName+' · '+(chat.host==='local'?t('此电脑'):chat.hostLabel)));
   meta.append(el('time','',dateText(chat.recency/1000)));
@@ -555,7 +555,7 @@ function chatProjectLabel(view){
   return base+' · '+(host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'));
 }
 // 标题栏副标题统一为“项目 · 主机 · Agent”；Codex 加载完成后由 renderExecutionState 换成执行方。
-function chatContextLabel(view){const tag=BridgeI18n.agentTag(view.agent);return chatProjectLabel(view)+(tag?' · '+tag:'');}
+function chatContextLabel(view){const tag=BridgeI18n.agentTag(view.agent,view.agentLabel);return chatProjectLabel(view)+(tag?' · '+tag:'');}
 // 置顶项目存在 localStorage（按 host+cwd 识别，上限 20 个），渲染时排在最前并带 ★。
 function newChatPins(){try{const pins=JSON.parse(localStorage.getItem('new-chat-pins')||'[]');return Array.isArray(pins)?pins:[];}catch{return[];}}
 function saveNewChatPins(pins){localStorage.setItem('new-chat-pins',JSON.stringify(pins.slice(0,20)));}
@@ -1625,10 +1625,10 @@ function notifyAgentWrapperFailure(view){
   const key=view.agent+'|'+status.message;if(notifiedWrapperFailures.has(key))return;
   notifiedWrapperFailures.add(key);toast(t('Agent 包装层：')+t(status.message));
 }
-function renderState(view){view=applyPendingQueueOrder(view);state=view;notifyAgentWrapperFailure(view);syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
+function renderState(view){view=applyPendingQueueOrder(view);state=view;notifyAgentWrapperFailure(view);syncChatStatus(view);if(syncCurrentListTitle(view))renderList();const desktopRuntime=usesDesktopRuntime(view);renderAPKDownload(view.files);renderContextUsage(view);const caps=new Set(view.capabilities||[]);const readOnly=!!view.readOnly;const agentName=BridgeI18n.agentLabel(view.agent,view.agentLabel);$('fork-source').hidden=!view.forkedFrom;$('fork-source').textContent=view.forkedFrom?t('来源会话：')+view.forkedFrom.title:'';
   if($('model-dialog').open&&modelTarget===chatKey()){fastModeControl.sync(view);syncModelSave();}
   acknowledgeVisibleActivity();
-  $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent)?BridgeI18n.agentTag(view.agent)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatContextLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
+  $('chat-title').textContent=currentTeam?currentTeam.name:view.loadingHistory?t('正在读取聊天…'):view.title;$('details-title').textContent=$('chat-title').textContent;$('chat-meta').textContent=(BridgeI18n.agentTag(view.agent,view.agentLabel)?BridgeI18n.agentTag(view.agent,view.agentLabel)+' · ':'')+(view.host==='local'?t('此电脑'):view.hostLabel||t('SSH 主机'))+' · '+(view.cwd||t('电脑上的聊天'));$('chat-context').textContent=chatContextLabel(view);$('chat-context').title=view.cwd||'';$('model-name').textContent=view.model||t('模型');$('model-current').textContent=view.model?t('当前模型：')+view.model:'';$('model-current').hidden=!view.model;$('model-effort').textContent=view.effort?'· '+view.effort:'';$('model-effort').hidden=!view.effort;$('model-button').title=[view.model||t('模型'),view.effort].filter(Boolean).join(' · ');const retrying=view.connected&&view.status==='active'?view.retrying:null;const retryCount=retrying&&retrying.nextAttempt&&retrying.maxAttempts?' '+retrying.nextAttempt+'/'+retrying.maxAttempts:'';
 const desktopQueue=view.desktopQueueAvailable&&desktopRuntime&&view.host==='local'&&!readOnly&&!view.connected;
 const terminal=view.executionTarget==='terminal'&&!readOnly;
 $('open-desktop-chat').hidden=!desktopQueue;

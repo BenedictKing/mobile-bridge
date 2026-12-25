@@ -1507,6 +1507,9 @@ func (h *handler) sessionList(query map[string][]string, remote bool) (*jsoncomp
 					item.Set("host", "local")
 					item.Set("hostLabel", "此电脑")
 					item.Set("agent", kind)
+					if label, _ := row.MustGet("agentLabel").(string); label != "" {
+						item.Set("agentLabel", label)
+					}
 					item.Set("capabilities", capabilities)
 					projectName := projectBaseName(cwd)
 					if projectName == "" {

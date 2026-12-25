@@ -28,6 +28,15 @@ test('chinese mode keeps source strings that are already english',()=>{
   assert.equal(i18n.t('Agent'),'Agent');
 });
 
+test('agent names prefer the label the gateway derived from the chat source',()=>{
+  const i18n=loadI18n('zh');
+  assert.equal(i18n.agentTag('workbuddy'),'CodeBuddy');
+  assert.equal(i18n.agentTag('workbuddy','WorkBuddy'),'WorkBuddy');
+  assert.equal(i18n.agentLabel('workbuddy'),'CodeBuddy');
+  assert.equal(i18n.agentLabel('workbuddy','WorkBuddy'),'WorkBuddy');
+  assert.equal(i18n.agentTag('unknown'),'');
+});
+
 test('team issue stages stay distinguishable in both languages',()=>{
   const i18n=loadI18n('en');
   const labels=['待开始','处理中','等待处理','已解决','已关闭'].map(label=>i18n.t(label));

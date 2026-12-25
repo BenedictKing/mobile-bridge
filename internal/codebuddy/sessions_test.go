@@ -265,6 +265,42 @@ func TestMetaReaderIgnoresParasiticMetaOnlyCopy(t *testing.T) {
 	}
 }
 
+// 桌面 App 的聊天标为 WorkBuddy，CLI 的聊天不带名称（沿用 CodeBuddy）。两边都有
+// 记录时 CLI 可以继续，名称与 DesktopOwned 的判定一致，列表与详情也一致。
+func TestSessionLabelNamesDesktopChats(t *testing.T) {
+	home := t.TempDir()
+	line := func(id string) string {
+		return `{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}],"sessionId":"` + id + `","cwd":"/work"}
+`
+	}
+	writeTranscript(t, filepath.Join(ProjectsDir(home), "work", "cli-1.jsonl"), line("cli-1"))
+	writeTranscript(t, filepath.Join(DesktopProjectsDir(home), "work", "app-1.jsonl"), line("app-1"))
+	// 桌面副本更新，CLI 侧只有没有 cwd 的元数据副本：列表行取自桌面库。
+	writeTranscript(t, filepath.Join(ProjectsDir(home), "work", "both-1.jsonl"),
+		`{"type":"session-meta","sessionId":"both-1","timestamp":1793599741032}
+`)
+	writeTranscript(t, filepath.Join(DesktopProjectsDir(home), "work", "both-1.jsonl"), line("both-1"))
+
+	want := map[string]string{"cli-1": "", "app-1": "WorkBuddy", "both-1": ""}
+	rows := ListSessions(home)
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %d, want %d", len(rows), len(want))
+	}
+	for _, row := range rows {
+		id, _ := row.MustGet("sessionId").(string)
+		listed, _ := row.MustGet("agentLabel").(string)
+		if listed != want[id] {
+			t.Errorf("%s list label = %q, want %q", id, listed, want[id])
+		}
+		if label := SessionLabel(home, id); label != want[id] {
+			t.Errorf("%s session label = %q, want %q", id, label, want[id])
+		}
+	}
+	if label := SessionLabel(home, "missing"); label != "" {
+		t.Errorf("missing session label = %q", label)
+	}
+}
+
 func TestListSessionsIncludesWorkBuddyDesktopStore(t *testing.T) {
 	home := t.TempDir()
 	writeTranscript(t, filepath.Join(ProjectsDir(home), "Users-test-cli", "cli-1.jsonl"),
