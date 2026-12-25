@@ -261,6 +261,9 @@ main{background:var(--page);overflow:hidden}
 .activity[data-plan-done]:not([open]) .activity-body,.activity[data-kind=contextCompaction]:not([open]) .activity-body,.activity[data-tool]:not([open]) .activity-body,.activity[data-command]:not([open]) .activity-body,.activity[data-kind=fileChange]:not([open]) .activity-body,.activity[data-kind=subagent]:not([open]) .activity-body,.activity[data-approval-status=approved]:not([open]) .activity-body{display:none}
 .activity[data-kind=subagent]>.subagent-collapsed{display:none}
 .activity[data-kind=subagent]:not([open])>.subagent-collapsed{display:block}
+/* 执行过程和任务说明跟着卡片一起收起：上面放开了 ::details-content，不单独隐藏就会
+   露出一个默认展开、却因卡片收起而没有读取内容的空面板。 */
+.activity[data-kind=subagent]:not([open])>.background-output{display:none}
 .activity.timeline-row:is([data-kind=subagent],[data-kind=workflow]){margin-bottom:8px}
 .activity:is([data-kind=subagent],[data-kind=workflow])>summary{display:grid;grid-template-columns:7px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0;list-style:none;font-weight:500}
 .activity:is([data-kind=subagent],[data-kind=workflow])>summary::-webkit-details-marker{display:none}

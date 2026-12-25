@@ -100,6 +100,15 @@ for(const layout of ['desktop','compact']){
       await card.waitFor();await settle(page);
       assert.equal(await card.locator('.subagent-status').innerText(),'进行中');
       assert.equal(reads.length,0,'收起时不读取执行过程');
+      // .activity 让折叠内容保持可绘制，过程和任务说明要自己收起，否则露出一个空的展开面板。
+      const collapsed=async message=>{
+        assert.equal(await card.locator('.background-output:visible').count(),0,message);
+        const height=await card.evaluate(node=>node.getBoundingClientRect().height);
+        assert.ok(height<=80,`${message}：收起高度为 ${height}px`);
+      };
+      await collapsed('收起时不显示执行过程和任务说明');
+      assert.equal(await page.locator(row('cmd')+' .background-output>summary').isVisible(),true,'后台命令没有外层折叠，输出入口照常显示');
+      if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/agent-collapsed-${layout}.png`});
       await card.locator(':scope>summary').click();
       await page.waitForFunction(()=>document.querySelector('[data-key="bg"] .background-output-body').textContent.includes('第 40 步'),null,{timeout:8000});
       const info=await output.evaluate(node=>{
@@ -118,6 +127,7 @@ for(const layout of ['desktop','compact']){
       const count=reads.length;
       await page.waitForTimeout(2300);
       assert.equal(reads.length,count,'收起后停止读取');
+      await collapsed('再次收起后一并隐藏');
       assert.deepEqual(errors,[],'页面脚本报错');
     }finally{await context.close();}
   });
