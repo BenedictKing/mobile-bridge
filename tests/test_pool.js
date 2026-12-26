@@ -653,7 +653,8 @@ test('a held reset card can be used from the card after confirmation, standby ac
     assert.deepEqual(cardWindow.children.map(n=>n.className),['pool-window-title inline']);
     const [label,count,note]=cardWindow.children[0].children.map(n=>n.textContent);
     assert.deepEqual([label,count],['重置卡','1']);
-    assert.match(note,/^ · 5 小时 1 · 周卡 0 · 最早 .+ 到期$/);
+    // 没有周卡就不列周卡。
+    assert.match(note,/^ · 5 小时 1 · 最早 .+ 到期$/);
     await buttons()[0].onclick();
     assert.equal(calls.length,0,'取消确认不发请求');
     assert.match(prompts[0],/账号-1766/);assert.match(prompts[0],/5 小时额度已用 100%/);assert.doesNotMatch(prompts[0],/周额度已用尽/);
@@ -693,6 +694,11 @@ test('an untouched window disables its card and a used-up week is pointed out',a
   let made=zcodeCards(idle);
   assert.deepEqual(made.buttons().map(button=>[button.textContent,button.disabled]),[['使用 5 小时卡',true],['使用周卡',false]]);
   assert.ok(made.texts().includes('5 小时额度还没有使用，暂时不用重置'));
+  // 两种卡都持有才都列出；只持有周卡时不列 5 小时卡的 0。
+  assert.ok(made.texts().includes(' · 5 小时 1 · 周卡 1'));
+  made=zcodeCards(zcodeAccount({}, {resetCredits:{availableCount:1,fiveHourCards:0,weekCards:1}}));
+  assert.deepEqual(made.buttons().map(button=>button.textContent),['使用周卡']);
+  assert.ok(made.texts().includes(' · 周卡 1'));
   const prompts=[];
   globalThis.window={confirm:text=>{prompts.push(text);return false;}};
   made=zcodeCards(zcodeAccount({}, {resetCredits:cards,weekly:{name:'周额度',used:995,limit:1000,windowUnit:'week'}}));

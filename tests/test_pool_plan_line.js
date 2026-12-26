@@ -29,6 +29,10 @@ function poolFixture(){
       plan:{version:'V2',billingCycle:'quarterly',renewDate:'2027-03-26',expireDate:''},
       quota:{levelName:'Pro',limits:[five(0)],weekly:{name:'周额度',windowUnit:'week',used:0,limit:1000,resetAt:new Date(now+90*HOUR).toISOString()},
         resetCredits:{availableCount:0,fiveHourCards:0,weekCards:0,fiveHourExpireAt:null,weekExpireAt:null}}},
+    {id:'z4',label:'账号-21451766',active:false,status:'active',levelName:'Pro',quotaUpdatedAt:now,
+      plan:{version:'V2',billingCycle:'monthly',renewDate:'2027-01-24',expireDate:''},
+      quota:{levelName:'Pro',limits:[five(230)],weekly:{name:'周额度',windowUnit:'week',used:320,limit:1000,resetAt:new Date(now+90*HOUR).toISOString()},
+        resetCredits:{availableCount:2,fiveHourCards:1,weekCards:1,fiveHourExpireAt:now+400*HOUR,weekExpireAt:now+800*HOUR}}},
   ]};
 }
 
@@ -58,14 +62,16 @@ function inlineLines(page){
   }));
 }
 
-// 每张卡片依次是套餐行、重置卡行；第二个账号读不到卡的到期日，第三个账号一张卡也没有。
+// 每张卡片依次是套餐行、重置卡行；第二个账号读不到卡的到期日，第三个账号一张卡也没有，第四个账号两种卡都有。
 const EXPECTED={
-  zh:[/^套餐V2 Pro · 包季 · 2027-03-24 自动续费$/,/^重置卡1 · 5 小时 1 · 周卡 0 · 最早 \S+ 到期$/,
-    /^套餐V1 Lite · 包年 · 2027-01-14 到期$/,/^重置卡1 · 5 小时 1 · 周卡 0$/,
-    /^套餐V2 Pro · 包季 · 2027-03-26 自动续费$/,/^重置卡0$/],
-  en:[/^PlanV2 Pro · Quarterly · Renews 2027-03-24$/,/^Usage resets1 · 5-hour 1 · Weekly 0 · First expires \S+$/,
-    /^PlanV1 Lite · Yearly · Ends 2027-01-14$/,/^Usage resets1 · 5-hour 1 · Weekly 0$/,
-    /^PlanV2 Pro · Quarterly · Renews 2027-03-26$/,/^Usage resets0$/],
+  zh:[/^套餐V2 Pro · 包季 · 2027-03-24 自动续费$/,/^重置卡1 · 5 小时 1 · 最早 \S+ 到期$/,
+    /^套餐V1 Lite · 包年 · 2027-01-14 到期$/,/^重置卡1 · 5 小时 1$/,
+    /^套餐V2 Pro · 包季 · 2027-03-26 自动续费$/,/^重置卡0$/,
+    /^套餐V2 Pro · 包月 · 2027-01-24 自动续费$/,/^重置卡2 · 5 小时 1 · 周卡 1 · 最早 \S+ 到期$/],
+  en:[/^PlanV2 Pro · Quarterly · Renews 2027-03-24$/,/^Usage resets1 · 5-hour 1 · First expires \S+$/,
+    /^PlanV1 Lite · Yearly · Ends 2027-01-14$/,/^Usage resets1 · 5-hour 1$/,
+    /^PlanV2 Pro · Quarterly · Renews 2027-03-26$/,/^Usage resets0$/,
+    /^PlanV2 Pro · Monthly · Renews 2027-01-24$/,/^Usage resets2 · 5-hour 1 · Weekly 1 · First expires \S+$/],
 };
 // 英文的重置卡说明在手机宽度上刚好放不下：允许说明整段折到第二行，其余都必须只占一行。
 const mayWrap=(layout,language,text)=>layout==='compact'&&language==='en'&&/First expires/.test(text);
