@@ -3013,15 +3013,6 @@ func TestLeadActionsInvalidBlockCreatesRepairTask(t *testing.T) {
 			t.Fatal("结算原子性被破坏：存在「任务已 completed 而修复任务未入快照」的落盘样本（分批形态）")
 		}
 	}
-	repair := findTaskIn(fresh, "actfix-lead-1")
-	// Status 不锁死（快照读取与循环派发存在天然竞态，planned→dispatching 都
-	// 合法）；成员/写锁/提示词是结算批写死的字段。
-	if repair.MemberID != "lead" || repair.WriteLock != TaskWriteLockNone {
-		t.Fatalf("修复任务字段不符: %+v", repair)
-	}
-	if !strings.Contains(repair.Prompt, "第 1 次解析失败") || !strings.Contains(repair.Prompt, "已停用的成员") {
-		t.Fatalf("修复提示词应带尝试次数与 violation 摘要: %q", repair.Prompt)
-	}
 	// 事件序：任务事实先于动作事实，修复 task_planned 随后。
 	if !containsInOrder(h.runEventTypes(run.ID),
 		EventTaskCompleted, EventInvalidActionBlock, EventTaskPlanned) {
@@ -3045,8 +3036,22 @@ func TestLeadActionsInvalidBlockCreatesRepairTask(t *testing.T) {
 	if repairEntry.submissionID == submissionID {
 		t.Fatal("修复入队必须用独立 submissionID")
 	}
-	if repairEntry.text != repair.SentText && repairEntry.text != repair.Prompt {
-		t.Fatalf("修复入队文本应即派发全文: %q", repairEntry.text)
+	// 等到队列入账后再取快照：task_planned 与 SentText 落盘不是同一观察
+	// 时点。SentText 在入队前随 task_dispatching 原子落盘，队列文本应与之相同。
+	fresh = h.store.Run(run.ID)
+	repair := findTaskIn(fresh, "actfix-lead-1")
+	if repair == nil {
+		t.Fatal("修复任务入队后仍应存在")
+	}
+	// 状态允许处于任一在途阶段；成员/写锁/提示词由结算批固定。
+	if repair.MemberID != "lead" || repair.WriteLock != TaskWriteLockNone {
+		t.Fatalf("修复任务字段不符: %+v", repair)
+	}
+	if !strings.Contains(repair.Prompt, "第 1 次解析失败") || !strings.Contains(repair.Prompt, "已停用的成员") {
+		t.Fatalf("修复提示词应带尝试次数与 violation 摘要: %q", repair.Prompt)
+	}
+	if repair.SentText == "" || repairEntry.text != repair.SentText {
+		t.Fatalf("修复入队文本应与已落盘的派发全文一致: queued=%q sentText=%q", repairEntry.text, repair.SentText)
 	}
 	// 修复回合回复（合法块，来源任务引用修复任务自身）→ 动作入账。阶段三起
 	// summarize 由执行流（passActions）落地：动作 executed 并派生 Lead 摘要
