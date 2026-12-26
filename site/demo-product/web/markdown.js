@@ -195,7 +195,7 @@
   }
   const lineCardSegments = text => {
     const source=String(text||'');
-    if(!LINE_MARKER.test(source)&&!BROWSER_TAIL.test(source))return [{type:'text',text:source}];
+    if(!LINE_MARKER.test(source)&&!BROWSER_TAIL.test(source)&&!source.includes('\uE200'))return [{type:'text',text:source}];
     const excluded=codeLines(source),parts=[],seen=new Set(),lines=sourceLines(source);
     let plain='',heldTag='',held=false;
     const flush=()=>{if(plain){parts.push({type:'text',text:plain});plain='';}};
@@ -244,7 +244,7 @@
       }
       const found=receipts(line);
       if(found.actions.length||found.text!==line){
-        plain+=found.text;
+        plain+=stripReferences(found.text);
         for(const action of found.actions){
           const key=JSON.stringify(action);
           if(!seen.has(key)){seen.add(key);gather('git',action);}
@@ -258,7 +258,7 @@
           if(typeof payload.path==='string'&&payload.path){cut();parts.push({type:'visualization',path:payload.path});continue;}
         }catch{}
       }
-      plain+=line;
+      plain+=stripReferences(line);
     }
     plain+=heldTag;
     flush();
@@ -282,6 +282,26 @@
     }
     return !!open;
   };
+  // Codex 内容引用标记：\uE200 + 名字 + \uE202 + 载荷 + \uE201，联网搜索与查看图片的来源是
+  // cite，载荷为 turn…search…/view… 编号，多条以 \uE202 相连。三个码点都在私用区，字体里
+  // 没有字形，照原样渲染是一串方框；桌面端按 \uE200…\uE201 整体识别，原文不进可见文本，
+  // 语法与此一致：起始与结束之间不能有空白，名字不限。$ 不带 m 标志，所以没闭合的
+  // \uE200… 尾巴只在整段末尾才算（流式输出写到一半），夹在正文中间的保持原文。
+  // 行内代码里的示例保留；Go 侧 textutil.stripContentReferences 与此保持一致。
+  // 按行调用：inCodeSpan 只认同一行里的反引号。
+  const REFERENCE = /\uE200[^\s\uE200\uE201]*(?:\uE201|$)/g;
+  const stripReferences = line => {
+    if (!line.includes('\uE200')) return line;
+    let out = '', cursor = 0;
+    for (const match of line.matchAll(REFERENCE)) {
+      if (inCodeSpan(line, match.index)) continue;
+      out += line.slice(cursor, match.index);
+      cursor = match.index + match[0].length;
+    }
+    return out + line.slice(cursor);
+  };
+  // 整段文本的入口：子 Agent 摘要（timeline.js）用。
+  window.markdownStripReferences = text => sourceLines(String(text || '')).map(stripReferences).join('');
   // 后续操作指令换成标签，其余文字保持原样。
   const labelFollowups = line => {
     if (!line.includes(':codex-followup[')) return line;
@@ -300,10 +320,10 @@
     return result + line.slice(at);
   };
   // 复制正文时与 Codex 一致：后续操作只留标签（不外泄提示词），Git 回执、浏览器
-  // 操作记录、记忆引用和语音标记不进剪贴板；其余指令保持原文。
+  // 操作记录、记忆引用、语音标记和内容引用不进剪贴板；其余指令保持原文。
   window.markdownCopyText = text => {
     const source=String(text||'');
-    if(!LINE_MARKER.test(source))return source;
+    if(!LINE_MARKER.test(source)&&!source.includes('\uE200'))return source;
     const excluded=codeLines(source),lines=sourceLines(source),out=[];
     for(let index=0;index<lines.length;index++){
       const line=lines[index];
@@ -315,7 +335,7 @@
         if(index===1&&TAG_LINE.test(lines[0]))out[out.length-1]='';
         continue;
       }
-      out.push(labelFollowups(receipts(line).text));
+      out.push(stripReferences(labelFollowups(receipts(line).text)));
     }
     return out.join('');
   };

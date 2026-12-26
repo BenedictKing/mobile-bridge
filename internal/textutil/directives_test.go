@@ -116,6 +116,15 @@ func TestPlainAssistantDirectives(t *testing.T) {
 		{"browser completion markers on their own line drop out",
 			"::browser-complete{title=\"Checked browser availability\"}\n\nNext\n:browser-complete{title=\"A\"}\n```\n::browser-complete{title=\"B\"}\n```\nNote ::browser-complete{title=\"C\"}",
 			"\nNext\n```\n::browser-complete{title=\"B\"}\n```\nNote ::browser-complete{title=\"C\"}"},
+		{"content references drop out, closed or open at the end of the reply",
+			"建议一致。\uE200cite\uE202turn707658807view1\uE202turn707658807view0\uE201\n\n探测\uE200cite\uE202turn930589639search0\uE201已处理\n结论\uE200cite\uE202turn707658807vi",
+			"建议一致。\n\n探测已处理\n结论"},
+		{"a content reference left open before a newline stays; other names close the same way",
+			"前文 \uE200cite\uE202turn1view0\n后文 A\uE200memcite\uE202UM\uE2024\uE201B",
+			"前文 \uE200cite\uE202turn1view0\n后文 AB"},
+		{"content reference examples stay literal",
+			"```text\n\uE200cite\uE202t\uE201\n```\n`\uE200cite\uE202t\uE201`",
+			"```text\n\uE200cite\uE202t\uE201\n```\n`\uE200cite\uE202t\uE201`"},
 	}
 	for _, c := range cases {
 		if got := PlainAssistantDirectives(c.in); got != c.want {

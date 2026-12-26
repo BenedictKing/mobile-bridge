@@ -17,6 +17,8 @@ func TestMarkdownPlainText(t *testing.T) {
 		// Codex 回复指令：引用只留文件名，后续操作只留标签，Git 回执不进预览。
 		{"已提交 ::git-stage{cwd=\"/r\"} ::git-push{cwd=\"/r\" branch=\"b\"}\n\n- :codex-followup[回查 **2 项**]{prompt=\"secret\"}\n\n样本：:codex-file-citation{path=\"/a/b/扫描 样本.pdf\" purpose=\"source\"}",
 			"已提交  \n\n回查 2 项\n\n样本：扫描 样本.pdf"},
+		// Codex 联网来源的内容引用标记是私用区字符，字体里没有字形，不进预览。
+		{"**结论**。\uE200cite\uE202turn707658807view1\uE202turn707658807view0\uE201", "结论。"},
 	}
 	for _, c := range cases {
 		if got := MarkdownPlainText(c.in); got != c.want {

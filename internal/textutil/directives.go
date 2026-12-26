@@ -464,6 +464,43 @@ func plainInline(line string) string {
 var memoryCitationEntry = regexp.MustCompile(`^[^\r\n]+:[0-9]+(?:-[0-9]+)?\|note=\[[^\r\n]*\]$`)
 var memoryRolloutID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
 
+// Codex 内容引用标记：\uE200 + 名字 + \uE202 + 载荷 + \uE201，联网搜索与查看图片的来源是
+// cite，载荷为 turn…search…/view… 编号，多条以 \uE202 相连。三个码点都在私用区，字体里
+// 没有字形；桌面端按 \uE200…\uE201 整体识别，原文不进可见文本，语法与此一致：起始与
+// 结束之间不能有空白，名字不限。web/markdown.js 的 stripReferences 与此保持一致。
+var (
+	contentReference     = regexp.MustCompile(`\x{E200}[^\s\p{Z}\x{E200}\x{E201}]*\x{E201}`)
+	contentReferenceTail = regexp.MustCompile(`\x{E200}[^\s\p{Z}\x{E200}\x{E201}]*$`)
+)
+
+// stripContentReferences removes the content references of one line outside
+// inline code. tail lets an unterminated marker at the very end of the line go
+// too: it is where a reply still streaming has stopped.
+func stripContentReferences(line string, tail bool) string {
+	if !strings.Contains(line, "\uE200") {
+		return line
+	}
+	spans := contentReference.FindAllStringIndex(line, -1)
+	if tail {
+		spans = append(spans, contentReferenceTail.FindAllStringIndex(line, -1)...)
+		slices.SortFunc(spans, func(left, right []int) int { return left[0] - right[0] })
+	}
+	var out strings.Builder
+	last := 0
+	for _, span := range spans {
+		if span[0] < last || inCodeSpan(line, span[0]) {
+			continue
+		}
+		out.WriteString(line[last:span[0]])
+		last = span[1]
+	}
+	if last == 0 {
+		return line
+	}
+	out.WriteString(line[last:])
+	return out.String()
+}
+
 // memoryCitationLength consumes only a complete, standalone citation block.
 // See memoryCitationAt in web/markdown.js for the display parser.
 func memoryCitationLength(lines []string) int {
@@ -504,9 +541,9 @@ func memoryCitationLength(lines []string) int {
 // sees, for plain-text previews: file citations become file names, follow-ups
 // keep their label but never the prompt, review comments read as
 // "title — location body", and Git receipts, visualization references, the
-// voice marker, memory citations and browser completion markers drop out. Fenced code, inline
-// code and markers that do not parse stay as written; Markdown itself is left
-// to the caller.
+// voice marker, memory citations, browser completion markers and content
+// references drop out. Fenced code, inline code and markers that do not parse
+// stay as written; Markdown itself is left to the caller.
 func PlainAssistantDirectives(text string) string {
 	if !strings.Contains(text, ":") && !strings.Contains(text, "\uE200") {
 		return text
@@ -566,7 +603,9 @@ func PlainAssistantDirectives(text string) string {
 				}
 			}
 		}
-		out.WriteString(plainInline(indent + body))
+		// The last line is the one a reply still streaming stops at; text that
+		// ends with a newline has an empty final element, which never gets here.
+		out.WriteString(stripContentReferences(plainInline(indent+body), index == len(lines)-1))
 		out.WriteString(whole[len(line):])
 	}
 	out.WriteString(held)

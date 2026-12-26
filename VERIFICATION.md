@@ -1,3 +1,15 @@
+## Codex 内容引用标记不再显示成方框（2026-12-26）
+
+- 用户报告：同一个 Codex 会话在桌面端显示正常，网关网页端的段落末尾多出「□cite□turn707658807view1□turn707658807view0□」。
+- 原因：Codex 联网搜索或查看图片后会在句末写入内容引用标记 `\uE200cite\uE202…\uE201`，起始、结束、分隔是三个私用区码点，字体里没有字形。`web/markdown.js` 只识别整行的 `visualize` 标记与冒号指令，`textutil.PlainAssistantDirectives` 同样只处理整行 `visualize`，行内的 `cite` 标记原样透传。
+- 依据：从该会话的 rollout 文件取到真实码点（UTF-8 `ee 88 80`、`ee 88 81`、`ee 88 82`，载荷 `turn707658807view1` 与 `turn930589639search0`）。桌面端渲染器（`/Applications/ChatGPT.app` 的 `webview.asar`）按 `\uE200…\uE201` 整体分词，原文不进可见文本，未闭合的尾巴也吞掉；开源 `refs/codex` 的 codex-rs 里没有这套语法。12 月全部 Codex 会话里出现的私用区标记只有 `cite`（6 处），归档会话里没有。
+- 改动：`web/markdown.js` 新增 `stripReferences`，正文渲染与复制文本去掉闭合标记和正文末尾未闭合的尾巴，`web/timeline.js` 的子 Agent 摘要经 `window.markdownStripReferences` 走同一个入口；`internal/textutil/directives.go` 新增 `stripContentReferences`，`PlainAssistantDirectives` 同步处理，团队任务结果与 Run 摘要的纯文本预览随之覆盖。代码块和行内代码里的示例保持原文。网关不解析来源，不显示来源列表：rollout 里没有 `content_references`。`timeline.js` 换了缓存标签。
+- Go 用例：`internal/textutil/directives_test.go` 新增三条（闭合与末尾未闭合、换行前的未闭合保留且其他名字同样隐藏、代码示例保留），`internal/team/plaintext_test.go` 新增一条。把 `stripContentReferences` 临时改成直接返回后，两处新用例都失败。
+- 页面用例：`tests/test_markdown_actions.js` 新增一条（正文、复制、流式尾巴、代码示例、整段入口），`tests/test_timeline.js` 新增子 Agent 摘要一条。把 `stripReferences` 和摘要的接线临时去掉后，两条都失败。`npm run check:web` 841 条通过，展示站镜像已重建并核对一致。
+- 真实数据核对：用不入库的临时脚本把该 rollout 里全部 4 段含标记的原文喂给真实的 `renderMarkdown` 与 `markdownCopyText`，渲染结果与复制文本都不再含标记，该段以「建议一致。」结束。
+- 编译与回归：`go build ./...`、`go vet ./...` 通过。全量 `go test ./...` 第一次在 `internal/httpd` 报失败（当时与 841 条页面用例同时运行，输出被截断，没留下失败的用例名）；之后单独重跑该包、全量重跑（47 个包全部通过）、以及再开一次页面用例的同时用 `-count=1` 重跑该包，三次都通过，没有复现。Go 侧的改动对不含 U+E200 的文本逐字节原样返回，判断与本次改动无关，但第一次失败的具体用例未查明。
+- 未验证：没有重启网关，没有在浏览器里看修复后的真实页面；需重启后打开该会话复核。
+
 ## ZCode 账号的套餐行显示订阅，体验套餐单列（2026-12-26）
 
 - 用户报告：当前 ZCode 账号（21451766）的卡片显示「套餐 Start Plan」和一个 GLM-5.4 窗口，实际订阅是 V2 Pro；ZCode 桌面端的模型选择器里当前选中的是「Start Plan 免费」。

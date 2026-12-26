@@ -141,6 +141,32 @@ test('visualize directives inside code blocks stay literal',()=>{
   assert.match(text(node),/visualize/);
 });
 
+// Codex 联网搜索或看图后写在句末的内容引用标记：三个码点都在私用区，字体里没有字形，
+// 照原样渲染是一串方框（桌面端不显示）。正文与剪贴板都不出现，代码示例保持原文。
+test('Codex content references never reach the page or the clipboard',()=>{
+  const reference='\uE200cite\uE202turn707658807view1\uE202turn707658807view0\uE201';
+  const source='建议一致。'+reference+'\n\n探测\uE200cite\uE202turn930589639search0\uE201已处理';
+  const node=render(source);
+  assert.doesNotMatch(text(node),/[\uE200-\uE201]|cite|turn\d+/);
+  assert.match(text(node),/建议一致。/);
+  assert.match(text(node),/探测已处理/);
+  assert.equal(window.markdownCopyText(source),'建议一致。\n\n探测已处理');
+  // 流式输出写到一半：正文末尾没闭合的尾巴不闪现。
+  const streaming=render('结论\uE200cite\uE202turn707658807vi');
+  assert.doesNotMatch(text(streaming),/\uE200/);
+  assert.match(text(streaming),/结论/);
+  assert.equal(window.markdownCopyText('结论\uE200cite\uE202turn70'),'结论');
+  // 夹在正文中间、后面还有换行的未闭合标记无法确认是标记，保持原文。
+  const open='前文 \uE200cite\uE202turn1view0\n后文';
+  assert.equal(window.markdownCopyText(open),open);
+  // 代码示例保持原文。
+  const quoted='`'+reference+'`\n\n```\n'+reference+'\n```';
+  assert.equal(window.markdownCopyText(quoted),quoted);
+  assert.match(text(render(quoted)),/cite/);
+  // 其他名字的闭合标记同样隐藏；整段入口逐行处理，尾巴只在整段末尾算。
+  assert.equal(window.markdownStripReferences('A\uE200memcite\uE202UM\uE2024\uE201B\nC \uE200cite\uE202a\uE201 D\nE \uE200bar'),'AB\nC  D\nE ');
+});
+
 test('Codex file citations render inline file chips',()=>{
   const inside='/Users/me/docs/扫描 样本.pdf',outside='/Users/me/other/公积金.pdf';
   const source='扫描样本：:codex-file-citation{path="'+inside+'" purpose="source"} · :codex-file-citation{path="'+outside+'" purpose="source"}\n\n- 第 21 页（:codex-file-citation{path="'+outside+'" purpose="source"}）\n\n`:codex-file-citation{path="/tmp/x.pdf"}`';

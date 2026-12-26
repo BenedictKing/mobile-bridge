@@ -1013,6 +1013,17 @@ test('completed subagents preserve their result and legacy text after the task',
   timeline.dispose();
 });
 
+test('subagent summaries drop Codex content references',()=>{
+  const{timeline}=setup({renderText(node,text){node.textContent=text;}});
+  // 行为本身在 tests/test_markdown_actions.js 里验证；这里只确认摘要走同一个入口。
+  global.window={markdownStripReferences:text=>text.replace(/\uE200cite\uE202[^\s\uE200\uE201]*(?:\uE201|$)/g,'')};
+  try{
+    const task='查文档',result='结论\uE200cite\uE202turn707658807view1\uE202turn707658807view0\uE201';
+    const row={key:'cited',role:'activity',kind:'subagent',title:'子 Agent · '+task,status:'completed',subagentPrompt:task,text:task+'\n\n'+result,version:'v1'};
+    assert.equal(timeline.renderRow(row,false).children[1].children[0].textContent,'结论');
+  }finally{delete global.window;timeline.dispose();}
+});
+
 test('collapsed subagents hide async launch receipts and preserve them in expanded details',()=>{
   const{timeline}=setup({renderText(node,text){node.textContent=text;}});
   const receipt=['Async agent launched successfully. (This tool result is internal metadata.)',

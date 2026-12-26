@@ -379,7 +379,9 @@ const subagentSummary=(row,text,complete)=>{
       if(hasVisibleText(body)){result=subagentRest(body);break;}
     }
   }else result=subagentRestAfterPrompt(row,source);
-  const plain=result.replace(/```[^\n]*\n[\s\S]*?(?:```|$)/g,'')
+  // 内容引用标记（markdown.js）是协议数据，不进摘要。
+  const plain=(typeof window!=='undefined'&&window.markdownStripReferences?window.markdownStripReferences(result):result)
+    .replace(/```[^\n]*\n[\s\S]*?(?:```|$)/g,'')
     .replace(/^\s*#{1,6}\s+/gm,'').replace(/^\s*(?:[-*+]|\d+\.)\s+/gm,'')
     .replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/\*\*|__|`/g,'').replace(/\s+/g,' ').trim();
   const chars=[...plain];
