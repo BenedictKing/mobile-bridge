@@ -194,9 +194,10 @@ main{background:var(--page);overflow:hidden}
 .notice .plain{display:inline-block;vertical-align:baseline;min-height:0;padding:0 4px;margin-left:8px;font:inherit;line-height:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px}
 .timeline-row{margin-bottom:var(--message-gap)}
 .timeline-row.activity{margin:0 0 12px}
-/* 收起命令没有正文，后面是空白帧或分组时也不额外拉开。 */
-.activity.timeline-row[data-command]:not([open]){margin-bottom:6px}
-.activity.timeline-row:is([data-kind=reasoning],[data-kind=agentThought]):has(+.activity[data-command]:not([open],[hidden])){margin-bottom:8px}
+/* 收起的过程记录（工具、命令、文件变更、上下文压缩）没有正文，后面是空白帧或分组时也不额外拉开。
+   同一批次里几种行混排，下边距必须是同一个值，不能 Read 一档、执行命令另一档。 */
+.activity.timeline-row:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction]):not([open]){margin-bottom:6px}
+.activity.timeline-row:is([data-kind=reasoning],[data-kind=agentThought]):has(+.activity:is([data-tool],[data-command],[data-kind=fileChange],[data-kind=contextCompaction]):not([open],[hidden])){margin-bottom:8px}
 .message{font-size:var(--message-size);line-height:var(--message-leading);margin:var(--message-gap) 0}
 .message-body{min-width:0}
 .message.user{background:var(--user);padding:12px 16px;border-radius:18px 18px 4px 18px;margin-left:min(18%,96px)}
@@ -248,7 +249,9 @@ main{background:var(--page);overflow:hidden}
 .tool-call-batch-previous,.tool-call-batch-latest{margin-left:8px;padding-left:0;border-left:0}
 .tool-call-batch-previous{padding-top:4px}
 .tool-call-batch .activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
-.tool-call-batch-latest>.activity.timeline-row{margin:0}
+/* 批次最新一行不留外边距，由批次统一留出。多带一层批次选择器是为了压过上面按类型
+   收紧的 6px，否则最新一条恰好是命令行时批次下方会比其他批次多出一段。 */
+.tool-call-batch .tool-call-batch-latest>.activity.timeline-row{margin:0}
 /* Chrome 131+ 把折叠 details 的全部子节点收进 ::details-content 并用
    content-visibility:hidden 隐藏：只覆写子元素的 display 已经不起作用，
    三行预览会整块看不见、还留下同样高的空白。这里把该伪元素显式放开。 */
