@@ -132,8 +132,9 @@ class PoolPanel {
       {type:'WEEK',count:resets.weekCards,expireAt:resets.weekExpireAt,label:'使用周卡',idle:'周额度还没有使用，暂时不用重置',window:quota.weekly},
     ];
     const held=kinds.filter(kind=>kind.count>0),expiries=held.map(kind=>kind.expireAt).filter(Boolean);
+    // 一张卡都没有时只有总张数，不列各类型的 0。
     this.quotaWindow(box,{label:t('重置卡'),value:String(resets.availableCount),inline:true,
-      note:[t('5 小时：')+resets.fiveHourCards,t('周卡：')+resets.weekCards,expiries.length?t('最早 {date} 到期').replace('{date}',day(Math.min(...expiries))):''].filter(Boolean).join(' · ')});
+      note:held.length?[t('5 小时')+' '+resets.fiveHourCards,t('周卡')+' '+resets.weekCards,expiries.length?t('最早 {date} 到期').replace('{date}',day(Math.min(...expiries))):''].filter(Boolean).join(' · '):''});
     const usable=held.filter(kind=>kind.window?.limit>0);
     const failed=kinds.map(kind=>this.resets.get(row.id+'/'+kind.type)?.error).filter(Boolean);
     if(!usable.length&&!failed.length)return;

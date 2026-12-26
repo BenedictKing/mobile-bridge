@@ -25,6 +25,10 @@ function poolFixture(){
     {id:'z2',label:'账号-41431765',active:false,status:'active',levelName:'Lite',quotaUpdatedAt:now,
       plan:{version:'V1',billingCycle:'annually',renewDate:'',expireDate:'2027-01-14'},
       quota:{levelName:'Lite',limits:[five(0)],weekly:null,resetCredits:{availableCount:1,fiveHourCards:1,weekCards:0,fiveHourExpireAt:null,weekExpireAt:null}}},
+    {id:'z3',label:'账号-70831766',active:false,status:'active',levelName:'Pro',quotaUpdatedAt:now,
+      plan:{version:'V2',billingCycle:'quarterly',renewDate:'2027-03-26',expireDate:''},
+      quota:{levelName:'Pro',limits:[five(0)],weekly:{name:'周额度',windowUnit:'week',used:0,limit:1000,resetAt:new Date(now+90*HOUR).toISOString()},
+        resetCredits:{availableCount:0,fiveHourCards:0,weekCards:0,fiveHourExpireAt:null,weekExpireAt:null}}},
   ]};
 }
 
@@ -50,16 +54,18 @@ function inlineLines(page){
     const [label,value,note]=line.children;
     return {text:line.textContent.replace(/\s+/g,' ').trim(),height:line.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(line).lineHeight),
       left:line.getBoundingClientRect().left,width:line.clientWidth,scroll:line.scrollWidth,
-      label:box(label),value:box(value),note:box(note)};
+      label:box(label),value:box(value),note:note?box(note):null};
   }));
 }
 
-// 每张卡片依次是套餐行、重置卡行；第二个账号读不到卡的到期日。
+// 每张卡片依次是套餐行、重置卡行；第二个账号读不到卡的到期日，第三个账号一张卡也没有。
 const EXPECTED={
-  zh:[/^套餐V2 Pro · 包季 · 2027-03-24 自动续费$/,/^重置卡1 · 5 小时：1 · 周卡：0 · 最早 \S+ 到期$/,
-    /^套餐V1 Lite · 包年 · 2027-01-14 到期$/,/^重置卡1 · 5 小时：1 · 周卡：0$/],
-  en:[/^PlanV2 Pro · Quarterly · Renews 2027-03-24$/,/^Usage resets1 · 5-hour: 1 · Weekly: 0 · First expires \S+$/,
-    /^PlanV1 Lite · Yearly · Ends 2027-01-14$/,/^Usage resets1 · 5-hour: 1 · Weekly: 0$/],
+  zh:[/^套餐V2 Pro · 包季 · 2027-03-24 自动续费$/,/^重置卡1 · 5 小时 1 · 周卡 0 · 最早 \S+ 到期$/,
+    /^套餐V1 Lite · 包年 · 2027-01-14 到期$/,/^重置卡1 · 5 小时 1 · 周卡 0$/,
+    /^套餐V2 Pro · 包季 · 2027-03-26 自动续费$/,/^重置卡0$/],
+  en:[/^PlanV2 Pro · Quarterly · Renews 2027-03-24$/,/^Usage resets1 · 5-hour 1 · Weekly 0 · First expires \S+$/,
+    /^PlanV1 Lite · Yearly · Ends 2027-01-14$/,/^Usage resets1 · 5-hour 1 · Weekly 0$/,
+    /^PlanV2 Pro · Quarterly · Renews 2027-03-26$/,/^Usage resets0$/],
 };
 // 英文的重置卡说明在手机宽度上刚好放不下：允许说明整段折到第二行，其余都必须只占一行。
 const mayWrap=(layout,language,text)=>layout==='compact'&&language==='en'&&/First expires/.test(text);
@@ -74,6 +80,8 @@ for(const layout of ['desktop','compact'])for(const language of ['zh','en'])test
       assert.ok(line.scroll<=line.width+1,`「${line.text}」溢出卡片：内容宽 ${line.scroll}，可用宽 ${line.width}`);
       assert.ok(line.label.left-line.left<1,`「${line.text}」的标题从行的最左边开始`);
       assert.ok(line.value.left-line.label.right<=10,`「${line.text}」的读数紧跟标题`);
+      // 没有卡的账号只有标题和读数，行内没有说明。
+      if(!line.note){assert.match(line.text,/(?:重置卡|Usage resets)0$/);return;}
       if(mayWrap(layout,language,line.text)&&line.note.top-line.label.top>1){
         assert.ok(line.note.left-line.left<1,`「${line.text}」的说明整段折到第二行行首`);
         assert.ok(line.height<=line.lineHeight*2.5,`「${line.text}」最多两行：高 ${line.height}，行高 ${line.lineHeight}`);

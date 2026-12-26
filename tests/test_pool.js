@@ -653,7 +653,7 @@ test('a held reset card can be used from the card after confirmation, standby ac
     assert.deepEqual(cardWindow.children.map(n=>n.className),['pool-window-title inline']);
     const [label,count,note]=cardWindow.children[0].children.map(n=>n.textContent);
     assert.deepEqual([label,count],['重置卡','1']);
-    assert.match(note,/^ · 5 小时：1 · 周卡：0 · 最早 .+ 到期$/);
+    assert.match(note,/^ · 5 小时 1 · 周卡 0 · 最早 .+ 到期$/);
     await buttons()[0].onclick();
     assert.equal(calls.length,0,'取消确认不发请求');
     assert.match(prompts[0],/账号-1766/);assert.match(prompts[0],/5 小时额度已用 100%/);assert.doesNotMatch(prompts[0],/周额度已用尽/);
@@ -700,9 +700,12 @@ test('an untouched window disables its card and a used-up week is pointed out',a
   await made.buttons()[1].onclick();
   assert.match(prompts[0],/周额度已用尽，恢复 5 小时额度后仍然无法使用/);
   assert.match(prompts[1],/5 小时额度会一起恢复/);
-  // V1 没有周额度窗口，周卡不提供按钮；没有卡时不显示按钮。
+  // V1 没有周额度窗口，周卡不提供按钮；没有卡时不显示按钮，重置卡一行也只有总张数，不列各类型的 0。
   assert.deepEqual(zcodeCards(zcodeAccount({}, {resetCredits:cards,weekly:null})).buttons().map(button=>button.textContent),['使用 5 小时卡']);
-  assert.equal(zcodeCards(zcodeAccount({}, {resetCredits:{availableCount:0,fiveHourCards:0,weekCards:0}})).buttons().length,0);
+  const empty=zcodeCards(zcodeAccount({}, {resetCredits:{availableCount:0,fiveHourCards:0,weekCards:0}}));
+  assert.equal(empty.buttons().length,0);
+  const emptyLine=find(empty.root,node=>node.className==='pool-window'&&find(node,n=>n.textContent==='重置卡').length)[0].children[0];
+  assert.deepEqual(emptyLine.children.map(n=>n.textContent),['重置卡','0']);
 });
 
 test('automatic card use has its own switch on the ZCode panel only',async()=>{
