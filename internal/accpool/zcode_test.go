@@ -301,6 +301,16 @@ func setupZcodeFixture(t *testing.T) (*Manager, string, []*Account) {
 		}
 	}
 	writeZcodeSlotFiles(t, home, &zcodeSlot{Credentials: accounts[0].Credentials, Config: accounts[0].Config})
+	// Monitor is asked on every read (the Start Plan and the Coding Plan are
+	// independent). A test that cares points it at its own stub; the rest must
+	// answer 401 locally instead of reaching the real host.
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(closed.Close)
+	restoreMonitor := zcodeMonitorURLs
+	zcodeMonitorURLs = []string{closed.URL + "/api/monitor/usage/quota/limit"}
+	t.Cleanup(func() { zcodeMonitorURLs = restoreMonitor })
 	// No desktop app or real credential validation in tests.
 	restore := zcodeDesktopRunning
 	zcodeDesktopRunning = func() bool { return false }
@@ -787,6 +797,8 @@ func TestZcodeImport(t *testing.T) {
 // --- quota API ----------------------------------------------------------------
 
 func TestZcodeQuotaBillingNormalize(t *testing.T) {
+	// A bucket's reset boundary is expires_at; period_end is only the fallback.
+	expires := time.Unix(1800000000, 0).UTC().Format(time.RFC3339)
 	balance := map[string]any{
 		"data": map[string]any{
 			"plans": []any{
@@ -794,8 +806,9 @@ func TestZcodeQuotaBillingNormalize(t *testing.T) {
 			},
 			"balances": []any{
 				map[string]any{"show_name": "GLM-4.6", "total_units": 1000000.0, "used_units": 950000.0,
-					"period_end": "2026-11-01T00:00:00Z"},
-				map[string]any{"show_name": "GLM-4.5-Air", "total_units": 2000000.0, "used_units": 10.0},
+					"period_end": "2026-11-01T00:00:00Z", "expires_at": 1800000000.0},
+				map[string]any{"show_name": "GLM-4.5-Air", "total_units": 2000000.0, "used_units": 10.0,
+					"period_end": "2026-11-02T00:00:00Z"},
 			},
 		},
 	}
@@ -806,9 +819,12 @@ func TestZcodeQuotaBillingNormalize(t *testing.T) {
 	if len(quota.Limits) != 2 {
 		t.Fatalf("limits: %+v", quota.Limits)
 	}
-	first := quota.Limits[0]
-	if first.Name != "GLM-4.6" || first.Used != 950000 || first.Limit != 1000000 || first.ResetAt != "2026-11-01T00:00:00Z" {
+	first, second := quota.Limits[0], quota.Limits[1]
+	if first.Name != "GLM-4.6" || first.Used != 950000 || first.Limit != 1000000 || first.ResetAt != expires {
 		t.Fatalf("first window: %+v", first)
+	}
+	if second.ResetAt != "2026-11-02T00:00:00Z" {
+		t.Fatalf("a bucket without expires_at falls back to period_end: %+v", second)
 	}
 	// The 95% window reads exhausted, the fresh one does not.
 	if got := ExhaustedWindows(quota, 0.95, defaultLongTermThreshold); len(got) != 1 || got[0].Name != "GLM-4.6" {
@@ -970,8 +986,10 @@ func TestZcodeQueryQuotaFlow(t *testing.T) {
 	if billingHits != 2 {
 		t.Fatalf("balance requests = %d, want one per token", billingHits)
 	}
-	if monitorHits != 0 {
-		t.Fatalf("monitor must not fire when billing works: %d", monitorHits)
+	// Monitor is asked once per token all the same; its empty answer leaves
+	// the billing result in place.
+	if monitorHits != 2 {
+		t.Fatalf("monitor requests = %d, want one per token however billing answered", monitorHits)
 	}
 }
 
@@ -1052,6 +1070,137 @@ func TestZcodeQueryQuotaMonitorSkipsEmptyResponses(t *testing.T) {
 	}
 	if len(quota.Limits) != 1 || quota.Limits[0].Used != 370 || monitorHits != 2 {
 		t.Fatalf("empty monitor response hid a usable token: quota=%+v hits=%d", quota, monitorHits)
+	}
+}
+
+// stubZcodeQuotaHosts points the balance and monitor endpoints at one stub.
+func stubZcodeQuotaHosts(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	restoreBalance, restoreMonitor := zcodeBillingBalanceURL, zcodeMonitorURLs
+	zcodeBillingBalanceURL = server.URL + "/api/v1/zcode-plan/billing/balance"
+	zcodeMonitorURLs = []string{server.URL + "/api/monitor/usage/quota/limit"}
+	t.Cleanup(func() { zcodeBillingBalanceURL, zcodeMonitorURLs = restoreBalance, restoreMonitor })
+}
+
+// A Start Plan answer never stands in for the subscription. Monitor is asked
+// all the same; its Coding Plan data owns the quota while the Start Plan
+// balance rides along as a side reading that gates nothing.
+func TestZcodeQueryQuotaCodingPlanOwnsStartPlan(t *testing.T) {
+	stubZcodeQuotaHosts(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/billing/balance"):
+			_, _ = w.Write([]byte(`{"code":0,"data":{"plans":[{"plan_id":"zcode-v3-start-plan","name":"ZCode V3 Start Plan","status":"active"}],"balances":[{"plan_id":"zcode-v3-start-plan","show_name":"GLM-5.4","total_units":100,"used_units":99,"expires_at":1798122000}]}}`))
+		case r.Header.Get("authorization") != "plan-key-123456789012345":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			_, _ = w.Write([]byte(`{"code":200,"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":12,"nextResetTime":1798122000000},{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":3},{"type":"TIME_LIMIT","usage":1000,"currentValue":40}]}}`))
+		}
+	})
+
+	quota, err := queryZcodeQuota(context.Background(), []string{"zcode-jwt-123456789012345", "plan-key-123456789012345"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quota.LevelName != "Pro" || len(quota.Limits) != 2 || quota.Weekly == nil {
+		t.Fatalf("coding plan quota: %+v", quota)
+	}
+	if quota.Limits[0].Name != zcodeTokenWindowName || quota.Limits[1].Name != "MCP 用量" || quota.Weekly.Name != "周额度" {
+		t.Fatalf("windows: %+v weekly=%+v", quota.Limits, quota.Weekly)
+	}
+	start := quota.StartPlan
+	if start == nil || start.LevelName != zcodeStartPlanLevel || len(start.Limits) != 1 {
+		t.Fatalf("start plan reading: %+v", start)
+	}
+	if bucket := start.Limits[0]; bucket.Name != "GLM-5.4" || bucket.Used != 99 || bucket.Limit != 100 {
+		t.Fatalf("start plan bucket: %+v", bucket)
+	}
+	if quota.monitorToken != "plan-key-123456789012345" || quota.monitorURL == "" {
+		t.Fatalf("the subscription query needs the host and token monitor accepted: %+v", quota)
+	}
+	if got := ExhaustedWindows(quota, 0.95, defaultLongTermThreshold); len(got) != 0 {
+		t.Fatalf("a spent Start Plan bucket must not exhaust the subscription: %+v", got)
+	}
+}
+
+// Without a Coding Plan the Start Plan is the account's plan exactly as
+// before, whether monitor answers empty or fails.
+func TestZcodeQueryQuotaStartPlanAlone(t *testing.T) {
+	const startPlan = `{"code":0,"data":{"plans":[{"plan_id":"zcode-v3-start-plan","status":"active"}],"balances":[{"show_name":"GLM-5.4","total_units":100,"used_units":6,"period_end":"2026-12-28T01:00:00Z"}]}}`
+	for _, test := range []struct {
+		name, monitor string
+		status        int
+	}{
+		{"empty monitor", `{"code":200,"data":{"level":"lite","limits":[]}}`, http.StatusOK},
+		{"failing monitor", `{"message":"expired"}`, http.StatusUnauthorized},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stubZcodeQuotaHosts(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/billing/balance") {
+					_, _ = w.Write([]byte(startPlan))
+					return
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.monitor))
+			})
+
+			quota, err := queryZcodeQuota(context.Background(), []string{"zcode-jwt-123456789012345"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if quota.LevelName != zcodeStartPlanLevel || len(quota.Limits) != 1 || quota.Limits[0].Name != "GLM-5.4" || quota.Limits[0].Used != 6 {
+				t.Fatalf("quota: %+v", quota)
+			}
+			if quota.StartPlan != nil || quota.monitorURL != "" {
+				t.Fatalf("a lone Start Plan is the quota itself, not a side reading: %+v", quota)
+			}
+		})
+	}
+}
+
+// The official client retires an active plan whose ends_at has passed: it
+// names no tier and its own buckets vanish, while a live instance of the
+// same product and a bucket no plan owns keep theirs.
+func TestZcodeQuotaBillingRetiresExpiredPlan(t *testing.T) {
+	const now = 1800000000.0
+	ended := map[string]any{"plan_id": "zcode-v3-start-plan", "user_plan_id": "old", "status": "active", "ends_at": now - 60}
+	live := map[string]any{"plan_id": "zcode-v3-start-plan", "user_plan_id": "new", "status": "active", "ends_at": now + 86400}
+	names := func(quota *Quota) string {
+		got := make([]string, len(quota.Limits))
+		for i, window := range quota.Limits {
+			got[i] = window.Name
+		}
+		return strings.Join(got, ",")
+	}
+	build := func(plans ...map[string]any) *Quota {
+		items := make([]any, len(plans))
+		for i, plan := range plans {
+			items[i] = plan
+		}
+		return normalizeZcodeQuota(map[string]any{"data": map[string]any{
+			"server_time": now,
+			"plans":       items,
+			"balances": []any{
+				map[string]any{"plan_id": "zcode-v3-start-plan", "user_plan_id": "old", "show_name": "GLM-5.2", "total_units": 100.0, "used_units": 100.0},
+				map[string]any{"plan_id": "zcode-v3-start-plan", "user_plan_id": "new", "show_name": "GLM-5.4", "total_units": 50.0, "used_units": 5.0},
+				map[string]any{"plan_id": "another-promo", "show_name": "GLM-5-Turbo", "total_units": 20.0, "used_units": 1.0},
+			},
+		}})
+	}
+	if quota := build(ended, live); quota.LevelName != zcodeStartPlanLevel || names(quota) != "GLM-5.4,GLM-5-Turbo" {
+		t.Fatalf("a live instance keeps its own buckets: %+v", quota)
+	}
+	// Without its plan listed, the second instance's bucket has no owner and
+	// stays; the retired plan's own bucket is the one that goes.
+	if quota := build(ended); quota.LevelName != "" || names(quota) != "GLM-5.4,GLM-5-Turbo" {
+		t.Fatalf("an ended plan names no tier and loses its own buckets: %+v", quota)
+	}
+	quota := build()
+	if quota.LevelName != "" || names(quota) != "GLM-5.2,GLM-5.4,GLM-5-Turbo" {
+		t.Fatalf("buckets no plan owns are kept: %+v", quota)
 	}
 }
 

@@ -22,6 +22,16 @@ type ZcodePlan struct {
 	NextCheckAt int64 `json:"nextCheckAt,omitempty"`
 }
 
+// ZcodeStartPlan is the Start Plan (ZCode's free 体验套餐) an account holds
+// next to its Coding Plan: the free trial is an entitlement of its own,
+// metered per model bucket by billing/balance. It never gates switching —
+// the subscription's windows do that — so the card lists it as a side
+// reading.
+type ZcodeStartPlan struct {
+	LevelName string         `json:"levelName,omitempty"`
+	Limits    []*WindowQuota `json:"limits"`
+}
+
 const (
 	zcodeSubscriptionPath    = "/api/biz/subscription/list"
 	zcodeSubscriptionEvery   = time.Hour
@@ -52,7 +62,7 @@ func zcodePlanVersion(quota *Quota) string {
 // query keeps the last known dates of the same plan.
 func (m *Manager) refreshZcodePlan(ctx context.Context, previous *ZcodePlan, previousLevel string, quota *Quota) *ZcodePlan {
 	if quota.monitorURL == "" {
-		return nil // Start Plan: metered by billing, no Coding Plan subscription
+		return nil // no Coding Plan answered: a Start Plan alone has no subscription
 	}
 	version, now := zcodePlanVersion(quota), m.now()
 	same := previous != nil && previous.Version == version && previousLevel == quota.LevelName

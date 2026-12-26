@@ -425,7 +425,11 @@ class PoolPanel {
     const windowName=w=>[t(w.name||''),/小时/.test(w.name||'')?'':this.windowLabel(w),w.auxiliary?t('辅助'):''].filter(Boolean).join(' · ');
     for(const w of quota.limits||[])usedWindow(w,windowName(w),w.auxiliary?{hint:t('辅助，不影响切换')}:{});
     if(quota.weekly&&quota.weekly.limit>0)usedWindow(quota.weekly,t('周额度'));
-    if(!quota.limits?.length&&!quota.weekly&&!quota.credits)box.append(this.node('p',t('暂未提供额度信息'),'account-muted'));
+    /* 账号同时持有订阅与 Start Plan（体验套餐）时，Start Plan 余额排在订阅窗口之后：
+       标题点名归属，不参与切换，所以不用警示色。 */
+    const startPlan=quota.startPlan,startLimits=startPlan?.limits||[];
+    for(const w of startLimits)usedWindow(w,[t(startPlan.levelName||'Start Plan'),windowName(w)].filter(Boolean).join(' · '),{hint:t('免费体验额度，不影响切换'),high:false});
+    if(!quota.limits?.length&&!quota.weekly&&!quota.credits&&!startLimits.length)box.append(this.node('p',t('暂未提供额度信息'),'account-muted'));
     card.append(box);
   }
   thresholdBox(values){

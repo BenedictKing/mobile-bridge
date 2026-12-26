@@ -314,6 +314,9 @@ type Quota struct {
 	ResetCredits *ZcodeResetStatus `json:"resetCredits,omitempty"`
 	LevelName    string            `json:"levelName,omitempty"`
 	Region       string            `json:"region,omitempty"`
+	// StartPlan is the zcode Start Plan (free 体验套餐) read next to a
+	// Coding Plan; set only when the subscription owns the quota above.
+	StartPlan *ZcodeStartPlan `json:"startPlan,omitempty"`
 
 	// The zcode monitor endpoint and token that answered this read; the
 	// subscription query goes to the same host. Never stored.

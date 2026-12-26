@@ -641,6 +641,22 @@ test('a ZCode card shows the plan generation, level and subscription date',()=>{
   assert.deepEqual(planLine(),['套餐','Start Plan']);
 });
 
+test('a ZCode card holding a Coding Plan and a Start Plan keeps the subscription first and lists the Start Plan balance apart',()=>{
+  const made=zcodeCards(zcodeAccount({},{startPlan:{levelName:'Start Plan',limits:[{name:'GLM-5.4',used:99,limit:100,resetAt:'2099-01-01T05:00:00Z'}]}}));
+  const texts=made.texts();
+  const planWindow=find(made.root,node=>node.className==='pool-window'&&find(node,n=>n.textContent==='套餐').length)[0];
+  assert.deepEqual(find(planWindow,n=>!!n.textContent).map(n=>n.textContent),['套餐','V2 Pro',' · 包月 · 2027-01-24 自动续费'],'套餐行仍是订阅');
+  // 订阅的窗口在前，Start Plan 余额在后，标题点名归属。
+  const at=label=>texts.indexOf(label);
+  assert.ok(at('Token 用量 · 5 小时')>=0&&at('MCP 用量 · 辅助')>=0&&at('周额度')>=0,'订阅窗口仍在');
+  assert.ok(at('Token 用量 · 5 小时')<at('MCP 用量 · 辅助')&&at('MCP 用量 · 辅助')<at('周额度')&&at('周额度')<at('Start Plan · GLM-5.4'),'Start Plan 余额排在订阅窗口之后');
+  const startWindow=find(made.root,node=>(node.className==='pool-window'||node.className==='pool-window high')&&find(node,n=>n.textContent==='Start Plan · GLM-5.4').length)[0];
+  // 体验额度不参与切换：已用 99% 也不用警示色，说明收在标题提示里。
+  assert.equal(startWindow.className,'pool-window');
+  assert.equal(find(startWindow,n=>n.textContent==='Start Plan · GLM-5.4')[0].title,'免费体验额度，不影响切换');
+  assert.equal(find(startWindow,n=>n.textContent==='已用 99%').length,1);
+});
+
 test('a held reset card can be used from the card after confirmation, standby accounts included',async()=>{
   const {panel,root,calls,buttons}=zcodeCards(zcodeAccount()),prompts=[],notices=[];
   let agree=false;

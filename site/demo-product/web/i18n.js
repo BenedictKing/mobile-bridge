@@ -1842,6 +1842,7 @@ const en={
   "前": " ago",
   "刚刚": "just now",
   "辅助，不影响切换": "auxiliary, does not gate switching",
+  "免费体验额度，不影响切换": "free trial allowance, does not gate switching",
   "辅助": "auxiliary",
   "账号与团队": "Accounts and teams",
   "切换 Codex 账号，管理 Kimi、ZCode 等账号池": "Switch Codex, manage Kimi, ZCode and other pools",

@@ -804,25 +804,36 @@ func fetchZcodeBilling(ctx context.Context, endpoint, token string) (map[string]
 	}
 }
 
-// queryZcodeQuota tries each candidate token against the balance endpoint;
-// when every candidate answered 401/403 it waits 1.5s and retries the first
-// token once (first-activation lag), then falls back to the BigModel monitor
-// endpoints. All-401 at the end means the account needs a fresh login.
+// queryZcodeQuota reads both entitlements an account may hold with every
+// candidate token: billing/balance meters the Start Plan (the free 体验套餐),
+// monitor meters the paid Coding Plan. Balance is tried per token and stops
+// at the first answer with windows; when every candidate answered 401/403 it
+// waits 1.5s and retries the first token once (first-activation lag). Monitor
+// is then asked regardless — the two are independent, so a Start Plan answer
+// never stands in for the subscription. The Coding Plan owns the result
+// whenever monitor has data for it, with the Start Plan balance along as a
+// side reading; otherwise the old order stands. All-401 at the end means the
+// account needs a fresh login.
 func queryZcodeQuota(ctx context.Context, tokens []string) (*Quota, error) {
 	if len(tokens) == 0 {
 		return nil, errors.New("该账号快照里未找到可用于查询额度的 token")
 	}
 	var lastErr error
-	var emptyBillingQuota *Quota
+	var startPlan, emptyBillingQuota *Quota
 	authFailures := 0
+	keepBilling := func(quota *Quota) {
+		if len(quota.Limits) > 0 && startPlan == nil {
+			startPlan = quota
+		} else if emptyBillingQuota == nil {
+			emptyBillingQuota = quota
+		}
+	}
 	for _, token := range tokens {
 		quota, err := fetchZcodeBillingQuota(ctx, token)
 		if err == nil {
-			if len(quota.Limits) > 0 {
-				return quota, nil
-			}
-			if emptyBillingQuota == nil {
-				emptyBillingQuota = quota
+			keepBilling(quota)
+			if startPlan != nil {
+				break
 			}
 			continue
 		}
@@ -834,17 +845,24 @@ func queryZcodeQuota(ctx context.Context, tokens []string) (*Quota, error) {
 	if authFailures == len(tokens) {
 		if sleepCtx(ctx, 1500*time.Millisecond) == nil {
 			if quota, err := fetchZcodeBillingQuota(ctx, tokens[0]); err == nil {
-				if len(quota.Limits) > 0 {
-					return quota, nil
-				}
-				emptyBillingQuota = quota
+				keepBilling(quota)
 			} else {
 				lastErr = err
 			}
 		}
 	}
 	if quota, err := queryZcodeMonitor(ctx, tokens); err == nil && quota != nil {
+		if len(quota.Limits) > 0 || quota.Weekly != nil {
+			quota.StartPlan = zcodeStartPlanReading(startPlan)
+			return quota, nil
+		}
+		if startPlan != nil {
+			return startPlan, nil
+		}
 		return quota, nil
+	}
+	if startPlan != nil {
+		return startPlan, nil
 	}
 	if emptyBillingQuota != nil {
 		return emptyBillingQuota, nil
@@ -853,6 +871,16 @@ func queryZcodeQuota(ctx context.Context, tokens []string) (*Quota, error) {
 		return nil, &authFailedError{message: "该账号 Token 已过期，请删除后重新登录"}
 	}
 	return nil, lastErr
+}
+
+// zcodeStartPlanReading is what a Start Plan adds to a quota the Coding Plan
+// owns: its label and buckets, kept apart from the windows that gate
+// switching. Nothing held yields nothing.
+func zcodeStartPlanReading(billing *Quota) *ZcodeStartPlan {
+	if billing == nil {
+		return nil
+	}
+	return &ZcodeStartPlan{LevelName: billing.LevelName, Limits: billing.Limits}
 }
 
 func fetchZcodeBillingQuota(ctx context.Context, token string) (*Quota, error) {
@@ -1068,15 +1096,72 @@ func quotaWindow(name string, used, limit float64, resetAt any) *WindowQuota {
 	}
 }
 
+// zcodeBillingPlans lists the plans of a billing/balance payload.
+func zcodeBillingPlans(balance map[string]any) []map[string]any {
+	items, _ := balance["plans"].([]any)
+	plans := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if plan, ok := item.(map[string]any); ok {
+			plans = append(plans, plan)
+		}
+	}
+	return plans
+}
+
+// zcodeBillingNow is the time a billing payload is read at: the server's own
+// clock when it sent one, else ours. Plans and buckets expire against it.
+func zcodeBillingNow(balance map[string]any) time.Time {
+	if seconds, ok := toFloat(balance["server_time"]); ok && seconds >= 0 {
+		return time.Unix(int64(seconds), 0)
+	}
+	return time.Now()
+}
+
+// zcodeBillingPlanActive reports a plan the server still counts: status
+// active and not past ends_at. The official client retires an active plan
+// whose end has passed before it reads anything else, so an ended trial never
+// passes for the account's plan.
+func zcodeBillingPlanActive(plan map[string]any, now time.Time) bool {
+	if !strings.EqualFold(stringValue(plan, "status"), "active") {
+		return false
+	}
+	end, ok := toFloat(plan["ends_at"])
+	return !(ok && end > 0 && end <= float64(now.Unix()))
+}
+
+// zcodeBalanceExpired reports a bucket every plan owning it has retired. A
+// bucket belongs to the plan sharing its user_plan_id, or else its plan_id;
+// one without an owner is kept — the same product may run another live
+// instance.
+func zcodeBalanceExpired(row map[string]any, plans []map[string]any, now time.Time) bool {
+	userPlanID := stringValue(row, "user_plan_id")
+	owners := 0
+	for _, plan := range plans {
+		planUser := stringValue(plan, "user_plan_id")
+		switch {
+		case userPlanID != "" && planUser != "":
+			if planUser != userPlanID {
+				continue
+			}
+		case stringValue(plan, "plan_id") != stringValue(row, "plan_id"):
+			continue
+		}
+		owners++
+		if zcodeBillingPlanActive(plan, now) {
+			return false
+		}
+	}
+	return owners > 0
+}
+
 // extractPlanTier replicates the ZCode client plan labeling: active plans
 // whose id/name contains max/pro/lite/start (Max first to avoid fuzzy hits).
 func extractPlanTier(balanceData map[string]any) string {
 	current := unwrapData(balanceData)
-	plans, _ := current["plans"].([]any)
+	plans, now := zcodeBillingPlans(current), zcodeBillingNow(current)
 	matchActive := func(keywords ...string) bool {
-		for _, item := range plans {
-			plan, _ := item.(map[string]any)
-			if plan == nil || !strings.EqualFold(stringValue(plan, "status"), "active") {
+		for _, plan := range plans {
+			if !zcodeBillingPlanActive(plan, now) {
 				continue
 			}
 			haystack := strings.ToLower(stringValue(plan, "plan_id") + " " + stringValue(plan, "name"))
@@ -1096,20 +1181,37 @@ func extractPlanTier(balanceData map[string]any) string {
 	case matchActive("lite"):
 		return "Lite"
 	case matchActive("start-plan", "start plan"):
-		return "Start Plan"
+		return zcodeStartPlanLevel
 	}
 	return ""
 }
 
 // normalizeZcodeQuota folds billing/balance into the pool's Quota shape:
-// every balance item becomes one window, with a synthetic total window when
-// only aggregate numbers exist. Plan metadata comes from the same response.
+// every live balance item becomes one window, with a synthetic total window
+// when only aggregate numbers exist. Plan metadata comes from the same
+// response. Buckets of a retired plan take no part in either.
 func normalizeZcodeQuota(balanceData map[string]any) *Quota {
 	quota := &Quota{Limits: []*WindowQuota{}}
 	balance := unwrapData(balanceData)
 
+	balances, _ := balance["balances"].([]any)
+	owners, now := zcodeBillingPlans(balance), zcodeBillingNow(balance)
+	live := []any{}
+	for _, item := range balances {
+		row, _ := item.(map[string]any)
+		if row == nil || zcodeBalanceExpired(row, owners, now) {
+			continue
+		}
+		live = append(live, row)
+	}
+	metered := make(map[string]any, len(balance))
+	for key, value := range balance {
+		metered[key] = value
+	}
+	metered["balances"] = live
+
 	pool := map[string]float64{}
-	flattenNumbers(map[string]any{"balance": balance}, "", pool)
+	flattenNumbers(map[string]any{"balance": metered}, "", pool)
 	total, okTotal := sumByLeafName(pool, "total_units")
 	if !okTotal {
 		total, okTotal = firstByLeafName(pool, "total", "totalQuota", "totalCredits", "quotaTotal", "amountTotal", "creditTotal")
@@ -1132,21 +1234,19 @@ func normalizeZcodeQuota(balanceData map[string]any) *Quota {
 		}
 	}
 
-	balances, _ := balance["balances"].([]any)
-	for _, item := range balances {
-		row, _ := item.(map[string]any)
-		if row == nil {
-			continue
-		}
+	for _, item := range live {
+		row := item.(map[string]any)
 		itemTotal, _ := toFloat(row["total_units"])
 		itemUsed, _ := toFloat(row["used_units"])
 		name := stringValue(row, "show_name", "name", "entitlement_id", "plan_id")
 		if name == "" {
 			name = "未知模型"
 		}
-		reset := row["period_end"]
+		// expires_at is the bucket's real reset boundary; period_end is only
+		// the fallback.
+		reset := row["expires_at"]
 		if reset == nil {
-			reset = row["expires_at"]
+			reset = row["period_end"]
 		}
 		quota.Limits = append(quota.Limits, quotaWindow(name, itemUsed, itemTotal, reset))
 	}
@@ -1180,6 +1280,10 @@ const (
 	zcodeTokenWindowName  = "Token 用量"
 	zcodeCreditWindowName = "积分用量"
 )
+
+// zcodeStartPlanLevel is the level a billing/balance plan is shown under. It
+// is the one level that never carries over from an earlier read.
+const zcodeStartPlanLevel = "Start Plan"
 
 // normalizeZcodeMonitor maps the BigModel monitor payload onto the same Quota
 // shape (normalizeMonitorQuota in quota.js).
@@ -1491,7 +1595,10 @@ func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account
 		_ = m.saveAccount("zcode", acc)
 		return acc, err
 	}
-	if quota.LevelName == "" {
+	// "Start Plan" is read from the billing answer alone, so it is never a
+	// level to fall back on: once the answer stops naming one — the trial
+	// ended, or the Coding Plan answered without a level — it has to go.
+	if quota.LevelName == "" && acc.LevelName != zcodeStartPlanLevel {
 		quota.LevelName = acc.LevelName
 	}
 	acc.Plan = m.refreshZcodePlan(ctx, acc.Plan, acc.LevelName, quota)
@@ -1505,6 +1612,8 @@ func (m *Manager) refreshZcodeQuota(ctx context.Context, acc *Account) (*Account
 	acc.QuotaError = ""
 	if quota.LevelName != "" {
 		acc.LevelName = quota.LevelName
+	} else if acc.LevelName == zcodeStartPlanLevel {
+		acc.LevelName = ""
 	}
 	if acc.Status == StatusReauthRequired {
 		acc.Status = StatusActive

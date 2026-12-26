@@ -1,3 +1,16 @@
+## ZCode 账号的套餐行显示订阅，体验套餐单列（2026-12-26）
+
+- 用户报告：当前 ZCode 账号（21451766）的卡片显示「套餐 Start Plan」和一个 GLM-5.4 窗口，实际订阅是 V2 Pro；ZCode 桌面端的模型选择器里当前选中的是「Start Plan 免费」。
+- 原因：`queryZcodeQuota` 先读体验套餐的额度接口 `billing/balance`，返回了窗口就提前返回，订阅所在的 monitor 与订阅接口没有被查询。体验套餐和 Coding Plan 是两份独立的权益（官方对它们分别取数），账号同时持有时，免费的体验套餐盖住了订阅：等级、Token 用量、周额度、续费日都不显示，主额度窗口变成体验套餐的 GLM-5.4，自动切换也看不到订阅额度用尽。
+- 依据：`refs/zcode`（provider 表 revision 53，与本机桌面端 4.2.1 一致）。Start Plan 在官方界面叫「体验套餐」，标注免费，是挂在登录身份上的独立权益；账号的套餐身份订阅优先（`packages/shared/src/plan-identity.ts`）；体验套餐的额度桶以 `expires_at` 为重置边界，`status` 仍为 active 但 `ends_at` 已过的套餐判为过期并丢弃其余额（`packages/services/src/model-provider/zaiStartPlanBilling.ts`）。
+- 改动：`internal/accpool/zcode.go` 的 `queryZcodeQuota` 两路都读，monitor 有数据时以 Coding Plan 为准，体验套餐余额挂到新增的 `quota.startPlan`（`zcode_plan.go`、`kimi.go`、`pool.go`）；`normalizeZcodeQuota` 按官方规则丢弃过期套餐的额度桶，桶的重置时间改取 `expires_at`；「Start Plan」等级不再沿用上次的读数。`web/pool.js` 在订阅窗口之后逐条显示「Start Plan · 模型名」，不用警示色。ACP 侧没有改：桥接的 zcode 会话走哪套额度由所选模型的 provider 决定。
+- 真实数据核对：用不入库的临时用例走网关自己的读取函数刷新 21451766（结果写临时目录，没有写生产数据）：等级 Pro、V2、包季、2027-03-24 续费；Token 用量·5 小时已用 2%，周额度已用 46%，MCP 用量 0%；`startPlan` 为 GLM-5.4 已用 40.9%（1 亿），12/28 09:00 重置。
+- Go 用例：`zcode_test.go` 新增双权益合并、体验套餐独有、过期套餐三条，`zcode_plan_test.go` 新增走完整刷新链路的两条；`setupZcodeFixture` 把 monitor 指到本地 401 桩，未单独打桩的用例不再可能访问真实域名。把合并条件临时改成恒假后，合并用例与刷新用例都失败（等级回到 Start Plan、订阅为空）。
+- 页面用例：`tests/test_pool.js` 新增双持有卡片一条；`tests/test_pool_plan_line.js` 给当前账号加上体验套餐，桌面与手机、中英文各一条，断言「Start Plan · GLM-5.4」排在周额度之后、标题不折行、已用 99% 不带警示色、提示文案正确。看了手机中文和桌面英文的截图。
+- HTTP 对拍 27 条，只有首页静态基线变化（`i18n.js` 换了缓存标签，`pool.js` 是懒加载资源，清单里的内容哈希变了），已重录。展示站镜像已重建。
+- 门禁：类型检查通过；前端全量用例 839 项（原 834 项加本次 5 项）全部通过——默认并发下 `tests/test_reasoning_preview.js` 挂起 13 分钟且没有超时，终止后限并发 3 重跑通过，本次没有改该文件；脚本测试、展示站校验通过；build、vet、`go test ./...` 通过；`-race` 46 个包通过，`internal/team` 的 `TestLeadActionsInvalidBlockCreatesRepairTask` 失败是既有问题：纯 HEAD（8f86042b）上同样失败，用例等到修复任务入队就读 `repair.SentText`，此时字段还是空串，空载约 3/40、高负载下必现；该包不依赖 accpool，与本次改动无关，没有修。
+- 需要重启网关加载。**没有**在线上网关、Safari 内核和真机上验证。
+
 ## 收起的工具行与命令行行距一致（2026-12-26）
 
 - 用户报告：展开工具批次时，前面的「Read」几行比后面的「执行命令」稀，DevTools 里两种行的下边距（橙色区域）高度不同。

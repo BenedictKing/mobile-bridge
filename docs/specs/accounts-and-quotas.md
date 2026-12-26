@@ -76,6 +76,8 @@ ZCode 重置卡的手动使用：
 ZCode 套餐与订阅：
 
 - 账号卡片显示套餐版本与等级，例如「V1 Lite」「V2 Pro」。等级取自 monitor 返回的 `level`；版本由额度窗口推断：积分计量为 V3，按 Token 计量且有周额度为 V2，按 Token 计量且只有 5 小时窗口为 V1。读不到等级时只显示能确定的部分，Start Plan 不标版本。
+- 套餐行只表示订阅，订阅优先：账号的套餐身份是有 Coding Plan 即 Coding Plan，没有才看 Start Plan。Start Plan（官方称「体验套餐」）是挂在登录身份上的独立免费权益，与付费 Coding Plan 并列，同一账号可以同时持有。
+- 账号同时持有 Coding Plan 与 Start Plan 时，套餐行、订阅窗口、重置卡与切换判断都只看 Coding Plan；Start Plan 的余额作为独立读数排在订阅窗口之后，每桶一行，标题为「Start Plan · 模型名」（例如「Start Plan · GLM-5.4」），带提示「免费体验额度，不影响切换」，不参与切换判断、重置卡与闲时申领。只持有 Start Plan 的账号保持原样：套餐行显示「Start Plan」，其余额窗口就是主额度窗口。
 - 套餐只占一行，从左到右连着排：「套餐」、版本与等级、计费周期、续费日或到期日，例如「套餐 V2 Pro · 包季 · 2027-03-24 自动续费」。计费周期或日期读不到时省去对应一段。窄屏放不下时日期说明整段折到下一行，套餐名不折行。
 - 订阅的续费日或到期日取自 `GET /api/biz/subscription/list`，与 monitor 同源、使用同一凭据。只认标识或名称包含 `coding`、`status` 为 `VALID` 且 `inCurrentPeriod` 为真的订阅；开启自动续费时显示续费日，否则显示到期日。时间按中国标准时间解析。
 - 订阅信息随额度刷新读取，成功后 1 小时内不重复查询，失败 10 分钟后再试并沿用上次结果；查询失败不影响额度显示。
@@ -146,7 +148,15 @@ ZCode 闲时申领重置卡：`GET /coding-plan/reset/status` 只读取已发放
 - 每日 2 张是经验值，官方并未公布，所以达到上限后仍然每小时询问一次，不做完全停止。
 - 没有得到服务端答复的申领（网络中断、超时）不计入节奏，5 分钟后照常复用原标识重试。
 
-ZCode Start Plan 的套餐与额度统一通过一次 `GET /api/v1/zcode-plan/billing/balance` 查询，请求携带真实客户端 `app_version`、`Bearer zcodejwttoken` 和 `X-Device-Mid`；已废弃的 `billing/current` 不得作为额度查询、登录校验或登录后就绪轮询的前置依赖。同一次响应的 `data.plans` 用于套餐识别，`data.balances` 用于生成额度窗口。HTTP 2xx 但业务 `code` 非 0 或 `success=false` 仍属查询失败，不得归一化为成功的空额度；balance 没有返回额度窗口时继续尝试 monitor，避免空 Start Plan 响应遮住付费 Coding Plan 数据。普通付费 Coding Plan 仍使用 `/api/monitor/usage/quota/limit`，以不带 `Bearer` 的完整 API Key 查询。
+ZCode Start Plan 的套餐与额度统一通过一次 `GET /api/v1/zcode-plan/billing/balance` 查询，请求携带真实客户端 `app_version`、`Bearer zcodejwttoken` 和 `X-Device-Mid`；已废弃的 `billing/current` 不得作为额度查询、登录校验或登录后就绪轮询的前置依赖。同一次响应的 `data.plans` 用于套餐识别，`data.balances` 用于生成额度窗口。HTTP 2xx 但业务 `code` 非 0 或 `success=false` 仍属查询失败，不得归一化为成功的空额度。
+
+Start Plan 与 Coding Plan 是两份独立的权益，每次刷新两路都查：无论 balance 是否返回额度窗口都继续查询 monitor。monitor 返回了额度窗口或周额度即认定账号持有 Coding Plan，此时以 monitor 为准（等级、窗口、订阅），balance 读到的 Start Plan 余额只作独立读数；monitor 没有可用数据时才以 balance 为准，顺序仍是空 monitor 响应在前、空 balance 响应在后。
+
+- Start Plan 的判定与官方一致：`status` 为 `active` 且 `plan_id` 或 `name` 含 `start-plan` / `start plan`（官方实际返回 `plan_id=zcode-v3-start-plan`）。
+- `status` 仍为 `active` 但 `ends_at` 已过的套餐视为已过期：不参与套餐识别，归属它的额度桶丢弃，不得把已过期的体验套餐当成账号的套餐。
+- 额度桶的重置时间取 `expires_at`（额度桶的真实重置边界），缺失时才用 `period_end`。
+
+普通付费 Coding Plan 仍使用 `/api/monitor/usage/quota/limit`，以不带 `Bearer` 的完整 API Key 查询。
 
 ZCode 计费额度查询必须读取本机 `v2/telemetry-state.json` 的 `deviceMid`，并通过 `X-Device-Mid` 请求头发送；设备标识只在本机读取，不进入账号快照或普通 API 响应。缺少该请求头导致的 `HTTP 400 / code 3001` 属于额度查询失败，不得标记为 Token 失效；BigModel 监控备用查询不发送此 ZCode 专用请求头。
 
@@ -217,6 +227,7 @@ BigModel Coding Plan 使用长期 `<id>.<secret>` API Key 或短期 project acce
 - [ ] 备用 ZCode 账号达到核销阈值且持有 5 小时卡时，后台刷新后自动使用一张，当前账号不变；距自然重置不足 30 分钟、读不到重置时间、周额度已用尽、没有卡、刷新失败或关闭自动用卡时不消耗卡。
 - [ ] 手动使用重置卡须确认；额度已恢复、没有卡或需要重新登录时不消耗卡；结果不明后重试沿用原请求标识，自动与手动同时发生时只消耗一张。
 - [ ] ZCode 账号卡片显示版本与等级（V1 Lite、V2 Pro、V3 等）以及续费日或到期日；订阅查询失败不影响额度显示。
+- [ ] ZCode 账号同时持有 Coding Plan 与 Start Plan 时，套餐行与额度窗口显示订阅的 Coding Plan，Start Plan 余额以「Start Plan · 模型名」单列且不参与切换；只持有 Start Plan 时显示「Start Plan」。`ends_at` 已过的体验套餐不计入套餐，桶的重置时间取 `expires_at`。
 - [ ] ZCode 桌面换登成另一个账号后，刷新旧账号不改动它的快照；快照已经属于他人时提示重新登录、不显示他人的用量与重置卡、不发请求，也不能切换过去；重新登录授权成他人时失败且原快照不变。
 - [ ] ZCode V2（Token）与 V3（积分）套餐都显示 5 小时窗口和周额度；周额度达到长期阈值时参与切换判断，且不核销 5 小时重置卡。
 - [ ] 申领结果按表退避；不同 ZCode 账号的申领至少间隔 1 分钟，被顺延的申领会补发。

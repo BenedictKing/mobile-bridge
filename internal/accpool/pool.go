@@ -954,6 +954,18 @@ func quotaView(q *Quota) *jsoncompat.Object {
 	}
 	row.Set("levelName", q.LevelName)
 	row.Set("region", q.Region)
+	if q.StartPlan != nil {
+		startPlan := jsoncompat.NewObject()
+		startPlan.Set("levelName", q.StartPlan.LevelName)
+		startLimits := &jsoncompat.Array{}
+		for _, w := range q.StartPlan.Limits {
+			startLimits.Items = append(startLimits.Items, windowView(w))
+		}
+		startPlan.Set("limits", startLimits)
+		row.Set("startPlan", startPlan)
+	} else {
+		row.Set("startPlan", nil)
+	}
 	if q.Credits != nil {
 		row.Set("credits", creditsView(q.Credits))
 	} else {

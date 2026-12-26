@@ -21,6 +21,7 @@ function poolFixture(){
     {id:'z1',label:'账号-21451766',active:true,status:'active',levelName:'Pro',quotaUpdatedAt:now,
       plan:{version:'V2',billingCycle:'quarterly',renewDate:'2027-03-24',expireDate:''},
       quota:{levelName:'Pro',limits:[five(230)],weekly:{name:'周额度',windowUnit:'week',used:320,limit:1000,resetAt:new Date(now+90*HOUR).toISOString()},
+        startPlan:{levelName:'Start Plan',limits:[{name:'GLM-5.4',used:990,limit:1000,resetAt:new Date(now+43*HOUR).toISOString()}]},
         resetCredits:{availableCount:1,fiveHourCards:1,weekCards:0,fiveHourExpireAt:now+400*HOUR,weekExpireAt:null}}},
     {id:'z2',label:'账号-41431765',active:false,status:'active',levelName:'Lite',quotaUpdatedAt:now,
       plan:{version:'V1',billingCycle:'annually',renewDate:'',expireDate:'2027-01-14'},
@@ -97,6 +98,36 @@ for(const layout of ['desktop','compact'])for(const language of ['zh','en'])test
       assert.ok(line.note.left-line.value.right<=10,`「${line.text}」的说明紧跟读数`);
       assert.ok(Math.abs(line.note.top-line.label.top)<1,`「${line.text}」的说明与标题在同一行`);
     });
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+// 当前账号同时持有订阅与 Start Plan（体验套餐）：Start Plan 余额排在订阅窗口之后，
+// 标题点名归属，手机宽度上也只占一行；不参与切换，所以已用 99% 也不用警示色。
+const START_PLAN={zh:{hint:'免费体验额度，不影响切换',weekly:'周额度'},en:{hint:'free trial allowance, does not gate switching',weekly:'Weekly'}};
+function meterRows(page){
+  return page.evaluate(()=>[...document.querySelectorAll('#pool-content-zcode .pool-card[data-account="z1"] .pool-quota > .pool-window')].filter(line=>!line.querySelector('.pool-window-title.inline')).map(line=>{
+    const title=line.querySelector('.pool-window-title'),label=title.querySelector('span');
+    return {label:label.textContent,hint:label.title,high:line.classList.contains('high'),height:title.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(title).lineHeight),
+      scroll:line.scrollWidth,width:line.clientWidth};
+  }));
+}
+for(const layout of ['desktop','compact'])for(const language of ['zh','en'])test(`${layout} / ${language}：Start Plan 余额排在订阅窗口之后，标题不折行`,{skip},async()=>{
+  const {page,context,errors}=await openZCodeCards(layout,language);
+  try{
+    const rows=await meterRows(page),want=START_PLAN[language];
+    assert.equal(rows.length,3);
+    assert.match(rows[0].label,/Token/);
+    assert.equal(rows[1].label,want.weekly);
+    assert.equal(rows[2].label,'Start Plan · GLM-5.4');
+    assert.equal(rows[2].hint,want.hint);
+    assert.equal(rows[2].high,false,'体验额度不参与切换，不用警示色');
+    assert.ok(rows[2].height<=rows[2].lineHeight*1.5,`「${rows[2].label}」应只有一行：高 ${rows[2].height}，行高 ${rows[2].lineHeight}`);
+    assert.ok(rows[2].scroll<=rows[2].width+1,`「${rows[2].label}」溢出卡片：内容宽 ${rows[2].scroll}，可用宽 ${rows[2].width}`);
+    if(process.env.POOL_SCREENSHOT){
+      await page.locator('#pool-content-zcode .pool-card[data-account="z1"] .pool-quota > .pool-window:last-child').scrollIntoViewIfNeeded();await settle(page);
+      await page.screenshot({path:`${process.env.POOL_SCREENSHOT}-startplan-${layout}-${language}.png`});
+    }
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
