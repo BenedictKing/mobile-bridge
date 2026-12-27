@@ -143,6 +143,9 @@ const toolRow=row=>row.role==='activity'&&(TOOL_ROW_KINDS.test(row.kind)||comman
 const steeredRow=row=>row.role==='activity'&&(row.kind==='steered'||row.title==='steered');
 const maintenanceRow=row=>row.role==='activity'&&(row.kind==='gatewayMigration'||row.kind==='gatewayCompaction');
 const reasoningRow=row=>row.role==='activity'&&(row.kind==='reasoning'||row.kind==='agentThought');
+const runningRow=row=>/^(running|inProgress)$/.test(row.status||'');
+// 流式记录刚建立、还没有正文：页面上看不到，不能当成前一批工具调用之后的新内容。
+const blankRow=row=>!row.truncated&&!row.attachments?.length&&(reasoningRow(row)||row.role==='assistant')&&!hasVisibleText(row.text);
 // 独立思考摘要都用 Markdown 加粗包裹时，片段边界会形成 `****`；只在思考的显示文本中补一个空格，保留原始行和其他消息不变。
 const reasoningDisplayText=text=>String(text||'').replace(/([^\s*])\*{4}(?=[^\s*])/g,'$1** **');
 const approvalReviewRow=row=>row.role==='activity'&&(row.kind==='automaticApprovalReview'||row.title==='automaticApprovalReview');
@@ -750,9 +753,10 @@ class ChatTimeline {
     this.sequence=frame.sequence;
     for(const file of frame.files||[])this.files.set(file.id,file);
     if(frame.meta){this.meta=frame.meta;this.renderMeta({...frame.meta,files:[...this.files.values()]});if(frame.meta.userIndex)this.userIndex=frame.meta.userIndex;}
-    let changed=false;
+    let changed=false,regroup=false;
     for(const delta of frame.rows||[]){
       const entry=this.rows.get(delta.key);
+      regroup=regroup||reasoningRow(entry.row)||blankRow(entry.row);
       entry.row.text+=delta.append;entry.row.version=delta.version;
       if(browserNoticeRow(entry.row))this.browserRows.add(delta.key);
       if(entry.sequence<frame.sequence)entry.sequence=frame.sequence;
@@ -771,8 +775,8 @@ class ChatTimeline {
       if(old)this.replaceRow(old.node,node);
       this.nodes.set(delta.key,{node,stamp});
     }
-    // 纯文本追加沿用工具节点所在的位置。空思考首次有正文时才会改变批次边界。
-    if((frame.rows||[]).some(delta=>reasoningRow(this.rows.get(delta.key).row))){
+    // 纯文本追加沿用工具节点所在的位置。空思考、空回复首次有正文时才会改变批次边界或让前一批收起。
+    if(regroup){
       const ordered=this.arrangeRows([...this.rows.values()].map(entry=>entry.row).sort((a,b)=>a.order-b.order));
       this.syncActivityBatches(ordered);
       this.ensureSubagentDetails(ordered);
@@ -1080,26 +1084,34 @@ class ChatTimeline {
       (this.batchForRow(last.key)?.node||anchor).after(card);
     }
   }
-  toolBatchLabel(rows){
-    const turnStatus=rows[rows.length-1]?.turnStatus;
+  // 回合状态只说明回合末尾那一批；后面已有新内容的批次早就跑完，不跟着回合显示「处理中」。
+  // 个别命令仍在运行（如 Codex 的后台终端）时除外。
+  toolBatchLabel({rows,tail}){
+    const turnStatus=!tail&&!rows.some(runningRow)?'completed':rows[rows.length-1]?.turnStatus;
     const status={inProgress:'处理中',completed:'已完成',failed:'运行失败',interrupted:'已中断'}[turnStatus]||'工具调用';
     return timelineText(status)+'（'+rows.length+' '+timelineText('次工具调用')+'）';
   }
   syncActivityBatches(ordered){
     const oldTools=this.toolBatchByRow;
     this.toolBatchByRow=new Map();
-    const toolBatches=new Set();
+    const toolBatches=new Set(),tails=new Map();
+    // 运行中的子 Agent 和工作流固定排在末尾，与主流程并行，不代表前一批已经结束。
+    for(const row of ordered)if(row.turnId&&!activeSubagentRow(row)&&!blankRow(row))tails.set(row.turnId,row.key);
     let toolRun=[];
     const flushTools=()=>{
       if(toolRun.length>=3){
         // 用任一重叠行找回原批次，向前补历史和向后追加都能保留展开状态。
         const existing=toolRun.map(row=>oldTools.get(row.key)).find(batch=>batch&&!toolBatches.has(batch));
         const batch=existing||this.createToolBatch(),latest=toolRun[toolRun.length-1];
-        const previousNodes=toolRun.slice(0,-1).map(row=>this.nodes.get(row.key).node);
+        batch.rows=toolRun;batch.tail=tails.get(latest.turnId)===latest.key;
+        // 只有正在执行的一批露出最新一条；跑完的整批收进标题，展开才看得到。
+        const live=batch.tail&&latest.turnStatus==='inProgress';
+        const previousNodes=(live?toolRun.slice(0,-1):toolRun).map(row=>this.nodes.get(row.key).node);
         if(batch.previous.children.length!==previousNodes.length||previousNodes.some((node,i)=>batch.previous.children[i]!==node))batch.previous.replaceChildren(...previousNodes);
-        const latestNode=this.nodes.get(latest.key).node;
-        if(batch.latest.firstChild!==latestNode)batch.latest.replaceChildren(latestNode);
-        batch.rows=toolRun;batch.toggle.textContent=this.toolBatchLabel(toolRun);batch.node.dataset.key=latest.key;batch.node.hidden=!this.showProcess;
+        const latestNode=live?this.nodes.get(latest.key).node:null;
+        if(batch.latest.firstChild!==latestNode)batch.latest.replaceChildren(...(latestNode?[latestNode]:[]));
+        batch.latest.hidden=!live;
+        batch.toggle.textContent=this.toolBatchLabel(batch);batch.node.dataset.key=latest.key;batch.node.hidden=!this.showProcess;
         for(const row of toolRun)this.toolBatchByRow.set(row.key,batch);
         toolBatches.add(batch);
       }
@@ -1145,7 +1157,7 @@ class ChatTimeline {
       toggle.setAttribute('aria-expanded',String(!previous.hidden));
     };
     node.append(toggle,previous,latest);
-    return {node,toggle,previous,latest,rows:[]};
+    return {node,toggle,previous,latest,rows:[],tail:false};
   }
   ensureSubagentDetails(rows){
     for(const row of rows){
@@ -1306,7 +1318,7 @@ class ChatTimeline {
       if(attachment)attachment.textContent=attachmentSummary(row);
     }
     const ordered=this.arrangeRows([...this.rows.values()].map(x=>x.row).sort((a,b)=>a.order-b.order));
-    for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch.rows);
+    for(const batch of this.toolBatches)batch.toggle.textContent=this.toolBatchLabel(batch);
     this.shellCards?.relabel();
     this.renderTurnSummaries(ordered);this.renderUserJump(ordered,this.following);
     this.newer.textContent=timelineText(this.pendingRequests?'有待确认请求 ↓':'有新内容 ↓');

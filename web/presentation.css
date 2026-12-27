@@ -249,9 +249,11 @@ main{background:var(--page);overflow:hidden}
 .tool-call-batch-previous,.tool-call-batch-latest{margin-left:8px;padding-left:0;border-left:0}
 .tool-call-batch-previous{padding-top:4px}
 .tool-call-batch .activity.timeline-row:has(summary:first-child){border-left:0;padding-left:0}
-/* 批次最新一行不留外边距，由批次统一留出。多带一层批次选择器是为了压过上面按类型
-   收紧的 6px，否则最新一条恰好是命令行时批次下方会比其他批次多出一段。 */
+/* 批次最后一行不留外边距，由批次统一留出。多带一层批次选择器是为了压过上面按类型
+   收紧的 6px，否则最后一条恰好是命令行时批次下方会比其他批次多出一段。跑完的批次没有
+   单独露出的最新一行，展开后最后一行在列表里，同样处理。 */
 .tool-call-batch .tool-call-batch-latest>.activity.timeline-row{margin:0}
+.tool-call-batch .tool-call-batch-previous:has(+[hidden])>.activity.timeline-row:last-child{margin-bottom:0}
 /* Chrome 131+ 把折叠 details 的全部子节点收进 ::details-content 并用
    content-visibility:hidden 隐藏：只覆写子元素的 display 已经不起作用，
    三行预览会整块看不见、还留下同样高的空白。这里把该伪元素显式放开。 */

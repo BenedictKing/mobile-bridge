@@ -1,7 +1,7 @@
 'use strict';
 // 收起的过程记录下边距（docs/specs/chat-and-timeline.md 第 1 节第 2、11 条）的浏览器测试：
 // 工具、命令和文件变更收起后都只有一行标题，相邻或在同一批次里时行距是同一个值；
-// 批次最新一行不留外边距。间距由外边距叠出来，假 DOM 测不出来，判定用真实引擎里的位置。
+// 批次最后一行不留外边距，跑完的批次收起时只占标题一行。间距由外边距叠出来，假 DOM 测不出来，判定用真实引擎里的位置。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {browserPath,launch,openApp,settle}=require('./helpers/nav-browser');
@@ -81,6 +81,40 @@ for(const layout of ['desktop','compact']){
       assert.equal(info.loneRead,'6px');
       // 对照：思考摘要后面接的是消息时保持常规间距。
       assert.equal(info.thoughtBeforeMessage,REGULAR+'px');
+    }finally{await context.close();}
+  });
+}
+
+// 同一回合里前一批已经跑完、后一批还在执行：前一批只剩标题一行，后一批才露出最新命令。
+const command=(key,order)=>({key,role:'activity',kind:'commandExecution',status:'completed',exitCode:0,text:'go test ./...',turnId:'t1',turnStatus:'inProgress',order,version:'1'});
+const running=[
+  {key:'u1',role:'user',text:'查一下来源',turnId:'t1',turnStatus:'inProgress',order:0,version:'1'},
+  command('done-1',1),command('done-2',2),command('done-3',3),
+  {key:'a1',role:'assistant',text:'差额已经对上。',turnId:'t1',turnStatus:'inProgress',order:4,version:'1'},
+  command('live-1',5),command('live-2',6),command('live-3',7),
+];
+
+for(const layout of ['desktop','compact']){
+  test(`${layout} · 跑完的批次收成一行，只有正在执行的批次露出最新命令`,{skip},async()=>{
+    const {page,context,errors}=await openApp(browser,{layout,hash:'#chat-web~local',gateway:createGateway({rows:running})});
+    try{
+      await page.locator(row('live-3')).waitFor();
+      await page.evaluate(()=>document.fonts.ready);
+      await settle(page);
+      const read=()=>page.evaluate(()=>[...document.querySelectorAll('.tool-call-batch')].map(batch=>{
+        const box=batch.getBoundingClientRect(),toggle=batch.querySelector('.tool-call-batch-toggle').getBoundingClientRect(),rows=[...batch.querySelectorAll('.activity')].filter(el=>el.getBoundingClientRect().height);
+        return {title:batch.querySelector('.tool-call-batch-toggle').textContent,extra:Math.round(box.height-toggle.height),shown:rows.map(el=>el.dataset.key),
+          tail:rows.length?Math.round(box.bottom-rows.at(-1).getBoundingClientRect().bottom):0};
+      }));
+      const [done,live]=await read();
+      assert.deepEqual([done.title,done.shown,done.extra],['已完成（3 次工具调用）',[],0]);
+      assert.deepEqual([live.title,live.shown],['处理中（3 次工具调用）',['live-3']]);
+      await page.locator('.tool-call-batch-toggle').first().click();
+      await settle(page);
+      const [opened]=await read();
+      assert.deepEqual(opened.shown,['done-1','done-2','done-3'],'展开后按原顺序列出全部调用');
+      assert.equal(opened.tail,0,'最后一行不留外边距，由批次统一留出');
+      assert.deepEqual(errors,[],'页面脚本报错');
     }finally{await context.close();}
   });
 }

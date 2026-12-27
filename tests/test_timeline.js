@@ -903,14 +903,59 @@ test('consecutive tool calls collapse into a live batch with the latest call vis
   assert.equal(ids.messages.children[0],batch);
   assert.equal(batchState.toggle.textContent,'已完成（4 次工具调用）');
   assert.equal(batchState.toggle.attributes['aria-expanded'],'true','live updates preserve the expanded batch');
-  assert.equal(batchState.previous.children.length,3);
-  assert.equal(batchState.latest.children[0].dataset.key,'tool-4');
+  assert.deepEqual(batchState.previous.children.map(node=>node.dataset.key),['tool-1','tool-2','tool-3','tool-4'],'a finished batch keeps every call behind its title');
+  assert.equal(batchState.latest.children.length,0);
+  assert.equal(batchState.latest.hidden,true);
   timeline.applyDelta({epoch:'e',sequence:3,rows:[{key:'tool-4',prevVersion:'v1',version:'v2',append:' delta'}]});
-  assert.equal(batchState.latest.children[0].children[1].textContent,'content 4 delta');
+  assert.equal(batchState.previous.children[3].children[1].textContent,'content 4 delta');
   timeline.setVisibility({showReasoning:true,showProcess:false});
   assert.equal(batchState.node.hidden,true,'process visibility hides the whole batch');
   timeline.setVisibility({showReasoning:true,showProcess:true});
   assert.equal(batchState.node.hidden,false,'restoring process visibility reveals the batch');
+  timeline.dispose();
+});
+
+const batchTool=(index,extra={})=>({key:'tool-'+index,version:'v1',role:'activity',kind:'commandExecution',title:'执行命令',text:'content '+index,
+  status:'completed',exitCode:0,turnId:'turn-1',turnStatus:'inProgress',order:index,...extra});
+const batchReply=(order,extra={})=>({key:'reply-'+order,version:'v1',role:'assistant',text:'阶段说明',turnId:'turn-1',turnStatus:'inProgress',order,...extra});
+const batchView=timeline=>[...timeline.toolBatches].map(batch=>[batch.toggle.textContent,batch.previous.children.map(node=>node.dataset.key).join(),batch.latest.children.map(node=>node.dataset.key).join(),batch.latest.hidden]);
+
+test('only the batch at the end of a running turn shows progress and its latest call',()=>{
+  const{timeline}=setup();timeline.fillRecent=()=>{};
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[1,2,3].map(index=>batchTool(index))},true);
+  assert.deepEqual(batchView(timeline),[['处理中（3 次工具调用）','tool-1,tool-2','tool-3',false]]);
+  // 下一段说明刚建立、还没有正文：页面上看不到变化，这一批照旧。
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[batchReply(4,{text:''})]});
+  assert.deepEqual(batchView(timeline),[['处理中（3 次工具调用）','tool-1,tool-2','tool-3',false]]);
+  // 正文以增量到达，前一批随即收成一行。
+  timeline.applyDelta({epoch:'e',sequence:3,rows:[{key:'reply-4',prevVersion:'v1',version:'v2',append:'再查两件事'}]});
+  assert.deepEqual(batchView(timeline),[['已完成（3 次工具调用）','tool-1,tool-2,tool-3','',true]]);
+  timeline.apply({epoch:'e',sequence:4,meta:{},rows:[5,6,7].map(index=>batchTool(index,index===7?{status:'inProgress',exitCode:undefined}:{}))});
+  assert.deepEqual(batchView(timeline),[
+    ['已完成（3 次工具调用）','tool-1,tool-2,tool-3','',true],
+    ['处理中（3 次工具调用）','tool-5,tool-6','tool-7',false],
+  ]);
+  // 回合被中断：只有末尾那一批没跑完，前面的仍是已完成。
+  timeline.apply({epoch:'e',sequence:5,meta:{},rows:[1,2,3,5,6,7].map(index=>batchTool(index,{version:'v3',turnStatus:'interrupted'}))});
+  timeline.relabel();
+  assert.deepEqual(batchView(timeline),[
+    ['已完成（3 次工具调用）','tool-1,tool-2,tool-3','',true],
+    ['已中断（3 次工具调用）','tool-5,tool-6,tool-7','',true],
+  ]);
+  timeline.dispose();
+});
+
+test('parallel work does not mislabel a batch',()=>{
+  const{timeline}=setup();timeline.fillRecent=()=>{};
+  // 运行中的子 Agent 固定排在末尾，主流程的这一批仍是最近的一批。
+  const child={key:'child',version:'v1',role:'activity',kind:'subagent',title:'子 Agent · 复审',subagentId:'child',status:'inProgress',text:'',turnId:'turn-1',turnStatus:'inProgress',order:9};
+  timeline.apply({epoch:'e',sequence:1,meta:{},rows:[...[1,2,3].map(index=>batchTool(index)),child]},true);
+  assert.deepEqual(batchView(timeline),[['处理中（3 次工具调用）','tool-1,tool-2','tool-3',false]]);
+  // 后台终端还在跑就不能写成已完成，但它不是最近的一批，不露出命令。
+  timeline.apply({epoch:'e',sequence:2,meta:{},rows:[batchTool(2,{version:'v2',status:'inProgress',exitCode:undefined}),batchReply(4)]});
+  assert.deepEqual(batchView(timeline),[['处理中（3 次工具调用）','tool-1,tool-2,tool-3','',true]]);
+  timeline.apply({epoch:'e',sequence:3,meta:{},rows:[batchTool(2,{version:'v3'})]});
+  assert.deepEqual(batchView(timeline),[['已完成（3 次工具调用）','tool-1,tool-2,tool-3','',true]]);
   timeline.dispose();
 });
 
@@ -1157,7 +1202,7 @@ test('tool-call batches do not cross turns or include calls separated by a messa
   timeline.dispose();
 });
 
-test('history pagination extends a tool-call batch without dropping its latest row',()=>{
+test('history pagination extends a finished tool-call batch without dropping rows',()=>{
   const{timeline,ids}=setup();timeline.fillRecent=()=>{};
   const tool=index=>({key:'tool-'+index,role:'activity',kind:'toolCall',title:'Read: '+index,text:'content '+index,
     turnId:'turn-1',turnStatus:'completed',order:index});
@@ -1171,7 +1216,8 @@ test('history pagination extends a tool-call batch without dropping its latest r
   const batch=timeline.toolBatches.values().next().value;
   assert.equal(batch.toggle.textContent,'已完成（5 次工具调用）');
   assert.deepEqual(batch.rows.map(row=>row.key),['tool-1','tool-2','tool-3','tool-4','tool-5']);
-  assert.equal(batch.latest.children[0].dataset.key,'tool-5');
+  assert.deepEqual(batch.previous.children.map(node=>node.dataset.key),['tool-1','tool-2','tool-3','tool-4','tool-5']);
+  assert.equal(batch.latest.hidden,true);
   timeline.dispose();
 });
 
@@ -1183,7 +1229,7 @@ test('Codex history groups commands and file edits across empty reasoning until 
   timeline.apply({epoch:'e',sequence:1,meta:{},rows},true);
   const visible=()=>ids.messages.children.filter(node=>!node.hidden);
   assert.equal(visible().length,1);
-  assert.equal(visible()[0].children[2].firstChild.dataset.kind,'fileChange');
+  assert.deepEqual(visible()[0].children[1].children.map(node=>node.dataset.kind),['commandExecution','storedToolEvent','fileChange']);
   timeline.applyDelta({epoch:'e',sequence:2,rows:[{key:'1',prevVersion:'v1',version:'v2',append:'有新思路'}]});
   assert.deepEqual(visible().map(node=>node.dataset.key),['0','1','2','3']);
   timeline.dispose();
