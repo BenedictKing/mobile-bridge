@@ -3,6 +3,55 @@
   const markdown = window.markdownit({html:false, linkify:true, breaks:true});
   // Math delimiters must be consumed before Markdown removes backslash escapes.
   markdown.use(texmath, {engine:window.katex, delimiters:['brackets','dollars']});
+  // CommonMark treats punctuation immediately before a closing `**` followed by
+  // CJK text as a non-closing delimiter (for example `**验证通过：**后端`).
+  // Keep the source and all code spans untouched, but accept that natural CJK
+  // sentence form as strong emphasis in the rendered message.
+  const isCjkWord = code => code >= 0x3400 && code <= 0x4dbf ||
+    code >= 0x4e00 && code <= 0x9fff || code >= 0xf900 && code <= 0xfaff ||
+    code >= 0x20000 && code <= 0x323af || code >= 0x3040 && code <= 0x30ff ||
+    code >= 0xac00 && code <= 0xd7af;
+  const cjkStrong = (state, silent) => {
+    const source = state.src, start = state.pos;
+    if (source.slice(start, start + 2) !== '**' || source[start + 2] === '*' ||
+        start > 0 && source[start - 1] === '*') return false;
+    let codeRun = 0, close = -1;
+    for (let index = start + 2; index < state.posMax - 1; index++) {
+      const char = source[index];
+      if (char === '\\') { index++; continue; }
+      if (char === '`') {
+        let run = 1;
+        while (source[index + run] === '`') run++;
+        if (!codeRun) codeRun = run;
+        else if (codeRun === run) codeRun = 0;
+        index += run - 1;
+        continue;
+      }
+      if (!codeRun && char === '*' && source[index + 1] === '*') {
+        close = index;
+        break;
+      }
+    }
+    if (close < 0 || source[close - 1] === '*' || source[close + 2] === '*') return false;
+    const content = source.slice(start + 2, close), chars = [...content];
+    if (!chars.length || /[\r\n]/.test(content) ||
+        markdown.utils.isWhiteSpace(chars[0].codePointAt(0)) ||
+        markdown.utils.isWhiteSpace(chars.at(-1).codePointAt(0)) ||
+        !markdown.utils.isPunctChar(chars.at(-1))) return false;
+    const after = source.codePointAt(close + 2);
+    if (!isCjkWord(after)) return false;
+    state.pos = close + 2;
+    if (silent) return true;
+    state.push('strong_open', 'strong', 1).markup = '**';
+    const inner = state.md.parseInline(content, state.env);
+    if (inner[0]?.children) {
+      state.tokens.push(...inner[0].children);
+      state.tokens_meta.push(...inner[0].children.map(() => null));
+    }
+    state.push('strong_close', 'strong', -1).markup = '**';
+    return true;
+  };
+  markdown.inline.ruler.before('emphasis', 'cjk_strong', cjkStrong);
   const tags = new Set(['p','h1','h2','h3','h4','h5','h6','ul','ol','li','strong','em','s','blockquote','hr','br','table','thead','tbody','tr','th','td']);
   // 代码块（围栏/缩进，含引用与列表内）所占的 0 基行号：动作信封落在其中视为协议示例。
   const codeLines = source => {

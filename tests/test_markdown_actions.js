@@ -88,6 +88,25 @@ test('messages without envelopes render as before',()=>{
   assert.match(text(node),/<team-actions> 字样/);
 });
 
+test('CJK punctuation can close strong emphasis without a separating space',()=>{
+  const source='**验证通过：**后端，**接口正常。**继续';
+  const node=render(source);
+  assert.deepEqual(tagged(node,'strong').map(text),['验证通过：','接口正常。']);
+  assert.equal(text(node),'验证通过：后端，接口正常。继续');
+
+  const linked=render('[**验证通过：**后端](https://example.com)');
+  assert.deepEqual(tagged(linked,'strong').map(text),['验证通过：']);
+  assert.equal(text(linked),'验证通过：后端');
+
+  const literal=render('`**验证通过：**后端`\n\n```text\n**验证通过：**后端\n```');
+  assert.equal(tagged(literal,'strong').length,0);
+  assert.match(text(literal),/\*\*验证通过：\*\*后端/);
+
+  const escaped=render('\\**验证通过：**后端');
+  assert.equal(tagged(escaped,'strong').length,0);
+  assert.equal(text(escaped),'**验证通过：**后端');
+});
+
 // 预览卡上「展开/收起」与「下载」是两个互不包含的点击区：标题行不带链接，点了只切换
 // 预览；「下载」带 download 属性，和其他文件一样下载，而不是在新标签打开页面。
 function assertPreviewCard(card,url,name){
