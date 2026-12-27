@@ -52,6 +52,23 @@
     return true;
   };
   markdown.inline.ruler.before('emphasis', 'cjk_strong', cjkStrong);
+  // 表格的一行只能写在同一行里，单元格内换行只有 <br> 这一种写法。只认单元格：正文里的
+  // <br> 多半是在谈论标签或贴 HTML 源码，转成换行会丢字。放在 linkify 和 text_join 之前，
+  // 这时 \< 与 &lt; 还是独立的 text_special，不会被误认成标签；行内代码是 code_inline。
+  // 只换成换行 token，其余 HTML 仍不解析。Go 侧预览见 team.MarkdownPlainText。
+  markdown.core.ruler.after('inline', 'table_line_break', state => {
+    state.tokens.forEach((token, index) => {
+      if (token.type !== 'inline' || !/^t[hd]_open$/.test(state.tokens[index - 1]?.type)) return;
+      token.children = token.children.flatMap(child => {
+        if (child.type !== 'text' || !/<br/i.test(child.content)) return [child];
+        return child.content.split(/<br\s*\/?>/i).flatMap((content, part) => {
+          const text = new state.Token('text', '', 0);
+          text.content = content;
+          return part ? [new state.Token('hardbreak', 'br', 0), text] : [text];
+        });
+      });
+    });
+  });
   const tags = new Set(['p','h1','h2','h3','h4','h5','h6','ul','ol','li','strong','em','s','blockquote','hr','br','table','thead','tbody','tr','th','td']);
   // 代码块（围栏/缩进，含引用与列表内）所占的 0 基行号：动作信封落在其中视为协议示例。
   const codeLines = source => {

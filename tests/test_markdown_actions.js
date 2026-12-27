@@ -35,6 +35,35 @@ const CLICKS=[];
 const envelope='<team-actions>\n{"actions":[{"type":"delegate","member":"m1","task":"go"}]}\n</team-actions>';
 const memoryBlock='<oai-mem-citation>\n<citation_entries>\nMEMORY.md:3881-3881|note=[定位网页精炼本地回放及已有验证入口]\n</citation_entries>\n<rollout_ids>\n01a1dfad-fbbc-70b1-ae07-90c23ec83ee2\n</rollout_ids>\n</oai-mem-citation>';
 
+test('table cells break lines at <br>; code, escapes and text outside tables stay literal',()=>{
+  const row=cells=>'| 组 | 配置 |\n|---|---|\n| '+cells.join(' | ')+' |';
+  const cellsOf=source=>tagged(render(source),'td');
+  const lines=cell=>{
+    const out=[''];
+    (function walk(node){if(node.tag==='br'){out.push('');return;}out[out.length-1]+=node.textContent;node.children.forEach(walk);})(cell);
+    return out;
+  };
+  const [group,config]=cellsOf(row(['甲<br/>乙<BR />丙','① Loop关<br>**② 粗<br>体**<br>`--spec` 2']));
+  assert.deepEqual(lines(group),['甲','乙','丙']);
+  assert.deepEqual(lines(config),['① Loop关','② 粗','体','--spec 2']);
+  assert.equal(tagged(tagged(config,'strong')[0],'br').length,1);
+  // 表头同样换行；网址后面紧跟 <br> 时标签不会并进链接。
+  assert.deepEqual(lines(tagged(render('| 数<br>量 |\n|---|\n| 1 |'),'th')[0]),['数','量']);
+  const [linked]=cellsOf('| 地址 |\n|---|\n| https://example.com/a<br>说明 |');
+  assert.equal(tagged(linked,'a')[0].href,'https://example.com/a');
+  assert.deepEqual(lines(linked),['https://example.com/a','说明']);
+  // 行内代码、转义和实体写法是在展示标签本身。
+  const [code,escaped]=cellsOf(row(['`<br>`','\\<br> 与 &lt;br&gt;']));
+  assert.deepEqual([lines(code),lines(escaped)],[['<br>'],['<br> 与 <br>']]);
+  // 其他标签不解析；表格以外的 <br> 是正文文字。
+  assert.deepEqual(lines(cellsOf(row(['<b>粗</b>','<img src=x>']))[0]),['<b>粗</b>']);
+  const outside=render('修段首 <br> 造成的空行标题');
+  assert.equal(tagged(outside,'br').length,0);
+  assert.equal(text(outside),'修段首 <br> 造成的空行标题');
+  // 复制得到的仍是 Markdown 原文。
+  assert.equal(window.markdownCopyText(row(['甲<br>乙','丙'])),row(['甲<br>乙','丙']));
+});
+
 test('memory citations are a collapsed, read-only supplement, never copied as reply text',()=>{
   const source='正文\n\n'+memoryBlock;
   const node=render(source),[card]=find(node,'memory-citations');
