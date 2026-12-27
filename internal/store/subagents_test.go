@@ -94,3 +94,21 @@ func TestCompletedSubagentDoesNotFlattenIntoActivity(t *testing.T) {
 		t.Fatalf("cached children=%+v", again)
 	}
 }
+
+func TestClosedSubagentAndTurnsCarryTimes(t *testing.T) {
+	store := codexSubagentFixture(t)
+	children := store.Subagents().Children("parent-1")
+	if len(children) != 1 || children[0].SettledAtMs != 8000 {
+		t.Fatalf("children=%+v", children)
+	}
+	raw := []byte(`{"timestamp":"2026-12-27T01:57:46.775Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
+{"timestamp":"broken","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2"}}
+`)
+	turns := History("t", jsoncompat.NewObject(), raw, nil).MustGet("turns").(*jsoncompat.Array).Items
+	if got := turns[0].(*jsoncompat.Object).MustGet("turnStartedAtMs"); got != jsoncompat.Num(1798336666775) {
+		t.Fatalf("turn start=%v", got)
+	}
+	if _, exists := turns[1].(*jsoncompat.Object).Get("turnStartedAtMs"); exists {
+		t.Fatal("an unreadable timestamp produced a start time")
+	}
+}

@@ -2,6 +2,7 @@ package acpview
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
@@ -25,6 +26,9 @@ type NativeSnapshot struct {
 	// Background lists work that runs beside the turns and has no outcome
 	// yet. The agent's process owns it: closing the process cuts it off.
 	Background []BackgroundWork
+	// Questions lists what the agent's own client is asking the person right
+	// now (see NewDesktopQuestion). Only that client can take the answer.
+	Questions []*jsoncompat.Object
 }
 
 // BackgroundWork is one piece of unfinished background work.
@@ -33,6 +37,108 @@ type BackgroundWork struct {
 	// Until is when the work can no longer be running, even if nothing reports
 	// its end. Zero means it showed a recent sign of life.
 	Until time.Time
+}
+
+// RowTimeKey holds a message's own time (epoch ms). It places rows that arrive
+// from another source, such as finished sub-agents, inside the conversation;
+// the timeline projection does not copy it to clients.
+const RowTimeKey = "at"
+
+// MethodDesktopQuestion marks a request card that shows a question asked by
+// the agent's own client. It is display-only: the gateway holds no channel to
+// that client, so the card carries no request the agent would accept a reply to.
+const MethodDesktopQuestion = "desktop/question"
+
+// NewDesktopQuestion builds the display-only card for an AskUserQuestion input,
+// or nil when the input holds no readable question.
+func NewDesktopQuestion(id string, input any) *jsoncompat.Object {
+	root := obj(input)
+	if root == nil {
+		return nil
+	}
+	list := arr(root.MustGet("questions"))
+	if list == nil {
+		return nil
+	}
+	text := func(from *jsoncompat.Object, key string) string {
+		value, _ := from.MustGet(key).(string)
+		return strings.TrimSpace(value)
+	}
+	questions := &jsoncompat.Array{}
+	for _, value := range list.Items {
+		source := obj(value)
+		if source == nil {
+			continue
+		}
+		title, header := text(source, "question"), text(source, "header")
+		if title == "" {
+			title, header = header, ""
+		}
+		if title == "" {
+			continue
+		}
+		options := &jsoncompat.Array{}
+		if choices := arr(source.MustGet("options")); choices != nil {
+			for _, value := range choices.Items {
+				choice := obj(value)
+				if choice == nil || text(choice, "label") == "" {
+					continue
+				}
+				option := jsoncompat.NewObject()
+				option.Set("label", text(choice, "label"))
+				option.Set("description", text(choice, "description"))
+				options.Items = append(options.Items, option)
+			}
+		}
+		question := jsoncompat.NewObject()
+		question.Set("header", header)
+		question.Set("question", title)
+		question.Set("multiSelect", source.MustGet("multiSelect") == true)
+		question.Set("options", options)
+		questions.Items = append(questions.Items, question)
+	}
+	if len(questions.Items) == 0 {
+		return nil
+	}
+	params := jsoncompat.NewObject()
+	params.Set("question", true)
+	params.Set("questions", questions)
+	card := jsoncompat.NewObject()
+	card.Set("id", id)
+	card.Set("method", MethodDesktopQuestion)
+	card.Set("supported", false)
+	card.Set("params", params)
+	return card
+}
+
+// SyncQuestions makes the desktop question cards match a store read, leaving
+// the agent's own requests alone. It reports whether any card changed.
+func (v *View) SyncQuestions(snapshot *NativeSnapshot) bool {
+	if v == nil || snapshot == nil {
+		return false
+	}
+	kept, shown := []*jsoncompat.Object{}, []*jsoncompat.Object{}
+	for _, request := range v.Requests {
+		if request.MustGet("method") == MethodDesktopQuestion {
+			shown = append(shown, request)
+		} else {
+			kept = append(kept, request)
+		}
+	}
+	same := len(shown) == len(snapshot.Questions)
+	for index := 0; same && index < len(shown); index++ {
+		same = valueEqual(shown[index], snapshot.Questions[index])
+	}
+	if same {
+		return false
+	}
+	for _, question := range snapshot.Questions {
+		if cloned, _ := jsoncompat.Clone(question).(*jsoncompat.Object); cloned != nil {
+			kept = append(kept, cloned)
+		}
+	}
+	v.Requests = kept
+	return true
 }
 
 // nativeUsageSource tags a gauge value read from the agent's transcript so a

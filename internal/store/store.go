@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 	"github.com/BenedictKing/mobile-bridge/internal/model"
@@ -194,6 +195,12 @@ func History(threadID string, meta *jsoncompat.Object, raw []byte, turnLimit *in
 			clear(searches)
 			current = jsoncompat.NewObject()
 			current.Set("turnId", payload.MustGet("turn_id"))
+			// Live app-server turns carry the same field.
+			if stamp, _ := record.MustGet("timestamp").(string); stamp != "" {
+				if startedAt, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+					current.Set("turnStartedAtMs", jsoncompat.Num64(startedAt.UnixMilli()))
+				}
+			}
 			current.Set("status", "inProgress")
 			items = &jsoncompat.Array{}
 			current.Set("items", items)

@@ -70,9 +70,15 @@ func (a *SubagentStore) Children(parentID string) []subagents.Child {
 			}
 			threadSource, _ := row.MustGet("thread_source").(string)
 			spawnStatus, _ := row.MustGet("spawn_status").(string)
+			// The spawn edge has no finish time; the child's last activity is
+			// the closest record of it.
+			var settledAt int64
+			if subagents.Settled(spawnStatus) {
+				settledAt = threadUpdatedMs(row)
+			}
 			children = append(children, subagents.Child{
 				ID: id, Name: name, AgentRole: threadSource, SpawnStatus: spawnStatus,
-				UpdatedAtMs: threadUpdatedMs(row),
+				UpdatedAtMs: threadUpdatedMs(row), SettledAtMs: settledAt,
 			})
 		}
 		if len(children) > 32 {

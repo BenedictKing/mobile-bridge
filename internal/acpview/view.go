@@ -32,6 +32,9 @@ type View struct {
 	Usage      any
 	Now        func() float64
 	ModeOption string
+	// TimeRows stamps live rows with RowTimeKey, for agents whose finished
+	// sub-agents are placed by time.
+	TimeRows bool
 
 	ordinal       int
 	toolIndex     map[string]*jsoncompat.Object
@@ -229,6 +232,7 @@ func (v *View) BeginTurn(text string, attachments ...*jsoncompat.Object) *jsonco
 	}
 	list.Items = append(list.Items, message)
 	v.Status = "active"
+	v.stampRows()
 	return turn
 }
 
@@ -257,6 +261,7 @@ func (v *View) SteerUser(text string, attachments ...*jsoncompat.Object) bool {
 	}
 	message.Set("steered", true)
 	messages(turn).Items = append(messages(turn).Items, message)
+	v.stampRows()
 	return true
 }
 
@@ -271,6 +276,25 @@ func (v *View) OnUpdate(update *jsoncompat.Object) {
 	}
 	kind, _ := update.MustGet("sessionUpdate").(string)
 	v.apply(kind, update)
+	v.stampRows()
+}
+
+// stampRows gives the newest rows of a live turn their arrival time. A turn
+// replayed by session/load has no start time and its rows are not new, so they
+// stay untimed instead of all claiming the moment of the replay.
+func (v *View) stampRows() {
+	turn := v.currentTurn()
+	if !v.TimeRows || turn == nil || turn.MustGet("startedAt") == nil {
+		return
+	}
+	items := messages(turn).Items
+	for index := len(items) - 1; index >= 0; index-- {
+		message := obj(items[index])
+		if message == nil || message.MustGet(RowTimeKey) != nil {
+			return
+		}
+		message.Set(RowTimeKey, jsoncompat.Num64(int64(v.Now()*1000)))
+	}
 }
 
 // childUpdate 报告一条更新是否来自子 Agent（带非空 parentToolUseId）。

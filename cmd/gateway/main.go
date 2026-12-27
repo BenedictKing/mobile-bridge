@@ -1014,6 +1014,7 @@ func runGateway(args []string) {
 	if manager := server.ACPAgents["zcode"]; manager != nil && !scriptedMode {
 		if source, err := zcode.OpenSource(acpagents.ZcodeDBPath(os.Getenv, home)); err == nil {
 			source.SetMediaDir(filepath.Join(dataDir, "agent-media"))
+			source.SetProcessAlive(lifecycle.ProcessAlive)
 			manager.Native = source.Load
 			manager.NativeReset = source.Reset
 			manager.NativeTranscript = source.Load

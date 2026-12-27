@@ -33,6 +33,11 @@ import (
 // write before the view calls it interrupted (desktop app quit/crashed).
 const staleTurnAfter = 15 * time.Minute
 
+// questionWaitLimit bounds how long an unanswered question keeps its turn
+// running. Nothing is written while ZCode waits for the person, so a live
+// process is the evidence; the limit covers a process id the system reused.
+const questionWaitLimit = 24 * time.Hour
+
 // Source is a read-only handle on one ZCode session database. It is safe for
 // concurrent Load calls; max one connection is enough for the sub-ms polls.
 type Source struct {
@@ -41,6 +46,8 @@ type Source struct {
 	mu         sync.Mutex
 	signatures map[string]string
 	pending    map[string]bool
+	asking     map[string]bool // the last snapshot ended at an open question
+	alive      func(pid int) bool
 	now        func() time.Time
 	staleAfter time.Duration
 	// artifactDir is <zcode-home>/cli/artifacts; mediaDir receives decoded
@@ -64,7 +71,7 @@ func OpenSource(path string) (*Source, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	return &Source{db: db, signatures: map[string]string{}, pending: map[string]bool{},
+	return &Source{db: db, signatures: map[string]string{}, pending: map[string]bool{}, asking: map[string]bool{},
 		now: time.Now, staleAfter: staleTurnAfter,
 		artifactDir: filepath.Join(filepath.Dir(filepath.Dir(path)), "artifacts")}, nil
 }
@@ -80,6 +87,17 @@ func (s *Source) SetMediaDir(dir string) {
 	s.mu.Unlock()
 }
 
+// SetProcessAlive supplies the liveness check for the processes ZCode records
+// as having a session open. Without it an open question ages like any turn.
+func (s *Source) SetProcessAlive(alive func(pid int) bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.alive = alive
+	s.mu.Unlock()
+}
+
 // Reset forgets the cached change signature for sessionID so the next Load
 // rebuilds even when the store has not moved — a freshly attached handle
 // needs the current conversation, not just changes since the last handle.
@@ -90,6 +108,7 @@ func (s *Source) Reset(sessionID string) {
 	s.mu.Lock()
 	delete(s.signatures, sessionID)
 	delete(s.pending, sessionID)
+	delete(s.asking, sessionID)
 	s.mu.Unlock()
 }
 
@@ -173,7 +192,7 @@ func (s *Source) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 		if !s.pending[sessionID] {
 			return nil, nil
 		}
-		if s.now().Sub(time.UnixMilli(updated)) < s.staleAfter {
+		if !s.lapsed(sessionID, updated, s.asking[sessionID]) {
 			return nil, nil
 		}
 		stale = true
@@ -182,9 +201,53 @@ func (s *Source) Load(sessionID string) (*acpview.NativeSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The chat may be opened long after its client went away.
+	if !stale && len(snapshot.Questions) > 0 && s.lapsed(sessionID, updated, true) {
+		if snapshot, err = s.snapshot(sessionID, true); err != nil {
+			return nil, err
+		}
+	}
 	s.signatures[sessionID] = signature
 	s.pending[sessionID] = snapshot.LastTurnInProgress()
+	s.asking[sessionID] = len(snapshot.Questions) > 0
 	return snapshot, nil
+}
+
+// lapsed reports whether an unfinished turn no longer counts as running. A
+// silent store normally means the client went away; while ZCode waits for an
+// answer silence is expected, so the process that has the session open decides.
+func (s *Source) lapsed(sessionID string, updated int64, asking bool) bool {
+	silent := s.now().Sub(time.UnixMilli(updated))
+	if asking {
+		if alive, known := s.ownerAlive(sessionID); known {
+			return !alive || silent >= questionWaitLimit
+		}
+	}
+	return silent >= s.staleAfter
+}
+
+// ownerAlive checks the processes ZCode registered for the session. known is
+// false when it registered none, or the store predates that table.
+func (s *Source) ownerAlive(sessionID string) (alive, known bool) {
+	if s.alive == nil {
+		return false, false
+	}
+	rows, err := s.db.Query(`SELECT process_id FROM session_runtime_presence WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return false, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int
+		if rows.Scan(&pid) != nil {
+			return false, false
+		}
+		known = true
+		if s.alive(pid) {
+			return true, true
+		}
+	}
+	return false, known && rows.Err() == nil
 }
 
 // signature covers every column a rendered turn depends on: message ordering
@@ -223,6 +286,7 @@ type storedPart struct {
 	id        string
 	messageID string
 	sequence  int64
+	created   int64
 	data      *jsoncompat.Object
 }
 
@@ -315,7 +379,7 @@ func (s *Source) messages(sessionID string) ([]storedMessage, error) {
 }
 
 func (s *Source) parts(sessionID string) (map[string][]storedPart, error) {
-	rows, err := s.db.Query(`SELECT id, message_id, sequence, data FROM part
+	rows, err := s.db.Query(`SELECT id, message_id, sequence, time_created, data FROM part
 		WHERE session_id = ? ORDER BY message_id, sequence`, sessionID)
 	if err != nil {
 		return nil, err
@@ -325,7 +389,7 @@ func (s *Source) parts(sessionID string) (map[string][]storedPart, error) {
 	for rows.Next() {
 		var part storedPart
 		var raw []byte
-		if err := rows.Scan(&part.id, &part.messageID, &part.sequence, &raw); err != nil {
+		if err := rows.Scan(&part.id, &part.messageID, &part.sequence, &part.created, &raw); err != nil {
 			return nil, err
 		}
 		value, err := jsoncompat.Unmarshal(raw)
@@ -389,6 +453,7 @@ type nativeTurn struct {
 	lastDone   int64 // completion time of the last visible message
 	lastRole   string
 	lastFinish string // finish reason of the last assistant message
+	questions  []*jsoncompat.Object
 }
 
 func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage,
@@ -411,7 +476,7 @@ func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage
 		}
 		if role == "user" {
 			if text := userText(parts[message.id]); text != "" {
-				turn.messages.Items = append(turn.messages.Items, userRow(message.id, text, s.userAttachments(sessionID, parts[message.id])))
+				turn.messages.Items = append(turn.messages.Items, timed(userRow(message.id, text, s.userAttachments(sessionID, parts[message.id])), message.created))
 			}
 			turn.lastDone = 0
 			turn.lastRole = "user"
@@ -422,7 +487,10 @@ func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage
 		turn.lastRole = "assistant"
 		for _, part := range parts[message.id] {
 			if row := partRow(part); row != nil {
-				turn.messages.Items = append(turn.messages.Items, row)
+				turn.messages.Items = append(turn.messages.Items, timed(row, part.created))
+			}
+			if card := openQuestion(part); card != nil {
+				turn.questions = append(turn.questions, card)
 			}
 		}
 	}
@@ -435,6 +503,9 @@ func (s *Source) buildSnapshot(sessionID, title string, messages []storedMessage
 	}
 	if stale && snapshot.LastTurnInProgress() {
 		snapshot.Turns[len(snapshot.Turns)-1].Set("status", "interrupted")
+	}
+	if snapshot.LastTurnInProgress() {
+		snapshot.Questions = turns[len(turns)-1].questions
 	}
 	if len(snapshot.Turns) > 0 {
 		if plan := planRow(todos); plan != nil {
@@ -787,6 +858,30 @@ func partRow(part storedPart) *jsoncompat.Object {
 		return toolRow(part.id, data)
 	}
 	return nil
+}
+
+// timed records when ZCode stored the row.
+func timed(row *jsoncompat.Object, created int64) *jsoncompat.Object {
+	if created > 0 {
+		row.Set(acpview.RowTimeKey, jsoncompat.Num64(created))
+	}
+	return row
+}
+
+// openQuestion is the card for a question ZCode is still showing. Unlike
+// Claude, ZCode stores the call before the person answers it.
+func openQuestion(part storedPart) *jsoncompat.Object {
+	if kind, _ := part.data.MustGet("type").(string); kind != "tool" {
+		return nil
+	}
+	if tool, _ := part.data.MustGet("tool").(string); tool != "AskUserQuestion" {
+		return nil
+	}
+	state, _ := part.data.MustGet("state").(*jsoncompat.Object)
+	if state == nil || toolState(state) != "inProgress" {
+		return nil
+	}
+	return acpview.NewDesktopQuestion("zcode-"+part.id, state.MustGet("input"))
 }
 
 func toolRow(id string, data *jsoncompat.Object) *jsoncompat.Object {

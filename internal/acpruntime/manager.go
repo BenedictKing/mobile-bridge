@@ -931,6 +931,7 @@ func (m *Manager) liveAliasLocked(key string) *Session {
 func (m *Manager) newView(id string, title, cwd any) *acpview.View {
 	view := acpview.NewView(id, title, cwd, m.now)
 	view.UsePlanStore(m.Plans, m.Kind)
+	view.TimeRows = m.Subagents != nil
 	return view
 }
 
@@ -1439,6 +1440,8 @@ func (s *Session) promptTurn(expectedTurn string, expectedGeneration *uint64, te
 	promptDone := make(chan struct{})
 	s.promptDone = promptDone
 	s.retrying = nil
+	// The agent now works for this gateway: no other client is asking.
+	s.View.SyncQuestions(&acpview.NativeSnapshot{})
 	turn := s.View.BeginTurn(text, attachments...)
 	s.signalLocked()
 	slice := s.activitySlice
@@ -3073,6 +3076,7 @@ func (m *Manager) newNativeSession(id, cwd string, snapshot *acpview.NativeSnaps
 		session.Title = snapshot.Title
 	}
 	session.View.ApplyNative(snapshot)
+	session.View.SyncQuestions(snapshot)
 	m.seedUsage(session)
 	session.applyNativeUsage(snapshot)
 	m.startPoller(session)
@@ -3184,6 +3188,11 @@ func (s *Session) syncNativeLocked(requireFresh bool) error {
 		return nil
 	}
 	snapshot = s.nativeDeferred
+	// A prompt the gateway runs asks through ACP; only here can the store hold
+	// a question some other client is showing.
+	if s.View.SyncQuestions(snapshot) {
+		changed = true
+	}
 	wasActive := s.View.Status == "active"
 	taskAhead := s.kimiTaskAhead(snapshot)
 	if title := strings.TrimSpace(snapshot.Title); title != "" && s.View.Title != title {

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BenedictKing/mobile-bridge/internal/acpview"
 	"github.com/BenedictKing/mobile-bridge/internal/jsoncompat"
 )
 
@@ -40,11 +41,13 @@ const (
 
 // Child is one roster row; Transcript rides along for history lookups.
 type Child struct {
-	ID               string
-	Name             string
-	AgentRole        string
-	SpawnStatus      string
-	UpdatedAtMs      int64
+	ID          string
+	Name        string
+	AgentRole   string
+	SpawnStatus string
+	UpdatedAtMs int64
+	// SettledAtMs is when the child finished, 0 when unknown or still running.
+	SettledAtMs      int64
 	FirstUserMessage string
 	Transcript       string
 	OutputFile       string
@@ -65,6 +68,7 @@ type Row struct {
 	SubagentPrompt string
 	StopReason     string
 	Status         string
+	SettledAtMs    int64
 }
 
 // Activity is the injection payload: flattened rows plus the roster revision
@@ -442,6 +446,14 @@ func (s *ZcodeStore) Children(parentID string) []Child {
 			if info, err := os.Stat(metaPath); err == nil && info.ModTime().UnixMilli() > updated {
 				updated = info.ModTime().UnixMilli()
 			}
+			// The metadata file may be rewritten later, so its mtime says
+			// nothing about when the child finished.
+			var settledAt int64
+			if Settled(status) {
+				if settledAt = isoMs(meta.MustGet("completedAt")); settledAt == 0 {
+					settledAt = isoMs(meta.MustGet("updatedAt"))
+				}
+			}
 			prompt, _ := meta.MustGet("prompt").(string)
 			childDir := filepath.Dir(metaPath)
 			transcript := safeRegularFile(childDir, filepath.Join(childDir, "transcript.jsonl"))
@@ -450,7 +462,7 @@ func (s *ZcodeStore) Children(parentID string) []Child {
 			outputFile := safeRegularFile(childDir, outputPath)
 			taskOutputFile := safeRegularFile(childDir, taskOutputPath)
 			rows = append(rows, Child{ID: childID, Name: name, AgentRole: role, SpawnStatus: status,
-				UpdatedAtMs: updated, FirstUserMessage: truncate(prompt, 4000), Transcript: transcript,
+				UpdatedAtMs: updated, SettledAtMs: settledAt, FirstUserMessage: truncate(prompt, 4000), Transcript: transcript,
 				OutputFile: outputFile, TaskOutputFile: taskOutputFile,
 				ShowCompleted:  transcript != "" || outputFile != "" || taskOutputFile != "",
 				CacheSignature: cacheSignature})
@@ -982,7 +994,7 @@ func Flatten(store Store, parentID string) Activity {
 		activity.Rows = append(activity.Rows, Row{
 			ID: "subagent:" + child.ID, Kind: "subagent", Role: "activity",
 			Title: title, Text: rowText, SubagentID: child.ID, SubagentType: subagentType,
-			SubagentPrompt: child.FirstUserMessage, Status: status,
+			SubagentPrompt: child.FirstUserMessage, Status: status, SettledAtMs: child.SettledAtMs,
 		})
 	}
 	return activity
@@ -995,8 +1007,96 @@ func max64(a, b int64) int64 {
 	return b
 }
 
+// Settled reports whether a spawn status means the child has finished. The
+// stores name their own running states; anything else is an outcome.
+func Settled(status string) bool {
+	switch status {
+	case "", "open", "running", "inProgress", "in_progress", "pending", "queued":
+		return false
+	}
+	return true
+}
+
+// millis reads an epoch-ms number; anything else, including the zero a source
+// without a clock writes, is unknown (0).
+func millis(value any) int64 {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0
+	}
+	parsed, err := number.Float64()
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return int64(parsed)
+}
+
+// place is a position in a view: before message index of turn.
+type place struct{ turn, index int }
+
+// settledPlace finds where the conversation stood when a child finished: after
+// the last message that is not newer. A turn whose messages carry no time
+// counts as a whole by its start. ok is false when nothing in the view has a
+// time to compare with; a child older than everything lands at the front.
+func settledPlace(turns []any, settledAt int64) (found place, ok bool) {
+	front := false
+	for turnIndex, turnValue := range turns {
+		turn, _ := turnValue.(*jsoncompat.Object)
+		if turn == nil {
+			continue
+		}
+		messages, _ := turn.MustGet("messages").(*jsoncompat.Array)
+		if messages == nil {
+			continue
+		}
+		if !front {
+			found, front = place{turnIndex, 0}, true
+		}
+		timed := false
+		for index, messageValue := range messages.Items {
+			message, _ := messageValue.(*jsoncompat.Object)
+			if message == nil {
+				continue
+			}
+			if at := millis(message.MustGet(acpview.RowTimeKey)); at > 0 {
+				timed, ok = true, true
+				if at <= settledAt {
+					found = place{turnIndex, index + 1}
+				}
+			}
+		}
+		if timed {
+			continue
+		}
+		if startedAt := millis(turn.MustGet("startedAt")); startedAt > 0 {
+			ok = true
+			if startedAt <= settledAt {
+				found = place{turnIndex, len(messages.Items)}
+			}
+		}
+	}
+	return found, ok
+}
+
+func rowMessage(row Row) *jsoncompat.Object {
+	message := jsoncompat.NewObject()
+	message.Set("id", row.ID)
+	message.Set("kind", row.Kind)
+	message.Set("role", row.Role)
+	message.Set("title", row.Title)
+	message.Set("text", row.Text)
+	message.Set("subagentId", row.SubagentID)
+	message.Set("subagentType", row.SubagentType)
+	message.Set("subagentPrompt", row.SubagentPrompt)
+	message.Set("stopReason", row.StopReason)
+	message.Set("status", row.Status)
+	return message
+}
+
 // Inject ports _add_subagents: the revision lands unconditionally (0 without
-// children), the flattened rows join the last turn's messages, deduped by id.
+// children) and the flattened rows are deduped by id. A finished child joins
+// the conversation where it finished, so later messages follow it; one that
+// still runs, or whose finish cannot be placed, stays at the end.
 func Inject(view *jsoncompat.Object, activity Activity) *jsoncompat.Object {
 	view.Set("subagentRevision", jsoncompat.Num(int(activity.Revision)))
 	if len(activity.Rows) == 0 {
@@ -1037,22 +1137,48 @@ func Inject(view *jsoncompat.Object, activity Activity) *jsoncompat.Object {
 			}
 		}
 	}
+	settled, tail := []Row{}, []Row{}
 	for _, row := range activity.Rows {
-		if known[row.ID] {
-			continue
+		switch {
+		case known[row.ID]:
+		case row.SettledAtMs > 0:
+			settled = append(settled, row)
+		default:
+			tail = append(tail, row)
 		}
-		message := jsoncompat.NewObject()
-		message.Set("id", row.ID)
-		message.Set("kind", row.Kind)
-		message.Set("role", row.Role)
-		message.Set("title", row.Title)
-		message.Set("text", row.Text)
-		message.Set("subagentId", row.SubagentID)
-		message.Set("subagentType", row.SubagentType)
-		message.Set("subagentPrompt", row.SubagentPrompt)
-		message.Set("stopReason", row.StopReason)
-		message.Set("status", row.Status)
-		messages.Items = append(messages.Items, message)
+	}
+	sort.SliceStable(settled, func(i, j int) bool { return settled[i].SettledAtMs < settled[j].SettledAtMs })
+	placed := map[place][]any{}
+	for _, row := range settled {
+		// Every place refers to the turns as they were before any insertion.
+		at, ok := settledPlace(turns.Items, row.SettledAtMs)
+		if !ok {
+			at = place{len(turns.Items) - 1, len(messages.Items)}
+		}
+		placed[at] = append(placed[at], rowMessage(row))
+	}
+	if len(placed) > 0 {
+		for turnIndex, turnValue := range turns.Items {
+			turn, _ := turnValue.(*jsoncompat.Object)
+			if turn == nil {
+				continue
+			}
+			list, _ := turn.MustGet("messages").(*jsoncompat.Array)
+			if list == nil {
+				continue
+			}
+			items := make([]any, 0, len(list.Items)+len(settled))
+			for index := 0; index <= len(list.Items); index++ {
+				items = append(items, placed[place{turnIndex, index}]...)
+				if index < len(list.Items) {
+					items = append(items, list.Items[index])
+				}
+			}
+			list.Items = items
+		}
+	}
+	for _, row := range tail {
+		messages.Items = append(messages.Items, rowMessage(row))
 	}
 	return view
 }
