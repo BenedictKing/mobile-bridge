@@ -33,7 +33,7 @@ import (
 // write before the view calls it interrupted (desktop app quit/crashed).
 const staleTurnAfter = 15 * time.Minute
 
-// questionWaitLimit bounds how long an unanswered question keeps its turn
+// questionWaitLimit bounds how long an open question or plan keeps its turn
 // running. Nothing is written while ZCode waits for the person, so a live
 // process is the evidence; the limit covers a process id the system reused.
 const questionWaitLimit = 24 * time.Hour
@@ -46,7 +46,7 @@ type Source struct {
 	mu         sync.Mutex
 	signatures map[string]string
 	pending    map[string]bool
-	asking     map[string]bool // the last snapshot ended at an open question
+	asking     map[string]bool // the last snapshot ended waiting for the person
 	alive      func(pid int) bool
 	now        func() time.Time
 	staleAfter time.Duration
@@ -868,20 +868,25 @@ func timed(row *jsoncompat.Object, created int64) *jsoncompat.Object {
 	return row
 }
 
-// openQuestion is the card for a question ZCode is still showing. Unlike
-// Claude, ZCode stores the call before the person answers it.
+// openQuestion is the card for a question, or a plan to approve, that ZCode is
+// still showing. Unlike Claude, ZCode stores the call before the person answers.
+// Other running tools may be waiting for a permission or simply working; the
+// store does not tell which, so they get no card.
 func openQuestion(part storedPart) *jsoncompat.Object {
 	if kind, _ := part.data.MustGet("type").(string); kind != "tool" {
-		return nil
-	}
-	if tool, _ := part.data.MustGet("tool").(string); tool != "AskUserQuestion" {
 		return nil
 	}
 	state, _ := part.data.MustGet("state").(*jsoncompat.Object)
 	if state == nil || toolState(state) != "inProgress" {
 		return nil
 	}
-	return acpview.NewDesktopQuestion("zcode-"+part.id, state.MustGet("input"))
+	switch tool, _ := part.data.MustGet("tool").(string); tool {
+	case "AskUserQuestion":
+		return acpview.NewDesktopQuestion("zcode-"+part.id, state.MustGet("input"))
+	case "ExitPlanMode":
+		return acpview.NewDesktopPlan("zcode-"+part.id, state.MustGet("input"))
+	}
+	return nil
 }
 
 func toolRow(id string, data *jsoncompat.Object) *jsoncompat.Object {

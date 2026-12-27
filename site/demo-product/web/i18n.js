@@ -683,6 +683,8 @@ const en={
 " 正在电脑上等你回答":" is waiting for your answer on the computer",
 "请回电脑上回答。从这里发消息不会回答这个问题。":"Answer it on the computer. Sending a message from here will not answer this question.",
 "可多选":"Select any",
+" 正在电脑上等你确认计划":" is waiting on the computer for you to approve its plan",
+"请回电脑上确认。从这里发消息不会批准或退回这份计划。":"Approve it on the computer. Sending a message from here will neither approve nor reject this plan.",
 "跳过":"Skip",
 "提交回答":"Submit answers",
 "请填写所有必填项":"Please fill in every required field",

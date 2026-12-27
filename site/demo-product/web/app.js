@@ -1737,11 +1737,17 @@ function renderComputerApproval(request){
   else choice('本次允许',{action:'accept'},'once',true);
   return card;
 }
-// 电脑上的 Agent 客户端在提问：网关只读得到问题，答案只能在那边给，所以没有任何按钮。
+// 电脑上的 Agent 客户端在提问或等确认计划：网关只读得到内容，答案只能在那边给，所以没有任何按钮。
 function renderDesktopQuestion(request){
-  const card=el('section','approval desktop-question');
+  const plan=request.params?.planContent,card=el('section','approval '+(plan?'plan-approval':'desktop-question'));
   card.dataset.request=String(request.id);
-  card.append(el('h3','',BridgeI18n.agentLabel(state?.agent,state?.agentLabel)+t(' 正在电脑上等你回答')),el('p','muted',t('请回电脑上回答。从这里发消息不会回答这个问题。')));
+  card.append(el('h3','',BridgeI18n.agentLabel(state?.agent,state?.agentLabel)+t(plan?' 正在电脑上等你确认计划':' 正在电脑上等你回答')),el('p','muted',t(plan?'请回电脑上确认。从这里发消息不会批准或退回这份计划。':'请回电脑上回答。从这里发消息不会回答这个问题。')));
+  if(plan){
+    const details=el('details'),content=el('div','plan-content');
+    renderMarkdown(content,plan,[],()=>null);details.append(el('summary','',t('查看计划')),content);card.append(details);
+    const operations=planOperations(request.params);if(operations)card.append(operations);
+    return card;
+  }
   for(const question of request.params?.questions||[]){
     const item=el('div','desktop-question-item'),label=[question.header,question.multiSelect?t('可多选'):''].filter(Boolean).join(' · ');
     if(label)item.append(el('p','desktop-question-label',label));
@@ -1772,15 +1778,7 @@ function renderAcpApproval(request){
   const history=loadHistory?window.BridgePlanReview.historyDetails(params,loadHistory,(node,text)=>renderMarkdown(node,text,[],()=>null)):null;if(history)card.append(history);
   if(text&&text!==heading){const body=el('div','approval-markdown');renderMarkdown(body,text,[],()=>null);card.append(body);if(planText)planRoot=body;}
   if(planText&&planText!==text){const details=el('details','approval-plan'),summary=el('summary','',t('查看计划')),content=el('div','plan-content');renderMarkdown(content,planText,[],()=>null);details.append(summary,content);card.append(details);planRoot=content;}
-  if(Array.isArray(params.allowedPrompts)&&params.allowedPrompts.length){
-    const details=el('details','approval-plan-operations'),summary=el('summary','',t('请求允许的操作')+' ('+params.allowedPrompts.length+')'),list=el('ul');
-    for(const value of params.allowedPrompts){
-      const prompt=typeof value?.prompt==='string'?value.prompt:'';
-      const tool=typeof value?.tool==='string'?value.tool:'';
-      list.append(el('li','',(prompt||JSON.stringify(value))+(tool?' ('+tool+')':'')));
-    }
-    details.append(summary,list);card.append(details);
-  }
+  const operations=planOperations(params);if(operations)card.append(operations);
   const revisionDiff=planText?window.BridgePlanReview?.diffDetails(params):null;if(revisionDiff)card.append(revisionDiff);
   const previousFeedback=loadHistory?window.BridgePlanReview.previousFeedbackDetails(params,loadHistory,()=>planRoot?.textContent||planText):null;if(previousFeedback)card.append(previousFeedback);
   const badge=question?null:riskBadge(request,params);if(badge)card.append(badge);
@@ -1817,6 +1815,17 @@ function renderAcpApproval(request){
   if(busy)card.append(el('p','muted',t('已发送，等待桌面确认…')));
   if(review)card.planReviewDestroy=review.destroy;
   return card;
+}
+function planOperations(params){
+  if(!Array.isArray(params.allowedPrompts)||!params.allowedPrompts.length)return null;
+  const details=el('details','approval-plan-operations'),summary=el('summary','',t('请求允许的操作')+' ('+params.allowedPrompts.length+')'),list=el('ul');
+  for(const value of params.allowedPrompts){
+    const prompt=typeof value?.prompt==='string'?value.prompt:'';
+    const tool=typeof value?.tool==='string'?value.tool:'';
+    list.append(el('li','',(prompt||JSON.stringify(value))+(tool?' ('+tool+')':'')));
+  }
+  details.append(summary,list);
+  return details;
 }
 function renderAcpInput(request){
   // ACP elicitation form: the agent (AskUserQuestion-style) asks the user to

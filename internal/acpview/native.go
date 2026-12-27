@@ -26,8 +26,9 @@ type NativeSnapshot struct {
 	// Background lists work that runs beside the turns and has no outcome
 	// yet. The agent's process owns it: closing the process cuts it off.
 	Background []BackgroundWork
-	// Questions lists what the agent's own client is asking the person right
-	// now (see NewDesktopQuestion). Only that client can take the answer.
+	// Questions lists what the agent's own client is waiting for the person to
+	// answer or approve right now (see NewDesktopQuestion and NewDesktopPlan).
+	// Only that client can take the answer.
 	Questions []*jsoncompat.Object
 }
 
@@ -44,8 +45,8 @@ type BackgroundWork struct {
 // the timeline projection does not copy it to clients.
 const RowTimeKey = "at"
 
-// MethodDesktopQuestion marks a request card that shows a question asked by
-// the agent's own client. It is display-only: the gateway holds no channel to
+// MethodDesktopQuestion marks a request card that shows a question, or a plan
+// to approve, put to the person by the agent's own client. It is display-only: the gateway holds no channel to
 // that client, so the card carries no request the agent would accept a reply to.
 const MethodDesktopQuestion = "desktop/question"
 
@@ -103,6 +104,25 @@ func NewDesktopQuestion(id string, input any) *jsoncompat.Object {
 	params := jsoncompat.NewObject()
 	params.Set("question", true)
 	params.Set("questions", questions)
+	return desktopCard(id, params)
+}
+
+// NewDesktopPlan builds the display-only card for a plan waiting for approval,
+// or nil when the ExitPlanMode input holds no plan text.
+func NewDesktopPlan(id string, input any) *jsoncompat.Object {
+	plan := permissionPlanInput(input)
+	if plan == nil {
+		return nil
+	}
+	params := jsoncompat.NewObject()
+	params.Set("planContent", plan.MustGet("plan"))
+	if allowed := arr(plan.MustGet("allowedPrompts")); allowed != nil && len(allowed.Items) > 0 {
+		params.Set("allowedPrompts", jsoncompat.Clone(allowed))
+	}
+	return desktopCard(id, params)
+}
+
+func desktopCard(id string, params *jsoncompat.Object) *jsoncompat.Object {
 	card := jsoncompat.NewObject()
 	card.Set("id", id)
 	card.Set("method", MethodDesktopQuestion)

@@ -138,3 +138,50 @@ func TestSourceRowsCarryStoredTime(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceShowsPlanWaitingForApproval(t *testing.T) {
+	db, path := openFixture(t)
+	now := seedQuestion(t, db, true)
+	plan := func(state string) string {
+		return `{"type":"tool","callID":"c9","tool":"ExitPlanMode","state":` + state + `}`
+	}
+	input := `"input":{"plan":"# 方案\n\n第一步","allowedPrompts":[{"prompt":"run tests","tool":"Bash"}]}`
+	insertRow(t, db, `UPDATE part SET data = ? WHERE id = 'ask'`, plan(`{"status":"running",`+input+`}`))
+	source, err := OpenSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	source.SetProcessAlive(func(int) bool { return true })
+	// Reading a plan takes longer than the silence limit.
+	source.now = func() time.Time { return time.UnixMilli(now).Add(time.Hour) }
+	waiting, err := source.Load(testSession)
+	if err != nil || len(waiting.Questions) != 1 || lastStatus(waiting) != "inProgress" {
+		t.Fatalf("waiting=%+v err=%v", waiting, err)
+	}
+	want := `{"id":"zcode-ask","method":"desktop/question","supported":false,"params":{"planContent":"# 方案\n\n第一步","allowedPrompts":[{"prompt":"run tests","tool":"Bash"}]}}`
+	if got := string(jsoncompat.EncodeCompact(waiting.Questions[0])); got != want {
+		t.Fatalf("card=%s", got)
+	}
+	// Sent back with feedback: ZCode records an error and carries on.
+	insertRow(t, db, `UPDATE part SET time_updated = ?, data = ? WHERE id = 'ask'`, now+1, plan(`{"status":"error",`+input+`,"error":"换个做法"}`))
+	rejected, err := source.Load(testSession)
+	if err != nil || rejected == nil || len(rejected.Questions) != 0 {
+		t.Fatalf("rejected=%+v err=%v", rejected, err)
+	}
+}
+
+func TestSourceRunningToolIsNotAQuestion(t *testing.T) {
+	db, path := openFixture(t)
+	seed(t, db) // ends at a running Read
+	insertRow(t, db, `INSERT INTO part VALUES (?, ?, ?, ?, ?, ?, ?)`, "empty", "m5", testSession, 1, 1,
+		`{"type":"tool","tool":"ExitPlanMode","state":{"status":"running","input":{"plan":"  "}}}`, 2)
+	source, err := OpenSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if snapshot, err := source.Load(testSession); err != nil || len(snapshot.Questions) != 0 {
+		t.Fatalf("snapshot=%+v err=%v", snapshot, err)
+	}
+}
